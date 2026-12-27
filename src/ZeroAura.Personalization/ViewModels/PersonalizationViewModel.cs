@@ -1708,6 +1708,7 @@ public sealed class PersonalizationViewModel : ObservableObject
         _currentHeroWallpaperPath = item.FullPathLaptop;
         OnPropertyChanged(nameof(CurrentHeroWallpaperPath));
         PreviewWallpaperRequested?.Invoke(item.FullPathLaptop, SelectedTransition, normalizedOrigin);
+        PersistPrefs();
     }
 
     public void ApplyWallpaperOnly(Point normalizedOrigin)
@@ -1816,8 +1817,30 @@ public sealed class PersonalizationViewModel : ObservableObject
             SelectedTheme = initialTheme;
             SelectedAccentHex = string.IsNullOrWhiteSpace(state.ActiveAccentHex) ? initialTheme.Manifest.Palette.AccentPrimary : state.ActiveAccentHex;
             _currentHeroWallpaperPath = initialTheme.WallpaperFullPath;
-            var matchingWall = _allWallpapers.FirstOrDefault(w => string.Equals(w.FullPath4K, initialTheme.Wallpaper4KPath, StringComparison.OrdinalIgnoreCase));
-            if (matchingWall != null) { matchingWall.IsSelected = true; SelectedWallpaper = matchingWall; }
+
+            WallpaperItemViewModel? matchingWall = null;
+            if (!string.IsNullOrWhiteSpace(state.ActiveWallpaperPath))
+            {
+                matchingWall = _allWallpapers.FirstOrDefault(w =>
+                    string.Equals(w.FullPath4K, state.ActiveWallpaperPath, StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(w.FullPathLaptop, state.ActiveWallpaperPath, StringComparison.OrdinalIgnoreCase));
+                if (matchingWall == null && File.Exists(state.ActiveWallpaperPath))
+                {
+                    CustomWallpaperPath = state.ActiveWallpaperPath;
+                    _currentHeroWallpaperPath = state.ActiveWallpaperPath;
+                }
+            }
+            matchingWall ??= _allWallpapers.FirstOrDefault(w =>
+                string.Equals(w.FullPath4K, initialTheme.Wallpaper4KPath, StringComparison.OrdinalIgnoreCase));
+            if (matchingWall != null)
+            {
+                foreach (var w in _allWallpapers) w.IsSelected = ReferenceEquals(w, matchingWall);
+                SelectedWallpaper = matchingWall;
+                if (string.IsNullOrWhiteSpace(CustomWallpaperPath))
+                {
+                    _currentHeroWallpaperPath = matchingWall.FullPathLaptop;
+                }
+            }
         }
 
         RefreshPresets();
@@ -2274,6 +2297,7 @@ public sealed class PersonalizationViewModel : ObservableObject
             _currentHeroWallpaperPath = dlg.FileName;
             OnPropertyChanged(nameof(CurrentHeroWallpaperPath));
             PreviewWallpaperRequested?.Invoke(dlg.FileName, SelectedTransition, new Point(0.5, 0.5));
+            PersistPrefs();
         }
     }
 
@@ -2529,6 +2553,10 @@ public sealed class PersonalizationViewModel : ObservableObject
         if (SelectedTheme != null) st.ActiveThemeId = SelectedTheme.Id;
         st.ActiveAppearanceMode = SelectedAppearanceMode.ToString();
         st.ActiveAccentHex = SelectedAccentHex;
+        string activeWall = !string.IsNullOrWhiteSpace(CustomWallpaperPath)
+            ? CustomWallpaperPath
+            : (SelectedWallpaper?.FullPath4K ?? _currentHeroWallpaperPath);
+        if (!string.IsNullOrWhiteSpace(activeWall)) st.ActiveWallpaperPath = activeWall;
         st.ActiveIconMode = SelectedIconMode.ToString();
         st.ActiveIconTintHex = SelectedIconTintHex;
         st.ActiveSoundScheme = EnableSounds ? "ZeroAura" : "Muted";
