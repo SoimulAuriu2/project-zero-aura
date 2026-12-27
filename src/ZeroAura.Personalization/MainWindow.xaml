@@ -627,11 +627,11 @@
                                                 </Grid.ColumnDefinitions>
                                                 <StackPanel Grid.Column="0">
                                                     <TextBlock Text="Preset name" Style="{StaticResource AuraCaptionTextStyle}" Margin="0,0,0,4" />
-                                                    <TextBox Text="{Binding NewPresetName, UpdateSourceTrigger=PropertyChanged}" Padding="10,7" Background="{DynamicResource AuraElevatedBrush}" Foreground="{DynamicResource AuraInkPrimaryBrush}" BorderBrush="{DynamicResource AuraBorderStrongBrush}" BorderThickness="1" />
+                                                    <TextBox Style="{StaticResource AuraTextBoxStyle}" Text="{Binding NewPresetName, UpdateSourceTrigger=PropertyChanged}" Padding="10,7" />
                                                 </StackPanel>
                                                 <StackPanel Grid.Column="2">
                                                     <TextBlock Text="Author" Style="{StaticResource AuraCaptionTextStyle}" Margin="0,0,0,4" />
-                                                    <TextBox Text="{Binding NewPresetAuthor, UpdateSourceTrigger=PropertyChanged}" Padding="10,7" Background="{DynamicResource AuraElevatedBrush}" Foreground="{DynamicResource AuraInkPrimaryBrush}" BorderBrush="{DynamicResource AuraBorderStrongBrush}" BorderThickness="1" />
+                                                    <TextBox Style="{StaticResource AuraTextBoxStyle}" Text="{Binding NewPresetAuthor, UpdateSourceTrigger=PropertyChanged}" Padding="10,7" />
                                                 </StackPanel>
                                             </Grid>
                                             <Grid>
@@ -641,7 +641,7 @@
                                                 </Grid.ColumnDefinitions>
                                                 <StackPanel Grid.Column="0" Margin="0,0,12,0">
                                                     <TextBlock Text="Notes (optional)" Style="{StaticResource AuraCaptionTextStyle}" Margin="0,0,0,4" />
-                                                    <TextBox Text="{Binding NewPresetDescription, UpdateSourceTrigger=PropertyChanged}" Padding="10,7" Background="{DynamicResource AuraElevatedBrush}" Foreground="{DynamicResource AuraInkPrimaryBrush}" BorderBrush="{DynamicResource AuraBorderStrongBrush}" BorderThickness="1" />
+                                                    <TextBox Style="{StaticResource AuraTextBoxStyle}" Text="{Binding NewPresetDescription, UpdateSourceTrigger=PropertyChanged}" Padding="10,7" />
                                                 </StackPanel>
                                                 <Button Grid.Column="1" VerticalAlignment="Bottom" Style="{StaticResource AuraPrimaryButtonStyle}" Content="Save preset" Command="{Binding SavePersonalPresetCommand}" Padding="18,8" />
                                             </Grid>
@@ -737,7 +737,7 @@
                                         </ItemsControl>
                                         <StackPanel Orientation="Horizontal" Margin="0,6,0,0" VerticalAlignment="Center">
                                             <Border Width="28" Height="28" CornerRadius="7" Background="{Binding SelectedAccentBrush}" BorderBrush="{DynamicResource AuraBorderStrongBrush}" BorderThickness="1" Margin="0,0,10,0" />
-                                            <TextBox Text="{Binding CustomAccentHex, UpdateSourceTrigger=PropertyChanged}" Width="112" Padding="9,6" FontFamily="{StaticResource AuraMonoFont}" FontSize="12.5" Background="{DynamicResource AuraElevatedBrush}" Foreground="{DynamicResource AuraInkPrimaryBrush}" BorderBrush="{DynamicResource AuraBorderStrongBrush}" BorderThickness="1" />
+                                            <TextBox Style="{StaticResource AuraTextBoxStyle}" Text="{Binding CustomAccentHex, UpdateSourceTrigger=PropertyChanged}" Width="112" Padding="10,6" FontFamily="{StaticResource AuraMonoFont}" FontSize="12.5" />
                                             <TextBlock Text="{Binding AccentContrastReadout}" Style="{StaticResource AuraCaptionTextStyle}" Margin="12,0,0,0" VerticalAlignment="Center" />
                                         </StackPanel>
                                     </StackPanel>
@@ -953,7 +953,7 @@
                                                     </ItemsControl.ItemTemplate>
                                                 </ItemsControl>
                                                 <Button Style="{StaticResource AuraGhostButtonStyle}" Content="Match accent" Command="{Binding MatchAccentToIconTintCommand}" Padding="8,4" FontSize="12" Margin="4,0,8,0" />
-                                                <TextBox Text="{Binding CustomIconTintHex, UpdateSourceTrigger=PropertyChanged}" Width="86" Padding="7,4" FontFamily="{StaticResource AuraMonoFont}" FontSize="12" Background="{DynamicResource AuraElevatedBrush}" Foreground="{DynamicResource AuraInkPrimaryBrush}" BorderBrush="{DynamicResource AuraBorderStrongBrush}" BorderThickness="1" />
+                                                <TextBox Style="{StaticResource AuraTextBoxStyle}" Text="{Binding CustomIconTintHex, UpdateSourceTrigger=PropertyChanged}" Width="94" Padding="10,5" FontFamily="{StaticResource AuraMonoFont}" FontSize="12" TextAlignment="Center" />
                                             </StackPanel>
                                             <CheckBox HorizontalAlignment="Right" VerticalAlignment="Center" Style="{StaticResource AuraToggleSwitchStyle}" IsChecked="{Binding RestartExplorerForIcons}" Content="Refresh Explorer" FontSize="12.5" />
                                         </Grid>
