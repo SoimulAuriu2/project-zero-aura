@@ -32,6 +32,39 @@ public static class AuraGlassBackdrop
         public int Bottom;
     }
 
+    private const int GwlStyle = -16;
+    private const long WsSysMenu = 0x00080000L;
+    private const uint SwpNoSize = 0x0001;
+    private const uint SwpNoMove = 0x0002;
+    private const uint SwpNoZOrder = 0x0004;
+    private const uint SwpNoActivate = 0x0010;
+    private const uint SwpFrameChanged = 0x0020;
+
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW", SetLastError = true)]
+    private static extern IntPtr GetWindowLongPtr64(IntPtr hWnd, int nIndex);
+
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongW", SetLastError = true)]
+    private static extern int GetWindowLong32(IntPtr hWnd, int nIndex);
+
+    [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW", SetLastError = true)]
+    private static extern IntPtr SetWindowLongPtr64(IntPtr hWnd, int nIndex, IntPtr dwNewLong);
+
+    [DllImport("user32.dll", EntryPoint = "SetWindowLongW", SetLastError = true)]
+    private static extern int SetWindowLong32(IntPtr hWnd, int nIndex, int dwNewLong);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int x, int y, int cx, int cy, uint uFlags);
+
+    private static IntPtr GetWindowStyle(IntPtr hwnd) =>
+        IntPtr.Size == 8 ? GetWindowLongPtr64(hwnd, GwlStyle) : new IntPtr(GetWindowLong32(hwnd, GwlStyle));
+
+    private static void SetWindowStyle(IntPtr hwnd, IntPtr style)
+    {
+        if (IntPtr.Size == 8) SetWindowLongPtr64(hwnd, GwlStyle, style);
+        else SetWindowLong32(hwnd, GwlStyle, style.ToInt32());
+    }
+
     [DllImport("dwmapi.dll", PreserveSig = true)]
     private static extern int DwmExtendFrameIntoClientArea(IntPtr hwnd, ref Margins margins);
 
@@ -171,6 +204,15 @@ public static class AuraGlassBackdrop
             IntPtr hwnd = new WindowInteropHelper(window).Handle;
             if (hwnd == IntPtr.Zero) return;
 
+            // Strip WS_SYSMENU so Windows never paints a caption close button over our borderless glass surface.
+            long style = GetWindowStyle(hwnd).ToInt64();
+            long newStyle = style & ~WsSysMenu;
+            if (newStyle != style)
+            {
+                SetWindowStyle(hwnd, new IntPtr(newStyle));
+                SetWindowPos(hwnd, IntPtr.Zero, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpNoZOrder | SwpNoActivate | SwpFrameChanged);
+            }
+
             var src = HwndSource.FromHwnd(hwnd);
             if (src?.CompositionTarget != null)
             {
@@ -189,8 +231,8 @@ public static class AuraGlassBackdrop
             int cornerPref = DwmwcpRound;
             DwmSetWindowAttribute(hwnd, DwmwaWindowCornerPreference, ref cornerPref, sizeof(int));
 
-            // Subtle specular glass hairline border (COLORREF 0x00BBGGRR)
-            int borderColor = isDark ? 0x004E4239 : 0x00FFFFFF;
+            // Subtle luminous specular glass hairline border (COLORREF 0x00BBGGRR)
+            int borderColor = isDark ? 0x0064584C : 0x00FFFFFF;
             DwmSetWindowAttribute(hwnd, DwmwaBorderColor, ref borderColor, sizeof(int));
 
             int backdropType = reducedTransparency ? DwmsbtDisable : DwmsbtTransientWindow;

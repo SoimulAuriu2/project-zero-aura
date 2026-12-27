@@ -51,7 +51,7 @@ internal sealed class StartTaskItem
 /// </summary>
 public sealed class AuraStartMenuWindow : Window
 {
-    private const double CornerRadiusPx = 12.0; // Matches DWM native DWMWCP_ROUND cleanly inside Liquid Glass edge
+    private const double CornerRadiusPx = 8.0; // Exact match with native DWM DWMWCP_ROUND for a single seamless edge
     private const string SettingsGearPath = "M 12,15 A 3,3 0 1 0 12,9 A 3,3 0 1 0 12,15 Z M 19.4,15 A 1.65,1.65 0 0 0 19.73,16.82 L 19.79,16.88 A 2,2 0 1 1 16.96,19.71 L 16.9,19.65 A 1.65,1.65 0 0 0 15.08,19.32 A 1.65,1.65 0 0 0 14.08,20.83 V 21 A 2,2 0 1 1 10.08,21 V 20.91 A 1.65,1.65 0 0 0 9,19.4 A 1.65,1.65 0 0 0 7.18,19.73 L 7.12,19.79 A 2,2 0 1 1 4.29,16.96 L 4.35,16.9 A 1.65,1.65 0 0 0 4.68,15.08 A 1.65,1.65 0 0 0 3.17,14.08 H 3 A 2,2 0 1 1 3,10.08 H 3.09 A 1.65,1.65 0 0 0 4.6,9 A 1.65,1.65 0 0 0 4.27,7.18 L 4.21,7.12 A 2,2 0 1 1 7.04,4.29 L 7.1,4.35 A 1.65,1.65 0 0 0 8.92,4.68 H 9 A 1.65,1.65 0 0 0 10,3.17 V 3 A 2,2 0 1 1 14,3 V 3.09 A 1.65,1.65 0 0 0 15,4.6 A 1.65,1.65 0 0 0 16.82,4.27 L 16.88,4.21 A 2,2 0 1 1 19.71,7.04 L 19.65,7.1 A 1.65,1.65 0 0 0 19.32,8.92 V 9 A 1.65,1.65 0 0 0 20.83,10 H 21 A 2,2 0 1 1 21,14 H 20.91 A 1.65,1.65 0 0 0 19.4,15 Z";
 
     private readonly Border _card;
@@ -111,7 +111,7 @@ public sealed class AuraStartMenuWindow : Window
     private readonly Grid _searchResultsView;
     private readonly TextBlock _pinnedHeading;
     private readonly TextBlock _allAppsToggleText;
-    private readonly UniformGrid _pinnedGrid;
+    private readonly WrapPanel _pinnedGrid;
     private readonly Grid _recentSection;
     private readonly TextBlock _recentHeading;
     private readonly TextBlock _seeAllText;
@@ -457,10 +457,10 @@ public sealed class AuraStartMenuWindow : Window
 
         _searchHost = new Border
         {
-            Height = 42,
-            CornerRadius = new CornerRadius(15),
+            Height = 40,
+            CornerRadius = new CornerRadius(20),
             BorderThickness = new Thickness(1),
-            Padding = new Thickness(14, 0, 10, 0),
+            Padding = new Thickness(15, 0, 10, 0),
             Margin = new Thickness(0, 0, 0, 14)
         };
         var searchGrid = new Grid();
@@ -565,7 +565,7 @@ public sealed class AuraStartMenuWindow : Window
         pinnedHead.Children.Add(_allAppsToggleText);
         pinnedWrap.Children.Add(pinnedHead);
 
-        _pinnedGrid = new UniformGrid { Columns = _pinnedColumns };
+        _pinnedGrid = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Left };
         pinnedWrap.Children.Add(_pinnedGrid);
         _defaultRightView.Children.Add(pinnedWrap);
 
@@ -573,7 +573,7 @@ public sealed class AuraStartMenuWindow : Window
         _recentSection.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         _recentSection.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         var recHead = new Grid { Margin = new Thickness(4, 0, 2, 10) };
-        _recentHeading = new TextBlock { Text = "Recent", FontSize = 12, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center };
+        _recentHeading = new TextBlock { Text = "Recent Activity", FontSize = 12, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center };
         _seeAllText = new TextBlock
         {
             Text = "See all  →",
@@ -663,8 +663,16 @@ public sealed class AuraStartMenuWindow : Window
         var footerGrid = new Grid();
 
         _footerLeftIcons = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        _footerLeftIcons.Children.Add(MakeIconButton("M 2,5 A 1.5,1.5 0 0 1 3.5,3.5 H 7.5 L 9.5,5.5 H 16.5 A 1.5,1.5 0 0 1 18,7 V 15 A 1.5,1.5 0 0 1 16.5,16.5 H 3.5 A 1.5,1.5 0 0 1 2,15 Z", "File Explorer", () => { HideImmediate(); LaunchTarget("explorer.exe", null); }));
-        _footerLeftIcons.Children.Add(MakeIconButton("M 3,5 L 8,10 L 3,15 M 10,15 H 17", "Windows Terminal", () => { HideImmediate(); LaunchTarget("wt.exe", null); }));
+        _footerLeftIcons.Children.Add(MakeShellIconButton(
+            NativeStockIconExtractor.GetStockIcon("explorer"),
+            "M 2,5 A 1.5,1.5 0 0 1 3.5,3.5 H 7.5 L 9.5,5.5 H 16.5 A 1.5,1.5 0 0 1 18,7 V 15 A 1.5,1.5 0 0 1 16.5,16.5 H 3.5 A 1.5,1.5 0 0 1 2,15 Z",
+            "File Explorer",
+            () => { HideImmediate(); LaunchTarget("explorer.exe", null); }));
+        _footerLeftIcons.Children.Add(MakeShellIconButton(
+            ResolvePinnedIcon("wt.exe"),
+            "M 3,5 L 8,10 L 3,15 M 10,15 H 17",
+            "Windows Terminal",
+            () => { HideImmediate(); LaunchTarget("wt.exe", null); }));
         _footerLeftIcons.Children.Add(MakeIconButton(SettingsGearPath, "ZERO AURA Settings", () =>
         {
             HideImmediate();
@@ -721,8 +729,8 @@ public sealed class AuraStartMenuWindow : Window
         var cardLayer = new Grid();
         _innerBevel = new Border
         {
-            CornerRadius = new CornerRadius(CornerRadiusPx - 1.0),
-            Margin = new Thickness(1),
+            CornerRadius = new CornerRadius(CornerRadiusPx),
+            Margin = new Thickness(0),
             BorderThickness = new Thickness(0, 1, 0, 0),
             IsHitTestVisible = false
         };
@@ -738,7 +746,7 @@ public sealed class AuraStartMenuWindow : Window
             Width = _menuWidth,
             Height = _menuHeight,
             CornerRadius = new CornerRadius(CornerRadiusPx),
-            BorderThickness = new Thickness(1),
+            BorderThickness = new Thickness(0),
             ClipToBounds = true,
             Child = cardLayer
         };
@@ -813,7 +821,6 @@ public sealed class AuraStartMenuWindow : Window
         Height = _menuHeight;
         _card.Width = _menuWidth;
         _card.Height = _menuHeight;
-        _pinnedGrid.Columns = _pinnedColumns;
 
         _surfaceColor = TryFindResource("AuraSurfaceColor") is Color c ? c : Color.FromRgb(0x14, 0x18, 0x22);
         _accentColor = TryFindResource("AuraAccentColor") is Color ac ? ac : Color.FromRgb(0x82, 0xAC, 0xD9);
@@ -827,12 +834,12 @@ public sealed class AuraStartMenuWindow : Window
         _card.Background = MakeGlassFill(_isDark, _surfaceColor, reducedTransparency, glassOpacity);
         _card.BorderBrush = MakeGlassRim(_isDark);
         _card.Effect = null; // Native DWM Acrylic provides the real shadow & blur
-        _innerBevel.BorderBrush = FrozenBrush(Color.FromArgb(_isDark ? (byte)54 : (byte)185, 255, 255, 255));
+        _innerBevel.BorderBrush = FrozenBrush(Color.FromArgb(_isDark ? (byte)36 : (byte)185, 255, 255, 255));
 
         var inkBrush = FrozenBrush(_inkPrimary);
         var mutedBrush = FrozenBrush(_inkSecondary);
         var accentBrush = FrozenBrush(_accentColor);
-        var divBrush = FrozenBrush(Color.FromArgb(_isDark ? (byte)32 : (byte)28, _isDark ? (byte)255 : (byte)15, _isDark ? (byte)255 : (byte)23, _isDark ? (byte)255 : (byte)42));
+        var divBrush = FrozenBrush(Color.FromArgb(_isDark ? (byte)24 : (byte)26, _isDark ? (byte)255 : (byte)15, _isDark ? (byte)255 : (byte)23, _isDark ? (byte)255 : (byte)42));
         _hoverBrush = FrozenBrush(Color.FromArgb(_isDark ? (byte)28 : (byte)20, _isDark ? (byte)255 : (byte)15, _isDark ? (byte)255 : (byte)23, _isDark ? (byte)255 : (byte)42));
         _cardFillBrush = FrozenBrush(Color.FromArgb(_isDark ? (byte)20 : (byte)130, 255, 255, 255));
         _cardRimBrush = FrozenBrush(Color.FromArgb(_isDark ? (byte)34 : (byte)54, _isDark ? (byte)255 : (byte)148, _isDark ? (byte)255 : (byte)163, _isDark ? (byte)255 : (byte)184));
@@ -842,7 +849,7 @@ public sealed class AuraStartMenuWindow : Window
         Foreground = inkBrush;
 
         _sidebarPanel.Background = FrozenBrush(Color.FromArgb(
-            reducedTransparency ? (byte)250 : (byte)(_isDark ? 68 : 48),
+            reducedTransparency ? (byte)250 : (byte)(_isDark ? 46 : 30),
             _isDark ? (byte)10 : (byte)222,
             _isDark ? (byte)14 : (byte)229,
             _isDark ? (byte)24 : (byte)244));
@@ -1368,9 +1375,10 @@ public sealed class AuraStartMenuWindow : Window
             var captured = app;
             var tile = new Border
             {
+                Width = 112,
                 CornerRadius = new CornerRadius(13),
                 Padding = new Thickness(8, 12, 8, 11),
-                Margin = new Thickness(2),
+                Margin = new Thickness(0, 0, 4, 4),
                 Background = Brushes.Transparent,
                 Cursor = Cursors.Hand
             };
@@ -1390,7 +1398,7 @@ public sealed class AuraStartMenuWindow : Window
                 Margin = new Thickness(0, 8, 0, 0),
                 HorizontalAlignment = HorizontalAlignment.Center,
                 TextTrimming = TextTrimming.CharacterEllipsis,
-                MaxWidth = 104
+                MaxWidth = 96
             });
             tile.Child = sp;
             tile.MouseEnter += (_, _) => tile.Background = _hoverBrush;
@@ -1422,7 +1430,7 @@ public sealed class AuraStartMenuWindow : Window
         _recentGrid.Children.Clear();
         var inkBrush = FrozenBrush(_inkPrimary);
         var mutedBrush = FrozenBrush(_inkSecondary);
-        var list = _recentFiles.Take(6).ToList();
+        var list = _recentFiles.Take(3).ToList();
 
         if (list.Count == 0)
         {
@@ -1434,31 +1442,34 @@ public sealed class AuraStartMenuWindow : Window
         for (int i = 0; i < list.Count; i++)
         {
             var captured = list[i];
-            int col = i % 3;
             var card = new Border
             {
                 CornerRadius = new CornerRadius(13),
                 BorderThickness = new Thickness(1),
                 BorderBrush = _cardRimBrush,
                 Background = _cardFillBrush,
-                Padding = new Thickness(10, 9, 10, 9),
-                Margin = new Thickness(0, 0, col < 2 ? 10 : 0, 10),
+                Padding = new Thickness(12, 11, 12, 11),
+                Margin = new Thickness(0, 0, i < 2 ? 10 : 0, 0),
                 Cursor = Cursors.Hand
             };
-            var row = new Grid();
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            var stack = new StackPanel();
 
-            var img = new Image { Source = captured.Icon, Width = 24, Height = 24, Margin = new Thickness(0, 0, 9, 0), VerticalAlignment = VerticalAlignment.Center };
+            var img = new Image { Source = captured.Icon, Width = 26, Height = 26, HorizontalAlignment = HorizontalAlignment.Left };
             RenderOptions.SetBitmapScalingMode(img, BitmapScalingMode.HighQuality);
-            row.Children.Add(img);
+            stack.Children.Add(img);
 
-            var txt = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-            txt.Children.Add(new TextBlock { Text = captured.Name, FontSize = 11, FontWeight = FontWeights.Medium, Foreground = inkBrush, TextTrimming = TextTrimming.CharacterEllipsis });
-            txt.Children.Add(new TextBlock { Text = captured.TimeAgo, FontSize = 9.5, Foreground = mutedBrush });
-            Grid.SetColumn(txt, 1);
-            row.Children.Add(txt);
-            card.Child = row;
+            stack.Children.Add(new TextBlock
+            {
+                Text = captured.Name,
+                FontSize = 11.5,
+                FontWeight = FontWeights.Medium,
+                Foreground = inkBrush,
+                Margin = new Thickness(0, 10, 0, 2),
+                TextTrimming = TextTrimming.CharacterEllipsis
+            });
+            stack.Children.Add(new TextBlock { Text = captured.TimeAgo, FontSize = 10, Foreground = mutedBrush });
+
+            card.Child = stack;
             card.MouseEnter += (_, _) => card.Background = _hoverBrush;
             card.MouseLeave += (_, _) => card.Background = _cardFillBrush;
             card.MouseLeftButtonUp += (_, _) =>
@@ -1608,6 +1619,36 @@ public sealed class AuraStartMenuWindow : Window
             Cursor = Cursors.Hand,
             ToolTip = tooltip,
             Child = path
+        };
+        btn.MouseEnter += (_, _) => btn.Background = _hoverBrush;
+        btn.MouseLeave += (_, _) => btn.Background = Brushes.Transparent;
+        btn.MouseLeftButtonUp += (_, _) => onClick();
+        return btn;
+    }
+
+    private Border MakeShellIconButton(BitmapSource? icon, string fallbackPathData, string tooltip, Action onClick)
+    {
+        if (icon == null) return MakeIconButton(fallbackPathData, tooltip, onClick);
+        var img = new Image
+        {
+            Source = icon,
+            Width = 18,
+            Height = 18,
+            Stretch = Stretch.Uniform,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        RenderOptions.SetBitmapScalingMode(img, BitmapScalingMode.HighQuality);
+        var btn = new Border
+        {
+            Width = 32,
+            Height = 32,
+            CornerRadius = new CornerRadius(10),
+            Margin = new Thickness(1, 0, 1, 0),
+            Background = Brushes.Transparent,
+            Cursor = Cursors.Hand,
+            ToolTip = tooltip,
+            Child = img
         };
         btn.MouseEnter += (_, _) => btn.Background = _hoverBrush;
         btn.MouseLeave += (_, _) => btn.Background = Brushes.Transparent;
@@ -1804,19 +1845,20 @@ public sealed class AuraStartMenuWindow : Window
     private static Brush MakeGlassFill(bool isDark, Color surface, bool reducedTransparency, double opacity = 0.88)
     {
         if (reducedTransparency) return FrozenBrush(Color.FromArgb(246, surface.R, surface.G, surface.B));
-        // Layered Liquid Glass wash over real native Windows 11 DWM Acrylic blur.
+        // Balanced Liquid Glass wash: translucent enough for real Acrylic glow, rich enough for contrast over bright wallpapers.
         byte topAlpha = isDark
-            ? (byte)Math.Max(68, Math.Min(156, Math.Round(54 + opacity * 88)))
-            : (byte)Math.Max(88, Math.Min(182, Math.Round(74 + opacity * 92)));
+            ? (byte)Math.Max(56, Math.Min(128, Math.Round(38 + opacity * 68)))
+            : (byte)Math.Max(64, Math.Min(132, Math.Round(48 + opacity * 78)));
         byte botAlpha = isDark
-            ? (byte)Math.Max(92, Math.Min(180, Math.Round(76 + opacity * 94)))
-            : (byte)Math.Max(110, Math.Min(200, Math.Round(96 + opacity * 92)));
+            ? (byte)Math.Max(78, Math.Min(148, Math.Round(56 + opacity * 78)))
+            : (byte)Math.Max(82, Math.Min(152, Math.Round(68 + opacity * 78)));
 
         var b = new LinearGradientBrush { StartPoint = new Point(0, 0), EndPoint = new Point(1, 1) };
         if (isDark)
         {
-            b.GradientStops.Add(new GradientStop(Color.FromArgb(topAlpha, 0x26, 0x30, 0x44), 0.0));
-            b.GradientStops.Add(new GradientStop(Color.FromArgb(botAlpha, 0x10, 0x15, 0x22), 1.0));
+            b.GradientStops.Add(new GradientStop(Color.FromArgb(topAlpha, 0x1E, 0x28, 0x3C), 0.0));
+            b.GradientStops.Add(new GradientStop(Color.FromArgb(24, 0x94, 0xB8, 0xE8), 0.28));
+            b.GradientStops.Add(new GradientStop(Color.FromArgb(botAlpha, 0x0E, 0x14, 0x20), 1.0));
         }
         else
         {
@@ -1895,7 +1937,7 @@ public sealed class AuraStartMenuWindow : Window
             {
                 Width = previewW,
                 Height = previewH,
-                CornerRadius = new CornerRadius(20),
+                CornerRadius = new CornerRadius(CornerRadiusPx),
                 ClipToBounds = true,
                 Child = new Image
                 {
@@ -1916,9 +1958,9 @@ public sealed class AuraStartMenuWindow : Window
         {
             Width = previewW,
             Height = previewH,
-            CornerRadius = new CornerRadius(20),
+            CornerRadius = new CornerRadius(CornerRadiusPx),
             BorderThickness = new Thickness(1),
-            BorderBrush = MakeGlassRim(isDark),
+            BorderBrush = FrozenBrush(isDark ? Color.FromRgb(0x4C, 0x58, 0x64) : Colors.White),
             Background = MakeGlassFill(isDark, surface, false, 0.88),
             ClipToBounds = true
         };
@@ -1933,8 +1975,8 @@ public sealed class AuraStartMenuWindow : Window
 
         var side = new Border
         {
-            Background = FrozenBrush(Color.FromArgb(56, 6, 9, 16)),
-            BorderBrush = divBrush,
+            Background = FrozenBrush(Color.FromArgb(isDark ? (byte)46 : (byte)30, isDark ? (byte)10 : (byte)222, isDark ? (byte)14 : (byte)229, isDark ? (byte)24 : (byte)244)),
+            BorderBrush = FrozenBrush(Color.FromArgb(isDark ? (byte)24 : (byte)26, isDark ? (byte)255 : (byte)15, isDark ? (byte)255 : (byte)23, isDark ? (byte)255 : (byte)42)),
             BorderThickness = new Thickness(0, 0, 1, 0),
             Padding = new Thickness(24, 22, 20, 16)
         };
@@ -1984,8 +2026,8 @@ public sealed class AuraStartMenuWindow : Window
         var right = new StackPanel { Margin = new Thickness(28, 22, 28, 16) };
         right.Children.Add(new Border
         {
-            Height = 42, CornerRadius = new CornerRadius(15), BorderThickness = new Thickness(1), BorderBrush = cardRim, Background = cardBg,
-            Padding = new Thickness(14, 0, 12, 0), Margin = new Thickness(0, 0, 0, 14),
+            Height = 40, CornerRadius = new CornerRadius(20), BorderThickness = new Thickness(1), BorderBrush = cardRim, Background = cardBg,
+            Padding = new Thickness(15, 0, 12, 0), Margin = new Thickness(0, 0, 0, 14),
             Child = new TextBlock { Text = "Search apps or files...", FontSize = 13.5, Foreground = FrozenBrush(muted), VerticalAlignment = VerticalAlignment.Center }
         });
         var pills = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 18) };
@@ -2023,39 +2065,38 @@ public sealed class AuraStartMenuWindow : Window
         right.Children.Add(pinGrid);
 
         var rHead = new Grid { Margin = new Thickness(4, 0, 2, 10) };
-        rHead.Children.Add(new TextBlock { Text = "Recent", FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = FrozenBrush(muted) });
+        rHead.Children.Add(new TextBlock { Text = "Recent Activity", FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = FrozenBrush(muted) });
         rHead.Children.Add(new TextBlock { Text = "See all  →", FontSize = 11.5, Foreground = FrozenBrush(muted), HorizontalAlignment = HorizontalAlignment.Right });
         right.Children.Add(rHead);
 
         var recGrid = new UniformGrid { Columns = 3 };
         var recs = new[]
         {
-            ("Design System.md", "15m ago", "file-text"), ("Roadmap.pdf", "1h ago", "file-pdf"), ("App.xaml.cs", "3h ago", "file-code"),
-            ("Notes.txt", "5h ago", "file-text"), ("Screenshots", "Folder", "folder"), ("Budget.xlsx", "Yesterday", "file-generic")
+            ("Design System.md", "15m ago", "file-text"), ("Roadmap.pdf", "1h ago", "file-pdf"), ("App.xaml.cs", "3h ago", "file-code")
         };
         for (int i = 0; i < recs.Length; i++)
         {
             var (rn, rt, rk) = recs[i];
-            int col = i % 3;
-            var row = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            var stack = new StackPanel();
             var ic = NativeStockIconExtractor.GetStockIcon(rk);
-            if (ic != null) row.Children.Add(new Image { Source = ic, Width = 24, Height = 24, Margin = new Thickness(0, 0, 9, 0) });
-            var ts = new StackPanel();
-            ts.Children.Add(new TextBlock { Text = rn, FontSize = 11, FontWeight = FontWeights.Medium, Foreground = FrozenBrush(ink) });
-            ts.Children.Add(new TextBlock { Text = rt, FontSize = 9.5, Foreground = FrozenBrush(muted) });
-            row.Children.Add(ts);
-            recGrid.Children.Add(new Border { CornerRadius = new CornerRadius(13), BorderThickness = new Thickness(1), BorderBrush = cardRim, Background = cardBg, Padding = new Thickness(10, 9, 10, 9), Margin = new Thickness(0, 0, col < 2 ? 10 : 0, 10), Child = row });
+            if (ic != null) stack.Children.Add(new Image { Source = ic, Width = 26, Height = 26, HorizontalAlignment = HorizontalAlignment.Left });
+            stack.Children.Add(new TextBlock { Text = rn, FontSize = 11.5, FontWeight = FontWeights.Medium, Foreground = FrozenBrush(ink), Margin = new Thickness(0, 10, 0, 2), TextTrimming = TextTrimming.CharacterEllipsis });
+            stack.Children.Add(new TextBlock { Text = rt, FontSize = 10, Foreground = FrozenBrush(muted) });
+            recGrid.Children.Add(new Border { CornerRadius = new CornerRadius(13), BorderThickness = new Thickness(1), BorderBrush = cardRim, Background = cardBg, Padding = new Thickness(12, 11, 12, 11), Margin = new Thickness(0, 0, i < 2 ? 10 : 0, 0), Child = stack });
         }
         right.Children.Add(recGrid);
         Grid.SetColumn(right, 1);
         panes.Children.Add(right);
         mainGrid.Children.Add(panes);
 
-        var ft = new Border { BorderThickness = new Thickness(0, 1, 0, 0), BorderBrush = divBrush, Padding = new Thickness(24, 12, 24, 12) };
+        var ft = new Border { BorderThickness = new Thickness(0, 1, 0, 0), BorderBrush = FrozenBrush(Color.FromArgb(isDark ? (byte)24 : (byte)26, isDark ? (byte)255 : (byte)15, isDark ? (byte)255 : (byte)23, isDark ? (byte)255 : (byte)42)), Padding = new Thickness(24, 12, 24, 12) };
         var fg = new Grid();
         var fl = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        foreach (string p in new[] { "M 2,5 H 18 V 15 H 2 Z", "M 3,5 L 8,10 L 3,15 M 10,15 H 17", SettingsGearPath })
-            fl.Children.Add(new System.Windows.Shapes.Path { Data = Geometry.Parse(p), Stroke = FrozenBrush(ink), StrokeThickness = 1.5, Width = 14, Height = 14, Stretch = Stretch.Uniform, Margin = new Thickness(0, 0, 18, 0) });
+        var explorerFooterIc = NativeStockIconExtractor.GetStockIcon("explorer");
+        if (explorerFooterIc != null) fl.Children.Add(new Image { Source = explorerFooterIc, Width = 18, Height = 18, Margin = new Thickness(0, 0, 16, 0) });
+        var terminalFooterIc = ResolvePinnedIcon("wt.exe");
+        if (terminalFooterIc != null) fl.Children.Add(new Image { Source = terminalFooterIc, Width = 18, Height = 18, Margin = new Thickness(0, 0, 16, 0) });
+        fl.Children.Add(new System.Windows.Shapes.Path { Data = Geometry.Parse(SettingsGearPath), Stroke = FrozenBrush(ink), StrokeThickness = 1.5, Width = 14, Height = 14, Stretch = Stretch.Uniform, Margin = new Thickness(0, 0, 16, 0), VerticalAlignment = VerticalAlignment.Center });
         fg.Children.Add(fl);
         var fr = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
         foreach (string p in new[] { "M 13.5,3.2 A 6.8,6.8 0 1 0 16.8,13.5 A 5.4,5.4 0 1 1 13.5,3.2 Z", "M 16,10 A 6,6 0 1 1 14.2,5.8", "M 10,2.5 V 9 M 5.8,4.6 A 6.4,6.4 0 1 0 14.2,4.6", "M 10,3.5 A 3,3 0 1 0 10,9.5 A 3,3 0 1 0 10,3.5 M 4.5,16.5 C 4.5,13 7,11.5 10,11.5 C 13,11.5 15.5,13 15.5,16.5" })

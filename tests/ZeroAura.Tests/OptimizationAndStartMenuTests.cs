@@ -150,6 +150,11 @@ public sealed class OptimizationAndStartMenuTests
         Assert.DoesNotContain("FindTagged<", src, StringComparison.Ordinal);
         Assert.DoesNotContain("Customize theme & widgets", src, StringComparison.Ordinal);
         Assert.DoesNotContain("Focus & schedule", src, StringComparison.Ordinal);
+
+        string glassPath = Path.Combine(FindRepoRoot(), "src", "ZeroAura.UI.Shared", "Helpers", "AuraGlassBackdrop.cs");
+        string glassSrc = File.ReadAllText(glassPath);
+        Assert.Contains("~WsSysMenu", glassSrc, StringComparison.Ordinal);
+        Assert.Contains("SwpFrameChanged", glassSrc, StringComparison.Ordinal);
     }
 
     [Fact]
