@@ -136,14 +136,17 @@ public sealed class OptimizationAndStartMenuTests
     }
 
     [Fact]
-    public void StartMenu_UsesDirectElementStylingAndAcrylicBlur_NoScrollViewerVisualTreeTrap()
+    public void StartMenu_UsesSmoothRoundedEdgesDirectStylingAndNoAiPlaceholderTasks()
     {
         string path = Path.Combine(FindRepoRoot(), "src", "ZeroAura.UI.Shared", "Controls", "AuraStartMenuWindow.cs");
         string src = File.ReadAllText(path);
 
-        Assert.Contains("AuraGlassBackdrop.ApplyAcrylic", src, StringComparison.Ordinal);
+        Assert.Contains("CornerRadiusPx = 26.0", src, StringComparison.Ordinal);
+        Assert.DoesNotContain("AuraGlassBackdrop.ApplyAcrylic", src, StringComparison.Ordinal);
         Assert.DoesNotContain("new ScrollViewer", src, StringComparison.Ordinal);
         Assert.DoesNotContain("FindTagged<", src, StringComparison.Ordinal);
+        Assert.DoesNotContain("Customize theme & widgets", src, StringComparison.Ordinal);
+        Assert.DoesNotContain("Focus & schedule", src, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -231,10 +234,15 @@ public sealed class OptimizationAndStartMenuTests
         var files = new List<RecentFileEntry> { new() { Name = "display-notes.txt", TargetPath = "dn.txt", TimeAgo = "5m ago" } };
 
         var allHits = StartMenuAppCatalog.SearchAll("display", "All", apps, files);
-        Assert.True(allHits.Count >= 3); // App + Setting + File
-        Assert.Contains(allHits, h => h.Kind == "App");
-        Assert.Contains(allHits, h => h.Kind == "Setting");
-        Assert.Contains(allHits, h => h.Kind == "File");
+        Assert.True(allHits.Count >= 3);
+        int appIdx = allHits.FindIndex(h => h.Kind == "App");
+        int fileIdx = allHits.FindIndex(h => h.Kind == "File");
+        int setIdx = allHits.FindIndex(h => h.Kind == "Setting");
+        Assert.True(appIdx >= 0 && fileIdx > appIdx && setIdx > fileIdx, $"Expected App < File < Setting, got {appIdx}, {fileIdx}, {setIdx}");
+
+        string catalogSrc = File.ReadAllText(Path.Combine(FindRepoRoot(), "src", "ZeroAura.UI.Shared", "Helpers", "StartMenuAppCatalog.cs"));
+        Assert.Contains("shell:AppsFolder", catalogSrc, StringComparison.Ordinal);
+        Assert.Contains("QueryWindowsSearchIndex", catalogSrc, StringComparison.Ordinal);
 
         var mathHits = StartMenuAppCatalog.SearchAll("12+30", "All", apps, files);
         Assert.Equal("Calculator", mathHits[0].Kind);

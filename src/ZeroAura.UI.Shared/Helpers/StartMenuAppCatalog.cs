@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Windows.Media.Imaging;
 
 namespace ZeroAura.UI.Shared.Helpers;
@@ -13,6 +14,7 @@ public sealed class StartMenuAppEntry
 
     /// <summary>
     /// Lazily resolves and caches the shell icon on first access (virtualized ListBox only triggers visible rows).
+    /// Supports both classic .lnk shortcuts and shell:AppsFolder\&lt;AUMID&gt; Store/UWP apps.
     /// </summary>
     public BitmapSource? Icon
     {
@@ -21,9 +23,17 @@ public sealed class StartMenuAppEntry
             if (!_iconLoaded)
             {
                 _iconLoaded = true;
-                if (!string.IsNullOrWhiteSpace(ShortcutPath) && File.Exists(ShortcutPath))
+                if (!string.IsNullOrWhiteSpace(ShortcutPath))
                 {
-                    _icon = NativeStockIconExtractor.GetFileIcon(ShortcutPath);
+                    if (ShortcutPath.StartsWith(@"shell:AppsFolder\", StringComparison.OrdinalIgnoreCase))
+                    {
+                        _icon = NativeStockIconExtractor.GetShellItemIcon(ShortcutPath, 48);
+                    }
+                    else if (File.Exists(ShortcutPath))
+                    {
+                        _icon = NativeStockIconExtractor.GetShellItemIcon(ShortcutPath, 48)
+                            ?? NativeStockIconExtractor.GetFileIcon(ShortcutPath);
+                    }
                 }
             }
             return _icon;
@@ -43,6 +53,7 @@ public sealed class RecentFileEntry
     public string TargetPath { get; set; } = string.Empty;
     public string ShortcutPath { get; set; } = string.Empty;
     public string TimeAgo { get; set; } = string.Empty;
+    public bool IsDirectory { get; set; }
     private BitmapSource? _icon;
     private bool _iconLoaded;
 
@@ -53,14 +64,21 @@ public sealed class RecentFileEntry
             if (!_iconLoaded)
             {
                 _iconLoaded = true;
-                string lookup = !string.IsNullOrWhiteSpace(TargetPath) && File.Exists(TargetPath)
-                    ? TargetPath
-                    : ShortcutPath;
-                if (!string.IsNullOrWhiteSpace(lookup) && File.Exists(lookup))
+                if (IsDirectory)
                 {
-                    _icon = NativeStockIconExtractor.GetFileIcon(lookup);
+                    _icon = NativeStockIconExtractor.GetStockIcon("folder");
                 }
-                _icon ??= NativeStockIconExtractor.GetStockIcon("file-generic");
+                else
+                {
+                    string lookup = !string.IsNullOrWhiteSpace(TargetPath) && File.Exists(TargetPath)
+                        ? TargetPath
+                        : ShortcutPath;
+                    if (!string.IsNullOrWhiteSpace(lookup) && File.Exists(lookup))
+                    {
+                        _icon = NativeStockIconExtractor.GetFileIcon(lookup);
+                    }
+                    _icon ??= NativeStockIconExtractor.GetStockIcon("file-generic");
+                }
             }
             return _icon;
         }
@@ -93,6 +111,7 @@ public sealed class StartMenuSearchItem
             if (AppEntry != null) return AppEntry.Icon;
             if (FileEntry != null) return FileEntry.Icon;
             if (Kind == "Setting") return NativeStockIconExtractor.GetStockIcon("settings");
+            if (Kind == "Folder") return NativeStockIconExtractor.GetStockIcon("folder");
             if (Kind == "Calculator") return NativeStockIconExtractor.GetStockIcon("control-panel");
             return NativeStockIconExtractor.GetStockIcon("file-generic");
         }
@@ -116,15 +135,53 @@ public sealed class CuratedSettingEntry
 }
 
 /// <summary>
-/// Fast, zero-idle-cost Start Menu indexer and ranked fuzzy search across installed apps,
-/// curated Windows Settings and system tools, recent files, user folders, and inline arithmetic.
+/// Fast, zero-idle-cost Start Menu indexer and strict Apps-first search across ALL installed apps
+/// (Win32 .lnk shortcuts + UWP/Store apps via shell:AppsFolder), user files &amp; folders,
+/// live Windows Search SystemIndex (net472), curated Settings/system tools, and inline arithmetic.
 /// </summary>
 public static class StartMenuAppCatalog
 {
+    private const uint SigdnNormalDisplay = 0x00000000;
+    private const uint SigdnParentRelativeParsing = 0x80018001;
+    private static readonly Guid IidShellItem = new("43826d1e-e718-42ee-bc55-a1e261c37bfe");
+    private static readonly Guid IidEnumShellItems = new("70629033-e363-4a28-a567-0db78006e6d7");
+    private static readonly Guid BhidEnumItems = new("94f60519-2850-4924-aa5a-d15e84868039");
+
+    [ComImport]
+    [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    [Guid("43826d1e-e718-42ee-bc55-a1e261c37bfe")]
+    private interface IShellItem
+    {
+        [PreserveSig] int BindToHandler(IntPtr pbc, [MarshalAs(UnmanagedType.LPStruct)] Guid bhid, [MarshalAs(UnmanagedType.LPStruct)] Guid riid, out IntPtr ppv);
+        [PreserveSig] int GetParent(out IShellItem ppsi);
+        [PreserveSig] int GetDisplayName(uint sigdnName, out IntPtr ppszName);
+        [PreserveSig] int GetAttributes(uint sfgaoMask, out uint psfgaoAttribs);
+        [PreserveSig] int Compare(IShellItem psi, uint hint, out int piOrder);
+    }
+
+    [ComImport]
+    [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    [Guid("70629033-e363-4a28-a567-0db78006e6d7")]
+    private interface IEnumShellItems
+    {
+        [PreserveSig] int Next(uint celt, out IntPtr rgelt, out uint pceltFetched);
+        [PreserveSig] int Skip(uint celt);
+        [PreserveSig] int Reset();
+        [PreserveSig] int Clone(out IEnumShellItems ppenum);
+    }
+
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+    private static extern int SHCreateItemFromParsingName(string pszPath, IntPtr pbc, ref Guid riid, out IntPtr ppv);
+
     private static readonly string[] NoiseTokens =
     {
         "uninstall", "readme", "release notes", "help", "documentation",
         "manual", "website", "license", "changelog", "visit "
+    };
+
+    private static readonly HashSet<string> SkippedDirs = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "node_modules", ".git", ".vs", "bin", "obj", "__pycache__", "AppData", "$Recycle.Bin", "System Volume Information"
     };
 
     private static readonly CuratedSettingEntry[] CuratedSettings =
@@ -198,7 +255,94 @@ public static class StartMenuAppCatalog
             catch { }
         }
 
+        // Augment with ALL Store / UWP / Win32 apps from shell:AppsFolder.
+        foreach (var shellApp in ScanShellAppsFolder())
+        {
+            if (IsNoiseShortcut(shellApp.Name)) continue;
+            if (!seen.Add(shellApp.Name)) continue;
+            results.Add(shellApp);
+        }
+
         return results.OrderBy(e => e.Name, StringComparer.OrdinalIgnoreCase).ToList();
+    }
+
+    private static List<StartMenuAppEntry> ScanShellAppsFolder()
+    {
+        var list = new List<StartMenuAppEntry>();
+        IntPtr folderPtr = IntPtr.Zero;
+        IntPtr enumPtr = IntPtr.Zero;
+        object? folderObj = null;
+        object? enumObj = null;
+        try
+        {
+            Guid iidItem = IidShellItem;
+            if (SHCreateItemFromParsingName("shell:AppsFolder", IntPtr.Zero, ref iidItem, out folderPtr) != 0 || folderPtr == IntPtr.Zero)
+                return list;
+
+            folderObj = Marshal.GetObjectForIUnknown(folderPtr);
+            if (folderObj is not IShellItem folderItem) return list;
+
+            if (folderItem.BindToHandler(IntPtr.Zero, BhidEnumItems, IidEnumShellItems, out enumPtr) != 0 || enumPtr == IntPtr.Zero)
+                return list;
+
+            enumObj = Marshal.GetObjectForIUnknown(enumPtr);
+            if (enumObj is not IEnumShellItems enumItems) return list;
+
+            while (enumItems.Next(1, out IntPtr itemPtr, out uint fetched) == 0 && fetched == 1 && itemPtr != IntPtr.Zero)
+            {
+                object? childObj = null;
+                try
+                {
+                    childObj = Marshal.GetObjectForIUnknown(itemPtr);
+                    if (childObj is IShellItem child)
+                    {
+                        string? display = GetDisplayName(child, SigdnNormalDisplay);
+                        string? parsing = GetDisplayName(child, SigdnParentRelativeParsing);
+                        if (!string.IsNullOrWhiteSpace(display) && !string.IsNullOrWhiteSpace(parsing))
+                        {
+                            list.Add(new StartMenuAppEntry
+                            {
+                                Name = display!.Trim(),
+                                ShortcutPath = @"shell:AppsFolder\" + parsing!.Trim()
+                            });
+                        }
+                    }
+                }
+                catch { }
+                finally
+                {
+                    if (childObj != null && Marshal.IsComObject(childObj)) Marshal.ReleaseComObject(childObj);
+                    Marshal.Release(itemPtr);
+                }
+            }
+        }
+        catch { }
+        finally
+        {
+            if (enumObj != null && Marshal.IsComObject(enumObj)) Marshal.ReleaseComObject(enumObj);
+            if (enumPtr != IntPtr.Zero) Marshal.Release(enumPtr);
+            if (folderObj != null && Marshal.IsComObject(folderObj)) Marshal.ReleaseComObject(folderObj);
+            if (folderPtr != IntPtr.Zero) Marshal.Release(folderPtr);
+        }
+        return list;
+    }
+
+    private static string? GetDisplayName(IShellItem item, uint sigdn)
+    {
+        IntPtr psz = IntPtr.Zero;
+        try
+        {
+            if (item.GetDisplayName(sigdn, out psz) == 0 && psz != IntPtr.Zero)
+            {
+                return Marshal.PtrToStringUni(psz);
+            }
+        }
+        catch { }
+        finally
+        {
+            if (psz != IntPtr.Zero) Marshal.FreeCoTaskMem(psz);
+        }
+        return null;
     }
 
     public static List<RecentFileEntry> ScanRecentFiles(int maxCount = 12)
@@ -226,7 +370,8 @@ public static class StartMenuAppCatalog
 
                 string? target = null;
                 try { target = NativeStockIconExtractor.ResolveShortcutTargetPath(fi.FullName); } catch { }
-                if (!string.IsNullOrWhiteSpace(target) && !File.Exists(target) && !Directory.Exists(target)) continue;
+                bool isDir = !string.IsNullOrWhiteSpace(target) && Directory.Exists(target);
+                if (!string.IsNullOrWhiteSpace(target) && !File.Exists(target) && !isDir) continue;
 
                 string key = !string.IsNullOrWhiteSpace(target) ? target! : name;
                 if (!seen.Add(key)) continue;
@@ -236,7 +381,8 @@ public static class StartMenuAppCatalog
                     Name = name,
                     TargetPath = target ?? fi.FullName,
                     ShortcutPath = fi.FullName,
-                    TimeAgo = FormatTimeAgo(now - fi.LastWriteTimeUtc)
+                    TimeAgo = FormatTimeAgo(now - fi.LastWriteTimeUtc),
+                    IsDirectory = isDir
                 });
             }
         }
@@ -244,45 +390,149 @@ public static class StartMenuAppCatalog
         return results;
     }
 
-    public static List<RecentFileEntry> ScanUserQuickFiles(int maxPerFolder = 40)
+    /// <summary>
+    /// Fast bounded BFS scan (max depth 3, max 900 items) across Desktop, Documents, Downloads,
+    /// Pictures, Music, and Videos, indexing both files and folders while skipping noise directories.
+    /// </summary>
+    public static List<RecentFileEntry> ScanUserQuickFiles(int maxTotal = 900, int maxDepth = 3)
     {
         var results = new List<RecentFileEntry>();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         string user = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        string[] dirs =
+        string[] roots =
         {
             Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),
             Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
-            string.IsNullOrWhiteSpace(user) ? string.Empty : Path.Combine(user, "Downloads")
+            string.IsNullOrWhiteSpace(user) ? string.Empty : Path.Combine(user, "Downloads"),
+            Environment.GetFolderPath(Environment.SpecialFolder.MyPictures),
+            Environment.GetFolderPath(Environment.SpecialFolder.MyMusic),
+            Environment.GetFolderPath(Environment.SpecialFolder.MyVideos)
         };
 
-        DateTime now = DateTime.UtcNow;
-        foreach (string dir in dirs)
+        var queue = new Queue<(string Dir, int Depth)>();
+        foreach (string r in roots)
         {
-            if (string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir)) continue;
+            if (!string.IsNullOrWhiteSpace(r) && Directory.Exists(r))
+            {
+                queue.Enqueue((r, 0));
+            }
+        }
+
+        DateTime now = DateTime.UtcNow;
+        while (queue.Count > 0 && results.Count < maxTotal)
+        {
+            var (currentDir, depth) = queue.Dequeue();
+            DirectoryInfo di;
+            try { di = new DirectoryInfo(currentDir); }
+            catch { continue; }
+
             try
             {
-                int count = 0;
-                foreach (var fi in new DirectoryInfo(dir).EnumerateFiles("*", SearchOption.TopDirectoryOnly)
-                    .OrderByDescending(f => f.LastWriteTimeUtc))
+                foreach (var fi in di.EnumerateFiles("*", SearchOption.TopDirectoryOnly))
                 {
-                    if (count >= maxPerFolder) break;
+                    if (results.Count >= maxTotal) break;
                     if ((fi.Attributes & (FileAttributes.Hidden | FileAttributes.System)) != 0) continue;
                     if (fi.Name.Equals("desktop.ini", StringComparison.OrdinalIgnoreCase)) continue;
                     if (!seen.Add(fi.FullName)) continue;
 
-                    count++;
                     results.Add(new RecentFileEntry
                     {
                         Name = fi.Name,
                         TargetPath = fi.FullName,
                         ShortcutPath = fi.FullName,
-                        TimeAgo = FormatTimeAgo(now - fi.LastWriteTimeUtc)
+                        TimeAgo = FormatTimeAgo(now - fi.LastWriteTimeUtc),
+                        IsDirectory = false
                     });
                 }
             }
             catch { }
+
+            if (depth >= maxDepth) continue;
+
+            try
+            {
+                foreach (var sub in di.EnumerateDirectories("*", SearchOption.TopDirectoryOnly))
+                {
+                    if (results.Count >= maxTotal) break;
+                    if ((sub.Attributes & (FileAttributes.Hidden | FileAttributes.System)) != 0) continue;
+                    if (SkippedDirs.Contains(sub.Name)) continue;
+                    if (!seen.Add(sub.FullName)) continue;
+
+                    results.Add(new RecentFileEntry
+                    {
+                        Name = sub.Name,
+                        TargetPath = sub.FullName,
+                        ShortcutPath = sub.FullName,
+                        TimeAgo = "Folder",
+                        IsDirectory = true
+                    });
+                    queue.Enqueue((sub.FullName, depth + 1));
+                }
+            }
+            catch { }
         }
+        return results;
+    }
+
+    /// <summary>
+    /// Queries Windows Search SystemIndex directly on net472 to find files anywhere on indexed drives.
+    /// Returns an empty list gracefully on non-Framework targets or if the Search service is stopped.
+    /// </summary>
+    public static List<RecentFileEntry> QueryWindowsSearchIndex(string query, int maxResults = 14)
+    {
+        var results = new List<RecentFileEntry>();
+#if NETFRAMEWORK
+        string q = (query ?? string.Empty).Trim();
+        if (q.Length < 2) return results;
+
+        // Sanitize SQL LIKE literal characters strictly to prevent malformed queries.
+        string safe = q.Replace("'", "''").Replace("%", string.Empty).Replace("_", string.Empty).Replace("[", string.Empty).Replace("]", string.Empty);
+        if (safe.Length < 2) return results;
+
+        try
+        {
+            using var conn = new System.Data.OleDb.OleDbConnection("Provider=Search.CollatorDSO;Extended Properties='Application=Windows';");
+            conn.Open();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandTimeout = 2;
+            cmd.CommandText = $"SELECT TOP {Math.Max(1, Math.Min(30, maxResults))} System.ItemNameDisplay, System.ItemPathDisplay, System.DateModified, System.ItemType FROM SystemIndex WHERE System.ItemNameDisplay LIKE '%{safe}%' ORDER BY System.DateModified DESC";
+
+            DateTime now = DateTime.UtcNow;
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            using var reader = cmd.ExecuteReader();
+            while (reader != null && reader.Read())
+            {
+                string name = reader.IsDBNull(0) ? string.Empty : Convert.ToString(reader.GetValue(0)) ?? string.Empty;
+                string path = reader.IsDBNull(1) ? string.Empty : Convert.ToString(reader.GetValue(1)) ?? string.Empty;
+                if (string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(path)) continue;
+                if (path.IndexOf(@"\AppData\", StringComparison.OrdinalIgnoreCase) >= 0) continue;
+                if (path.IndexOf(@"\$Recycle.Bin\", StringComparison.OrdinalIgnoreCase) >= 0) continue;
+                if (!seen.Add(path)) continue;
+
+                string timeAgo = "File";
+                bool isDir = false;
+                if (!reader.IsDBNull(3))
+                {
+                    string itemType = Convert.ToString(reader.GetValue(3)) ?? string.Empty;
+                    isDir = string.Equals(itemType, "Directory", StringComparison.OrdinalIgnoreCase);
+                }
+                if (!reader.IsDBNull(2) && DateTime.TryParse(Convert.ToString(reader.GetValue(2)), out DateTime dt))
+                {
+                    timeAgo = isDir ? "Folder" : FormatTimeAgo(now - dt.ToUniversalTime());
+                }
+
+                results.Add(new RecentFileEntry
+                {
+                    Name = name,
+                    TargetPath = path,
+                    ShortcutPath = path,
+                    TimeAgo = timeAgo,
+                    IsDirectory = isDir
+                });
+            }
+        }
+        catch { }
+#endif
         return results;
     }
 
@@ -334,8 +584,8 @@ public static class StartMenuAppCatalog
     }
 
     /// <summary>
-    /// Fast, ranked search across inline math, installed apps, curated Settings/tools, and files.
-    /// Capped at maxResults to keep every keystroke under ~5ms.
+    /// Fast, strict Apps-first ranked search:
+    /// Math calculator -> Apps -> Files &amp; Folders -> Settings &amp; System Tools.
     /// </summary>
     public static List<StartMenuSearchItem> SearchAll(
         string? query,
@@ -343,15 +593,16 @@ public static class StartMenuAppCatalog
         IReadOnlyList<StartMenuAppEntry> apps,
         IReadOnlyList<RecentFileEntry>? recentFiles = null,
         IReadOnlyList<RecentFileEntry>? userFiles = null,
-        int maxResults = 24)
+        int maxResults = 28)
     {
         string q = (query ?? string.Empty).Trim();
         string cat = string.IsNullOrWhiteSpace(categoryFilter) ? "All" : categoryFilter!.Trim();
-        bool wantApps = cat.Equals("All", StringComparison.OrdinalIgnoreCase) || cat.Equals("Apps", StringComparison.OrdinalIgnoreCase);
-        bool wantSettings = cat.Equals("All", StringComparison.OrdinalIgnoreCase) || cat.Equals("Settings", StringComparison.OrdinalIgnoreCase);
-        bool wantFiles = cat.Equals("All", StringComparison.OrdinalIgnoreCase) || cat.Equals("Files", StringComparison.OrdinalIgnoreCase);
+        bool isAll = cat.Equals("All", StringComparison.OrdinalIgnoreCase);
+        bool wantApps = isAll || cat.Equals("Apps", StringComparison.OrdinalIgnoreCase);
+        bool wantFiles = isAll || cat.Equals("Files", StringComparison.OrdinalIgnoreCase);
+        bool wantSettings = isAll || cat.Equals("Settings", StringComparison.OrdinalIgnoreCase);
 
-        var hits = new List<StartMenuSearchItem>(Math.Min(maxResults + 8, 64));
+        var hits = new List<StartMenuSearchItem>(Math.Min(maxResults + 16, 96));
 
         if (!string.IsNullOrEmpty(q) && TryEvaluateMath(q, out string mathResult))
         {
@@ -361,10 +612,11 @@ public static class StartMenuAppCatalog
                 Subtitle = $"{q} = {mathResult} (Enter to copy)",
                 TargetPath = "clipboard:" + mathResult,
                 Kind = "Calculator",
-                Score = 10000
+                Score = 100000
             });
         }
 
+        // Tier 1: Apps (ALWAYS above files and settings in All mode)
         if (wantApps && apps != null)
         {
             for (int i = 0; i < apps.Count; i++)
@@ -375,34 +627,16 @@ public static class StartMenuAppCatalog
                 hits.Add(new StartMenuSearchItem
                 {
                     Title = app.Name,
-                    Subtitle = "Application",
+                    Subtitle = "App",
                     TargetPath = app.ShortcutPath,
                     Kind = "App",
-                    Score = score + 20,
+                    Score = score + 5000,
                     AppEntry = app
                 });
             }
         }
 
-        if (wantSettings)
-        {
-            for (int i = 0; i < CuratedSettings.Length; i++)
-            {
-                var s = CuratedSettings[i];
-                int score = string.IsNullOrEmpty(q) ? (80 - Math.Min(79, i)) : ScoreMatch(s.Title, s.Keywords, q);
-                if (score <= 0) continue;
-                hits.Add(new StartMenuSearchItem
-                {
-                    Title = s.Title,
-                    Subtitle = s.Target.StartsWith("ms-settings:", StringComparison.OrdinalIgnoreCase) ? "Windows Settings" : "System tool",
-                    TargetPath = s.Target,
-                    Kind = "Setting",
-                    Score = score,
-                    CachedIcon = NativeStockIconExtractor.GetStockIcon(s.IconKey)
-                });
-            }
-        }
-
+        // Tier 2: Files & Folders (ALWAYS right after Apps in All mode)
         if (wantFiles)
         {
             var seenFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -418,16 +652,36 @@ public static class StartMenuAppCatalog
                     hits.Add(new StartMenuSearchItem
                     {
                         Title = f.Name,
-                        Subtitle = string.IsNullOrEmpty(f.TimeAgo) ? "File" : f.TimeAgo,
+                        Subtitle = string.IsNullOrEmpty(f.TimeAgo) ? (f.IsDirectory ? "Folder" : "File") : f.TimeAgo,
                         TargetPath = f.TargetPath,
-                        Kind = "File",
-                        Score = score + bonus,
+                        Kind = f.IsDirectory ? "Folder" : "File",
+                        Score = score + 2000 + bonus,
                         FileEntry = f
                     });
                 }
             }
-            AddFiles(recentFiles, 10);
+            AddFiles(recentFiles, 30);
             AddFiles(userFiles, 0);
+        }
+
+        // Tier 3: Settings & System Tools
+        if (wantSettings)
+        {
+            for (int i = 0; i < CuratedSettings.Length; i++)
+            {
+                var s = CuratedSettings[i];
+                int score = string.IsNullOrEmpty(q) ? (80 - Math.Min(79, i)) : ScoreMatch(s.Title, s.Keywords, q);
+                if (score <= 0) continue;
+                hits.Add(new StartMenuSearchItem
+                {
+                    Title = s.Title,
+                    Subtitle = s.Target.StartsWith("ms-settings:", StringComparison.OrdinalIgnoreCase) ? "Settings" : "System tool",
+                    TargetPath = s.Target,
+                    Kind = "Setting",
+                    Score = score + 500,
+                    CachedIcon = NativeStockIconExtractor.GetStockIcon(s.IconKey)
+                });
+            }
         }
 
         if (string.IsNullOrEmpty(q))
@@ -457,7 +711,6 @@ public static class StartMenuAppCatalog
             if (kIdx >= 0) return 380;
         }
 
-        // Fast ordered subsequence match for short typo-tolerant queries (e.g. "vscode" -> "Visual Studio Code")
         if (query.Length >= 2 && query.Length <= 16)
         {
             int qi = 0;
@@ -476,10 +729,6 @@ public static class StartMenuAppCatalog
         return 0;
     }
 
-    /// <summary>
-    /// Evaluates simple arithmetic expressions safely (+, -, *, /, parentheses, decimals).
-    /// Returns true only when the input contains at least one operator and parses completely.
-    /// </summary>
     public static bool TryEvaluateMath(string input, out string formatted)
     {
         formatted = string.Empty;
