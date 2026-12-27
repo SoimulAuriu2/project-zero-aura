@@ -266,7 +266,7 @@ public sealed class AuraPresetManifest
     public string IconTintHex { get; set; } = "Default";
 
     [DataMember(Name = "cursorScheme", Order = 21)]
-    public string CursorScheme { get; set; } = "AuraDark";
+    public string CursorScheme { get; set; } = "W11ConceptDark";
 
     [DataMember(Name = "enableSounds", Order = 22)]
     public bool EnableSounds { get; set; } = true;

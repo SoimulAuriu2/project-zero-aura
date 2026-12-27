@@ -1,9 +1,8 @@
 {
   "schemaVersion": "1.0",
   "schemes": [
-    { "id": "W11ConceptDark", "name": "W11 Concept Dark", "folder": "cursors/w11-concept-dark", "author": "Jepri Creations" },
-    { "id": "W11ConceptLight", "name": "W11 Concept Light", "folder": "cursors/w11-concept-light", "author": "Jepri Creations" },
-    { "id": "AuraDark", "name": "Aura Dark", "folder": "cursors/aura-dark", "author": "ZERO AURA" },
-    { "id": "AuraLight", "name": "Aura Light", "folder": "cursors/aura-light", "author": "ZERO AURA" }
+    { "id": "WindowsDefault", "name": "Windows Default", "folder": "" },
+    { "id": "W11ConceptDark", "name": "W11 Concept Dark", "folder": "cursors/w11-concept-dark", "author": "Jepri Creations", "url": "https://www.deviantart.com/jepricreations" },
+    { "id": "W11ConceptLight", "name": "W11 Concept Light", "folder": "cursors/w11-concept-light", "author": "Jepri Creations", "url": "https://www.deviantart.com/jepricreations" }
   ]
 }

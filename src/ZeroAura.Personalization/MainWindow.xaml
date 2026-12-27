@@ -754,31 +754,19 @@
                                             <Button HorizontalAlignment="Right" VerticalAlignment="Center" Style="{StaticResource AuraSecondaryButtonStyle}" Content="Apply cursors" Command="{Binding ApplyCursorsCommand}" Padding="14,7" />
                                         </Grid>
                                         <UniformGrid Columns="3">
-                                            <RadioButton Style="{StaticResource AuraChoiceCardStyle}" GroupName="CurScheme" IsChecked="{Binding SelectedCursorScheme, Converter={StaticResource EnumEquals}, ConverterParameter=W11ConceptDark}" Tag="W11ConceptDark" Click="CursorScheme_Click" Margin="0,0,8,8">
+                                            <RadioButton Style="{StaticResource AuraChoiceCardStyle}" GroupName="CurScheme" IsChecked="{Binding SelectedCursorScheme, Converter={StaticResource EnumEquals}, ConverterParameter=W11ConceptDark}" Tag="W11ConceptDark" Click="CursorScheme_Click" Margin="0,0,6,0">
                                                 <StackPanel>
                                                     <TextBlock Text="W11 Concept Dark" FontWeight="SemiBold" />
                                                     <TextBlock Text="Tailless dark, Jepri Creations" Style="{StaticResource AuraCaptionTextStyle}" />
                                                 </StackPanel>
                                             </RadioButton>
-                                            <RadioButton Style="{StaticResource AuraChoiceCardStyle}" GroupName="CurScheme" IsChecked="{Binding SelectedCursorScheme, Converter={StaticResource EnumEquals}, ConverterParameter=W11ConceptLight}" Tag="W11ConceptLight" Click="CursorScheme_Click" Margin="4,0,4,8">
+                                            <RadioButton Style="{StaticResource AuraChoiceCardStyle}" GroupName="CurScheme" IsChecked="{Binding SelectedCursorScheme, Converter={StaticResource EnumEquals}, ConverterParameter=W11ConceptLight}" Tag="W11ConceptLight" Click="CursorScheme_Click" Margin="3,0,3,0">
                                                 <StackPanel>
                                                     <TextBlock Text="W11 Concept Light" FontWeight="SemiBold" />
                                                     <TextBlock Text="Tailless light, Jepri Creations" Style="{StaticResource AuraCaptionTextStyle}" />
                                                 </StackPanel>
                                             </RadioButton>
-                                            <RadioButton Style="{StaticResource AuraChoiceCardStyle}" GroupName="CurScheme" IsChecked="{Binding SelectedCursorScheme, Converter={StaticResource EnumEquals}, ConverterParameter=AuraDark}" Tag="AuraDark" Click="CursorScheme_Click" Margin="8,0,0,8">
-                                                <StackPanel>
-                                                    <TextBlock Text="Aura Dark" FontWeight="SemiBold" />
-                                                    <TextBlock Text="Graphite with pearl outline" Style="{StaticResource AuraCaptionTextStyle}" />
-                                                </StackPanel>
-                                            </RadioButton>
-                                            <RadioButton Style="{StaticResource AuraChoiceCardStyle}" GroupName="CurScheme" IsChecked="{Binding SelectedCursorScheme, Converter={StaticResource EnumEquals}, ConverterParameter=AuraLight}" Tag="AuraLight" Click="CursorScheme_Click" Margin="0,0,8,0">
-                                                <StackPanel>
-                                                    <TextBlock Text="Aura Light" FontWeight="SemiBold" />
-                                                    <TextBlock Text="Pearl with graphite outline" Style="{StaticResource AuraCaptionTextStyle}" />
-                                                </StackPanel>
-                                            </RadioButton>
-                                            <RadioButton Style="{StaticResource AuraChoiceCardStyle}" GroupName="CurScheme" IsChecked="{Binding SelectedCursorScheme, Converter={StaticResource EnumEquals}, ConverterParameter=WindowsDefault}" Tag="WindowsDefault" Click="CursorScheme_Click" Margin="4,0,4,0">
+                                            <RadioButton Style="{StaticResource AuraChoiceCardStyle}" GroupName="CurScheme" IsChecked="{Binding SelectedCursorScheme, Converter={StaticResource EnumEquals}, ConverterParameter=WindowsDefault}" Tag="WindowsDefault" Click="CursorScheme_Click" Margin="6,0,0,0">
                                                 <StackPanel>
                                                     <TextBlock Text="Windows Default" FontWeight="SemiBold" />
                                                     <TextBlock Text="Restore stock system cursors" Style="{StaticResource AuraCaptionTextStyle}" />

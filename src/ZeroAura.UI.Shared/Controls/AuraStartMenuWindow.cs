@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.IO;
-using System.Runtime.InteropServices;
+using System.Runtime.Serialization;
+using System.Runtime.Serialization.Json;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
@@ -22,71 +23,130 @@ namespace ZeroAura.UI.Shared.Controls;
 public sealed class StartMenuAppearanceOptions
 {
     public string Layout { get; set; } = "Balanced";
-    public double GlassOpacity { get; set; } = 0.88;
+    public double GlassOpacity { get; set; } = 0.86;
     public bool ShowQuickFolders { get; set; } = true;
     public bool ShowAllApps { get; set; } = true;
+    public string WeatherCity { get; set; } = string.Empty;
+}
+
+[DataContract]
+internal sealed class StartTaskItem
+{
+    [DataMember(Name = "text")]
+    public string Text { get; set; } = string.Empty;
+
+    [DataMember(Name = "done")]
+    public bool Done { get; set; }
 }
 
 /// <summary>
-/// Optional frosted-glass Start Menu launcher matching ZERO AURA's Floating Dock material.
-/// Scans installed apps asynchronously so pressing the Windows key opens in under 15 ms.
-/// Features: live search with clear button, Compact/Balanced/Expanded sizing, live glass opacity,
-/// toggleable quick folders and all-apps list, right-click Pin/Unpin synced to dock, user badge, and power menu.
+/// Two-pane frosted-glass Start Menu launcher matching ZERO AURA's reference shell design:
+/// - Left sidebar: Greeting/avatar, My Day (date + cached weather), Now Playing (live SMTC),
+///   Quick Links (2-col pills), and persistent local Tasks checklist.
+/// - Right pane: Ranked fuzzy search (apps, settings, files, inline math), category pills,
+///   Pinned app grid with All apps view toggle, and 3-column Recent Activity.
+/// - Footer: Quick launcher icons (Explorer, Terminal, Settings) + direct Sleep (Modern Standby safe),
+///   Restart/Shut down (inline confirmation pill), and Lock controls.
+/// Zero background CPU/RAM when closed; opens immediately and refreshes live cards asynchronously.
 /// </summary>
 public sealed class AuraStartMenuWindow : Window
 {
     private const double CornerRadiusPx = 22.0;
     private const double ShadowPad = 20.0;
 
-    [DllImport("user32.dll")]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool LockWorkStation();
-
-    [DllImport("powrprof.dll", SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool SetSuspendState([MarshalAs(UnmanagedType.Bool)] bool hibernate, [MarshalAs(UnmanagedType.Bool)] bool forceCritical, [MarshalAs(UnmanagedType.Bool)] bool disableWakeEvent);
-
     private readonly Border _card;
     private readonly Border _innerBevel;
+    private readonly Border _sidebarPanel;
+    private readonly Grid _outerHost;
+    private readonly TranslateTransform _openShift = new(0, 12);
+
+    // Left sidebar elements
+    private readonly Border _userAvatar;
+    private readonly TextBlock _userInitials;
+    private readonly TextBlock _greetingText;
+    private readonly TextBlock _subUserText;
+    private readonly Border _weatherPill;
+    private readonly TextBlock _weatherPillText;
+    private readonly TextBlock _myDayDateText;
+    private readonly TextBlock _myDaySubText;
+    private readonly Border _mediaArtBorder;
+    private readonly Image _mediaArtImage;
+    private readonly TextBlock _mediaTitleText;
+    private readonly TextBlock _mediaArtistText;
+    private readonly Border _mediaProgressFill;
+    private readonly System.Windows.Shapes.Path _mediaPlayGlyph;
+    private readonly StackPanel _quickLinksSection;
+    private readonly UniformGrid _quickLinksGrid;
+    private readonly StackPanel _tasksListPanel;
+    private readonly TextBox _newTaskBox;
+    private readonly TextBlock _newTaskPlaceholder;
+
+    // Right pane elements
+    private readonly Border _searchHost;
+    private readonly System.Windows.Shapes.Path _searchIconPath;
     private readonly TextBox _searchBox;
     private readonly TextBlock _searchPlaceholder;
     private readonly TextBlock _searchClearBtn;
-    private readonly StackPanel _pinnedSection;
+    private readonly StackPanel _categoryPillsPanel;
+    private readonly Grid _defaultRightView;
+    private readonly Grid _searchResultsView;
+    private readonly TextBlock _pinnedHeading;
+    private readonly TextBlock _allAppsToggleText;
     private readonly UniformGrid _pinnedGrid;
-    private readonly TextBlock _appsHeading;
+    private readonly Grid _recentSection;
+    private readonly UniformGrid _recentGrid;
+    private readonly TextBlock _resultsHeading;
     private readonly TextBlock _loadingHint;
-    private readonly ListBox _appsList;
-    private readonly StackPanel _footerFolders;
-    private readonly StackPanel _userBadge;
-    private readonly TextBlock _userInitials;
-    private readonly TextBlock _userNameText;
-    private readonly Border _userAvatar;
-    private readonly Border _powerButton;
-    private readonly TranslateTransform _openShift = new(0, 12);
-    private readonly Grid _outerHost;
+    private readonly ListBox _resultsList;
+
+    // Footer elements
+    private readonly Border _footerBorder;
+    private readonly StackPanel _footerLeftIcons;
+    private readonly StackPanel _powerIconsPanel;
+    private readonly Border _powerConfirmPill;
+    private readonly TextBlock _powerConfirmLabel;
+    private readonly Border _powerConfirmActionBtn;
+    private readonly TextBlock _powerConfirmActionText;
+    private string _pendingPowerAction = string.Empty;
+
     private readonly Action<List<AuraDockAppItem>>? _onPinnedAppsChanged;
+    private readonly Action? _onOpenPersonalization;
 
     private List<AuraDockAppItem> _pinnedApps = new();
     private List<StartMenuAppEntry> _allApps = new();
-    private bool _appsLoaded;
-    private bool _appsLoading;
+    private List<RecentFileEntry> _recentFiles = new();
+    private List<RecentFileEntry> _userFiles = new();
+    private List<StartTaskItem> _tasks = new();
+    private bool _catalogLoaded;
+    private bool _catalogLoading;
+    private bool _showingAllApps;
+    private string _activeCategory = "All";
     private bool _isDark = true;
     private bool _reducedTransparency;
+    private bool _mediaIsPlaying;
+    private string _lastMediaTrackKey = string.Empty;
     private StartMenuAppearanceOptions _options = new();
+
     private Color _accentColor = Color.FromRgb(0x82, 0xAC, 0xD9);
     private Color _inkPrimary = Color.FromRgb(0xF5, 0xF7, 0xFB);
-    private Color _inkSecondary = Color.FromRgb(0xB4, 0xBE, 0xCE);
+    private Color _inkSecondary = Color.FromRgb(0xAE, 0xB9, 0xCA);
     private Brush _hoverBrush = Brushes.Transparent;
+    private Brush _cardFillBrush = Brushes.Transparent;
+    private Brush _cardRimBrush = Brushes.Transparent;
+    private Brush _pillBgBrush = Brushes.Transparent;
+    private Brush _accentSoftBrush = Brushes.Transparent;
     private DateTime _lastDeactivatedUtc = DateTime.MinValue;
-    private double _menuWidth = 556.0;
-    private double _menuHeight = 530.0;
+
+    private double _menuWidth = 760.0;
+    private double _menuHeight = 552.0;
     private int _pinnedColumns = 4;
 
     public AuraStartMenuWindow(
         IList<AuraDockAppItem>? pinnedApps = null,
         bool reducedTransparency = false,
         Action<List<AuraDockAppItem>>? onPinnedAppsChanged = null,
-        StartMenuAppearanceOptions? options = null)
+        StartMenuAppearanceOptions? options = null,
+        Action? onOpenPersonalization = null)
     {
         Title = "ZERO AURA Start Menu";
         WindowStyle = WindowStyle.None;
@@ -98,34 +158,272 @@ public sealed class AuraStartMenuWindow : Window
 
         _reducedTransparency = reducedTransparency;
         _onPinnedAppsChanged = onPinnedAppsChanged;
+        _onOpenPersonalization = onOpenPersonalization;
         if (options != null) _options = options;
+
         ApplyLayoutDimensions(_options.Layout);
         Width = _menuWidth + ShadowPad * 2;
         Height = _menuHeight + ShadowPad * 2;
 
         _pinnedApps = (pinnedApps != null && pinnedApps.Count > 0 ? pinnedApps : AuraTaskbarConfig.CreateDefaultPinnedApps())
             .Select(a => a.Clone()).ToList();
+        _tasks = LoadTasks();
 
-        var rootLayout = new Grid();
-        rootLayout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        rootLayout.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
-        rootLayout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        var mainGrid = new Grid();
+        mainGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        mainGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
-        // Top Search Pill with inline clear button
-        var searchHost = new Border
+        var panesGrid = new Grid();
+        panesGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(252, GridUnitType.Pixel) });
+        panesGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+        // ==================== LEFT SIDEBAR ====================
+        _sidebarPanel = new Border
+        {
+            BorderThickness = new Thickness(0, 0, 1, 0),
+            Padding = new Thickness(18, 18, 16, 14)
+        };
+        var sideScroll = new ScrollViewer
+        {
+            VerticalScrollBarVisibility = ScrollBarVisibility.Hidden,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
+        };
+        var sideStack = new StackPanel();
+
+        // 1. Profile Greeting Header
+        var profileRow = new Grid { Margin = new Thickness(0, 0, 0, 16) };
+        profileRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        profileRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        profileRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var avatarWrap = new Grid { Width = 38, Height = 38, Margin = new Thickness(0, 0, 11, 0) };
+        _userAvatar = new Border { Width = 38, Height = 38, CornerRadius = new CornerRadius(19) };
+        string rawUser = string.IsNullOrWhiteSpace(Environment.UserName) ? "User" : Environment.UserName.Trim();
+        _userInitials = new TextBlock
+        {
+            Text = GetUserInitials(rawUser),
+            FontSize = 14,
+            FontWeight = FontWeights.SemiBold,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        _userAvatar.Child = _userInitials;
+        avatarWrap.Children.Add(_userAvatar);
+        var onlineDot = new Ellipse
+        {
+            Width = 9,
+            Height = 9,
+            Fill = FrozenBrush(Color.FromRgb(0x34, 0xD3, 0x99)),
+            Stroke = FrozenBrush(Color.FromRgb(0x16, 0x1A, 0x24)),
+            StrokeThickness = 1.5,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Bottom
+        };
+        avatarWrap.Children.Add(onlineDot);
+        profileRow.Children.Add(avatarWrap);
+
+        var greetStack = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+        _greetingText = new TextBlock { Text = BuildGreeting(rawUser), FontSize = 14.5, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis, Tag = "InkLabel" };
+        _subUserText = new TextBlock { Text = Environment.MachineName, FontSize = 11, Tag = "MutedLabel" };
+        greetStack.Children.Add(_greetingText);
+        greetStack.Children.Add(_subUserText);
+        Grid.SetColumn(greetStack, 1);
+        profileRow.Children.Add(greetStack);
+
+        var gearBtn = MakeIconButton("M 10,7 A 3,3 0 1 0 10,13 A 3,3 0 1 0 10,7 M 10,2 L 11,4 L 13,3.5 L 13.5,5.5 L 15.5,6.5 L 14.5,8.5 L 16.5,10 L 14.5,11.5 L 15.5,13.5 L 13.5,14.5 L 13,16.5 L 11,16 L 10,18 L 9,16 L 7,16.5 L 6.5,14.5 L 4.5,13.5 L 5.5,11.5 L 3.5,10 L 5.5,8.5 L 4.5,6.5 L 6.5,5.5 L 7,3.5 L 9,4 Z", "Personalization settings", () =>
+        {
+            Hide();
+            if (_onOpenPersonalization != null) _onOpenPersonalization();
+            else LaunchTarget("ms-settings:personalization", null);
+        });
+        Grid.SetColumn(gearBtn, 2);
+        profileRow.Children.Add(gearBtn);
+        sideStack.Children.Add(profileRow);
+
+        // 2. My Day Card
+        var myDayCard = MakeSidebarCard();
+        var myDayInner = new StackPanel();
+        var myDayHead = new Grid { Margin = new Thickness(0, 0, 0, 8) };
+        myDayHead.Children.Add(new TextBlock { Text = "My Day", FontSize = 12, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center, Tag = "InkLabel" });
+        _weatherPill = new Border
+        {
+            CornerRadius = new CornerRadius(10),
+            Padding = new Thickness(8, 2.5, 8, 2.5),
+            HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Center,
+            Tag = "PillSurface"
+        };
+        _weatherPillText = new TextBlock { Text = "Weather", FontSize = 10.5, Tag = "MutedLabel" };
+        _weatherPill.Child = _weatherPillText;
+        myDayHead.Children.Add(_weatherPill);
+        myDayInner.Children.Add(myDayHead);
+
+        var dayRow = new Grid();
+        var dayTextStack = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+        _myDayDateText = new TextBlock { Text = DateTime.Now.ToString("dddd, MMM d"), FontSize = 12.5, FontWeight = FontWeights.Medium, Tag = "InkLabel" };
+        _myDaySubText = new TextBlock { Text = "Focus & schedule", FontSize = 10.5, Tag = "MutedLabel" };
+        dayTextStack.Children.Add(_myDayDateText);
+        dayTextStack.Children.Add(_myDaySubText);
+        dayRow.Children.Add(dayTextStack);
+
+        var calBtn = new Border
+        {
+            CornerRadius = new CornerRadius(7),
+            Padding = new Thickness(9, 4, 9, 4),
+            HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Center,
+            Cursor = Cursors.Hand,
+            Tag = "AccentBtn",
+            Child = new TextBlock { Text = "Open", FontSize = 10.5, FontWeight = FontWeights.SemiBold, Tag = "AccentLabel" }
+        };
+        calBtn.MouseLeftButtonUp += (_, _) => { Hide(); LaunchTarget("outlookcal:", null); };
+        dayRow.Children.Add(calBtn);
+        myDayInner.Children.Add(dayRow);
+        myDayCard.Child = myDayInner;
+        sideStack.Children.Add(myDayCard);
+
+        // 3. Now Playing Card
+        var mediaCard = MakeSidebarCard();
+        var mediaInner = new StackPanel();
+        var mediaHead = new Grid { Margin = new Thickness(0, 0, 0, 8) };
+        mediaHead.Children.Add(new TextBlock { Text = "Now Playing", FontSize = 12, FontWeight = FontWeights.SemiBold, Tag = "InkLabel" });
+        var eqPath = new System.Windows.Shapes.Path
+        {
+            Data = Geometry.Parse("M 1,8 V 4 M 4,10 V 2 M 7,7 V 5 M 10,9 V 3"),
+            StrokeThickness = 1.4,
+            StrokeStartLineCap = PenLineCap.Round,
+            Width = 11,
+            Height = 10,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Center,
+            Tag = "MutedStroke"
+        };
+        mediaHead.Children.Add(eqPath);
+        mediaInner.Children.Add(mediaHead);
+
+        var mediaBody = new Grid();
+        mediaBody.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        mediaBody.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        mediaBody.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        _mediaArtBorder = new Border
+        {
+            Width = 34,
+            Height = 34,
+            CornerRadius = new CornerRadius(7),
+            Margin = new Thickness(0, 0, 9, 0),
+            ClipToBounds = true,
+            Tag = "PillSurface"
+        };
+        _mediaArtImage = new Image { Stretch = Stretch.UniformToFill };
+        RenderOptions.SetBitmapScalingMode(_mediaArtImage, BitmapScalingMode.HighQuality);
+        _mediaArtBorder.Child = _mediaArtImage;
+        mediaBody.Children.Add(_mediaArtBorder);
+
+        var trackStack = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 0) };
+        _mediaTitleText = new TextBlock { Text = "Nothing playing", FontSize = 11.5, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis, Tag = "InkLabel" };
+        _mediaArtistText = new TextBlock { Text = "Ready for media", FontSize = 10, TextTrimming = TextTrimming.CharacterEllipsis, Tag = "MutedLabel" };
+        var progTrack = new Border { Height = 2.5, CornerRadius = new CornerRadius(1.25), Margin = new Thickness(0, 5, 0, 0), Tag = "PillSurface", HorizontalAlignment = HorizontalAlignment.Stretch };
+        _mediaProgressFill = new Border { Height = 2.5, CornerRadius = new CornerRadius(1.25), Width = 0, HorizontalAlignment = HorizontalAlignment.Left };
+        progTrack.Child = _mediaProgressFill;
+        trackStack.Children.Add(_mediaTitleText);
+        trackStack.Children.Add(_mediaArtistText);
+        trackStack.Children.Add(progTrack);
+        Grid.SetColumn(trackStack, 1);
+        mediaBody.Children.Add(trackStack);
+
+        var mediaBtns = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        _mediaPlayGlyph = new System.Windows.Shapes.Path { Data = Geometry.Parse("M 3,2 L 10,6 L 3,10 Z"), Width = 10, Height = 10, Stretch = Stretch.Uniform, Tag = "InkFill" };
+        var playBtn = WrapSmallMediaBtn(_mediaPlayGlyph, "Play / Pause", () =>
+        {
+            WindowsMediaSessionReader.TryTogglePlayPause();
+            _ = RefreshMediaAsync();
+        });
+        var nextGlyph = new System.Windows.Shapes.Path { Data = Geometry.Parse("M 2,2 L 8,6 L 2,10 Z M 9,2 V 10"), StrokeThickness = 1.4, Width = 10, Height = 10, Stretch = Stretch.Uniform, Tag = "InkStrokeFill" };
+        var nextBtn = WrapSmallMediaBtn(nextGlyph, "Next track", () =>
+        {
+            WindowsMediaSessionReader.TrySkipNext();
+            _ = RefreshMediaAsync();
+        });
+        mediaBtns.Children.Add(playBtn);
+        mediaBtns.Children.Add(nextBtn);
+        Grid.SetColumn(mediaBtns, 2);
+        mediaBody.Children.Add(mediaBtns);
+        mediaInner.Children.Add(mediaBody);
+        mediaCard.Child = mediaInner;
+        sideStack.Children.Add(mediaCard);
+
+        // 4. Quick Links (2-column compact pills)
+        _quickLinksSection = new StackPanel { Margin = new Thickness(0, 2, 0, 12) };
+        _quickLinksSection.Children.Add(new TextBlock { Text = "Quick Links", FontSize = 11.5, FontWeight = FontWeights.SemiBold, Margin = new Thickness(2, 0, 0, 7), Tag = "MutedLabel" });
+        _quickLinksGrid = new UniformGrid { Columns = 2 };
+        _quickLinksSection.Children.Add(_quickLinksGrid);
+        sideStack.Children.Add(_quickLinksSection);
+
+        // 5. Tasks checklist (local persistent JSON)
+        var tasksSection = new StackPanel { Margin = new Thickness(0, 0, 0, 4) };
+        tasksSection.Children.Add(new TextBlock { Text = "Tasks", FontSize = 11.5, FontWeight = FontWeights.SemiBold, Margin = new Thickness(2, 0, 0, 6), Tag = "MutedLabel" });
+        _tasksListPanel = new StackPanel();
+        tasksSection.Children.Add(_tasksListPanel);
+
+        var addTaskRow = new Grid { Margin = new Thickness(2, 5, 0, 0) };
+        addTaskRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        addTaskRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        addTaskRow.Children.Add(new TextBlock { Text = "+", FontSize = 13, FontWeight = FontWeights.SemiBold, Margin = new Thickness(1, -1, 7, 0), VerticalAlignment = VerticalAlignment.Center, Tag = "MutedLabel" });
+        var taskTbHost = new Grid();
+        _newTaskPlaceholder = new TextBlock { Text = "Add task", FontSize = 11.5, VerticalAlignment = VerticalAlignment.Center, IsHitTestVisible = false, Tag = "MutedLabel" };
+        _newTaskBox = new TextBox
+        {
+            Background = Brushes.Transparent,
+            BorderThickness = new Thickness(0),
+            FontSize = 11.5,
+            VerticalContentAlignment = VerticalAlignment.Center
+        };
+        _newTaskBox.TextChanged += (_, _) => _newTaskPlaceholder.Visibility = string.IsNullOrEmpty(_newTaskBox.Text) ? Visibility.Visible : Visibility.Collapsed;
+        _newTaskBox.KeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Enter && !string.IsNullOrWhiteSpace(_newTaskBox.Text))
+            {
+                _tasks.Add(new StartTaskItem { Text = _newTaskBox.Text.Trim(), Done = false });
+                if (_tasks.Count > 6) _tasks.RemoveAt(0);
+                _newTaskBox.Text = string.Empty;
+                SaveTasks(_tasks);
+                RebuildTasksUI();
+                e.Handled = true;
+            }
+        };
+        taskTbHost.Children.Add(_newTaskPlaceholder);
+        taskTbHost.Children.Add(_newTaskBox);
+        Grid.SetColumn(taskTbHost, 1);
+        addTaskRow.Children.Add(taskTbHost);
+        tasksSection.Children.Add(addTaskRow);
+        sideStack.Children.Add(tasksSection);
+
+        sideScroll.Content = sideStack;
+        _sidebarPanel.Child = sideScroll;
+        Grid.SetColumn(_sidebarPanel, 0);
+        panesGrid.Children.Add(_sidebarPanel);
+
+        // ==================== RIGHT MAIN PANE ====================
+        var rightPane = new Grid { Margin = new Thickness(20, 18, 20, 12) };
+        rightPane.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // Search pill
+        rightPane.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // Category filter pills
+        rightPane.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) }); // Default / Results
+
+        // Search pill
+        _searchHost = new Border
         {
             CornerRadius = new CornerRadius(12),
             BorderThickness = new Thickness(1),
-            Padding = new Thickness(12, 8, 10, 8),
-            Margin = new Thickness(0, 0, 0, 14)
+            Padding = new Thickness(13, 8, 10, 8),
+            Margin = new Thickness(0, 0, 0, 12)
         };
-        searchHost.Name = "SearchHost";
         var searchGrid = new Grid();
         searchGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         searchGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         searchGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-        var searchIcon = new System.Windows.Shapes.Path
+        _searchIconPath = new System.Windows.Shapes.Path
         {
             Data = Geometry.Parse("M 9,2 A 7,7 0 1 0 9,16 A 7,7 0 1 0 9,2 M 14.2,14.2 L 19,19"),
             StrokeThickness = 1.6,
@@ -137,14 +435,14 @@ public sealed class AuraStartMenuWindow : Window
             Margin = new Thickness(0, 0, 10, 0),
             VerticalAlignment = VerticalAlignment.Center
         };
-        searchGrid.Children.Add(searchIcon);
+        searchGrid.Children.Add(_searchIconPath);
 
         var tbLayer = new Grid();
         Grid.SetColumn(tbLayer, 1);
         _searchPlaceholder = new TextBlock
         {
-            Text = "Search apps...",
-            FontSize = 13.5,
+            Text = "Search apps, files, settings, or math...",
+            FontSize = 13,
             VerticalAlignment = VerticalAlignment.Center,
             IsHitTestVisible = false
         };
@@ -152,7 +450,7 @@ public sealed class AuraStartMenuWindow : Window
         {
             Background = Brushes.Transparent,
             BorderThickness = new Thickness(0),
-            FontSize = 13.5,
+            FontSize = 13,
             VerticalContentAlignment = VerticalAlignment.Center
         };
         _searchClearBtn = new TextBlock
@@ -172,157 +470,209 @@ public sealed class AuraStartMenuWindow : Window
             bool hasText = !string.IsNullOrEmpty(_searchBox.Text);
             _searchPlaceholder.Visibility = hasText ? Visibility.Collapsed : Visibility.Visible;
             _searchClearBtn.Visibility = hasText ? Visibility.Visible : Visibility.Collapsed;
-            ApplyFilter();
+            if (hasText) _showingAllApps = false;
+            UpdateRightPaneView();
         };
-        tbLayer.Children.Add(_searchPlaceholder);
-        tbLayer.Children.Add(_searchBox);
-        searchGrid.Children.Add(tbLayer);
-
         _searchClearBtn.MouseLeftButtonUp += (_, e) =>
         {
             _searchBox.Text = string.Empty;
             _searchBox.Focus();
             e.Handled = true;
         };
+        tbLayer.Children.Add(_searchPlaceholder);
+        tbLayer.Children.Add(_searchBox);
+        searchGrid.Children.Add(tbLayer);
         Grid.SetColumn(_searchClearBtn, 2);
         searchGrid.Children.Add(_searchClearBtn);
+        _searchHost.Child = searchGrid;
+        rightPane.Children.Add(_searchHost);
 
-        searchHost.Child = searchGrid;
-        rootLayout.Children.Add(searchHost);
+        // Category pills
+        _categoryPillsPanel = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 14) };
+        Grid.SetRow(_categoryPillsPanel, 1);
+        rightPane.Children.Add(_categoryPillsPanel);
 
-        // Middle Content: Pinned Grid + Virtualized All Apps
-        var midGrid = new Grid();
-        midGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        midGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        midGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        // Default Right View: Pinned + Recent Activity
+        _defaultRightView = new Grid();
+        _defaultRightView.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        _defaultRightView.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
-        _pinnedSection = new StackPanel { Margin = new Thickness(0, 0, 0, 14) };
-        _pinnedSection.Children.Add(new TextBlock { Text = "Pinned", FontSize = 11.5, FontWeight = FontWeights.SemiBold, Margin = new Thickness(4, 0, 0, 8), Tag = "MutedLabel" });
-        _pinnedGrid = new UniformGrid { Columns = _pinnedColumns };
-        _pinnedSection.Children.Add(_pinnedGrid);
-        midGrid.Children.Add(_pinnedSection);
-
-        _appsHeading = new TextBlock { Text = "All apps", FontSize = 11.5, FontWeight = FontWeights.SemiBold, Margin = new Thickness(4, 0, 0, 6), Tag = "MutedLabel" };
-        Grid.SetRow(_appsHeading, 1);
-        midGrid.Children.Add(_appsHeading);
-
-        var appsLayer = new Grid();
-        _loadingHint = new TextBlock
+        var pinnedWrap = new StackPanel();
+        var pinnedHead = new Grid { Margin = new Thickness(2, 0, 2, 10) };
+        _pinnedHeading = new TextBlock { Text = "Pinned", FontSize = 12, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center, Tag = "InkLabel" };
+        _allAppsToggleText = new TextBlock
         {
-            Text = "Loading apps...",
-            FontSize = 12,
-            Margin = new Thickness(8, 6, 0, 0),
-            VerticalAlignment = VerticalAlignment.Top,
-            Visibility = Visibility.Collapsed,
+            Text = "All apps  →",
+            FontSize = 11.5,
+            Cursor = Cursors.Hand,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Center,
             Tag = "MutedLabel"
         };
-        _appsList = new ListBox
+        _allAppsToggleText.MouseLeftButtonUp += (_, _) =>
+        {
+            _showingAllApps = true;
+            UpdateRightPaneView();
+        };
+        pinnedHead.Children.Add(_pinnedHeading);
+        pinnedHead.Children.Add(_allAppsToggleText);
+        pinnedWrap.Children.Add(pinnedHead);
+
+        _pinnedGrid = new UniformGrid { Columns = _pinnedColumns };
+        pinnedWrap.Children.Add(_pinnedGrid);
+        _defaultRightView.Children.Add(pinnedWrap);
+
+        // Recent Activity (3-column cards)
+        _recentSection = new Grid { Margin = new Thickness(0, 10, 0, 0) };
+        _recentSection.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        _recentSection.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        var recHead = new Grid { Margin = new Thickness(2, 0, 2, 8) };
+        recHead.Children.Add(new TextBlock { Text = "Recent Activity", FontSize = 12, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center, Tag = "InkLabel" });
+        var seeAll = new TextBlock
+        {
+            Text = "See all  →",
+            FontSize = 11.5,
+            Cursor = Cursors.Hand,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Center,
+            Tag = "MutedLabel"
+        };
+        seeAll.MouseLeftButtonUp += (_, _) =>
+        {
+            Hide();
+            string rec = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Microsoft", "Windows", "Recent");
+            LaunchTarget(rec, null);
+        };
+        recHead.Children.Add(seeAll);
+        _recentSection.Children.Add(recHead);
+
+        _recentGrid = new UniformGrid { Columns = 3 };
+        Grid.SetRow(_recentGrid, 1);
+        _recentSection.Children.Add(_recentGrid);
+        Grid.SetRow(_recentSection, 1);
+        _defaultRightView.Children.Add(_recentSection);
+
+        // Search / All Apps Results View
+        _searchResultsView = new Grid { Visibility = Visibility.Collapsed };
+        _searchResultsView.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        _searchResultsView.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+
+        var resHead = new Grid { Margin = new Thickness(2, 0, 2, 8) };
+        _resultsHeading = new TextBlock { Text = "Results", FontSize = 12, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center, Tag = "InkLabel" };
+        var backBtn = new TextBlock
+        {
+            Text = "←  Back to Pinned",
+            FontSize = 11.5,
+            Cursor = Cursors.Hand,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Center,
+            Tag = "MutedLabel"
+        };
+        backBtn.MouseLeftButtonUp += (_, _) =>
+        {
+            _showingAllApps = false;
+            _activeCategory = "All";
+            _searchBox.Text = string.Empty;
+            RebuildCategoryPills();
+            UpdateRightPaneView();
+        };
+        resHead.Children.Add(_resultsHeading);
+        resHead.Children.Add(backBtn);
+        _searchResultsView.Children.Add(resHead);
+
+        var listLayer = new Grid();
+        _loadingHint = new TextBlock { Text = "Indexing apps & files...", FontSize = 12, Margin = new Thickness(8, 8, 0, 0), Visibility = Visibility.Collapsed, Tag = "MutedLabel" };
+        _resultsList = new ListBox
         {
             Background = Brushes.Transparent,
             BorderThickness = new Thickness(0),
             FocusVisualStyle = null,
-            ItemTemplate = BuildAppRowTemplate()
+            ItemTemplate = BuildSearchResultTemplate()
         };
-        VirtualizingPanel.SetIsVirtualizing(_appsList, true);
-        VirtualizingPanel.SetVirtualizationMode(_appsList, VirtualizationMode.Recycling);
-        ScrollViewer.SetHorizontalScrollBarVisibility(_appsList, ScrollBarVisibility.Disabled);
-        _appsList.ItemContainerStyle = BuildListItemStyle();
-        _appsList.MouseLeftButtonUp += (_, _) => LaunchSelectedApp();
-        _appsList.ContextMenuOpening += OnAppsListContextMenuOpening;
-        appsLayer.Children.Add(_appsList);
-        appsLayer.Children.Add(_loadingHint);
-        Grid.SetRow(appsLayer, 2);
-        midGrid.Children.Add(appsLayer);
+        VirtualizingPanel.SetIsVirtualizing(_resultsList, true);
+        VirtualizingPanel.SetVirtualizationMode(_resultsList, VirtualizationMode.Recycling);
+        ScrollViewer.SetHorizontalScrollBarVisibility(_resultsList, ScrollBarVisibility.Disabled);
+        _resultsList.MouseLeftButtonUp += (_, _) => ExecuteSelectedResult();
+        _resultsList.ContextMenuOpening += OnResultsContextMenuOpening;
+        listLayer.Children.Add(_resultsList);
+        listLayer.Children.Add(_loadingHint);
+        Grid.SetRow(listLayer, 1);
+        _searchResultsView.Children.Add(listLayer);
 
-        Grid.SetRow(midGrid, 1);
-        rootLayout.Children.Add(midGrid);
+        var viewSwitchHost = new Grid();
+        viewSwitchHost.Children.Add(_defaultRightView);
+        viewSwitchHost.Children.Add(_searchResultsView);
+        Grid.SetRow(viewSwitchHost, 2);
+        rightPane.Children.Add(viewSwitchHost);
 
-        // Footer: User badge + Quick folders + Power button
-        var footer = new Border
+        Grid.SetColumn(rightPane, 1);
+        panesGrid.Children.Add(rightPane);
+        mainGrid.Children.Add(panesGrid);
+
+        // ==================== FOOTER BAR ====================
+        _footerBorder = new Border
         {
             BorderThickness = new Thickness(0, 1, 0, 0),
-            Padding = new Thickness(0, 10, 0, 0),
-            Margin = new Thickness(0, 10, 0, 0)
+            Padding = new Thickness(18, 9, 18, 9)
         };
         var footerGrid = new Grid();
-        footerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        footerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-        var leftFooter = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        _userAvatar = new Border
+        _footerLeftIcons = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        _footerLeftIcons.Children.Add(MakeIconButton("M 2,5 A 1.5,1.5 0 0 1 3.5,3.5 H 7.5 L 9.5,5.5 H 16.5 A 1.5,1.5 0 0 1 18,7 V 15 A 1.5,1.5 0 0 1 16.5,16.5 H 3.5 A 1.5,1.5 0 0 1 2,15 Z", "File Explorer", () => { Hide(); LaunchTarget("explorer.exe", null); }));
+        _footerLeftIcons.Children.Add(MakeIconButton("M 3,5 L 8,10 L 3,15 M 10,15 H 17", "Windows Terminal", () => { Hide(); LaunchTarget("wt.exe", null); }));
+        _footerLeftIcons.Children.Add(MakeIconButton("M 10,7 A 3,3 0 1 0 10,13 A 3,3 0 1 0 10,7 M 10,2 V 4.5 M 10,15.5 V 18 M 2,10 H 4.5 M 15.5,10 H 18 M 4.3,4.3 L 6.1,6.1 M 13.9,13.9 L 15.7,15.7 M 15.7,4.3 L 13.9,6.1 M 6.1,13.9 L 4.3,15.7", "ZERO AURA Settings", () =>
         {
-            Width = 22,
-            Height = 22,
-            CornerRadius = new CornerRadius(11),
-            Margin = new Thickness(2, 0, 7, 0),
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        string rawUser = string.IsNullOrWhiteSpace(Environment.UserName) ? "User" : Environment.UserName.Trim();
-        _userInitials = new TextBlock
-        {
-            Text = GetUserInitials(rawUser),
-            FontSize = 10,
-            FontWeight = FontWeights.SemiBold,
-            HorizontalAlignment = HorizontalAlignment.Center,
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        _userAvatar.Child = _userInitials;
-        _userNameText = new TextBlock
-        {
-            Text = rawUser,
-            FontSize = 11.5,
-            FontWeight = FontWeights.Medium,
-            VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(0, 0, 10, 0),
-            Tag = "InkLabel"
-        };
-        _userBadge = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        _userBadge.Children.Add(_userAvatar);
-        _userBadge.Children.Add(_userNameText);
-        leftFooter.Children.Add(_userBadge);
+            Hide();
+            if (_onOpenPersonalization != null) _onOpenPersonalization();
+            else LaunchTarget("ms-settings:", null);
+        }));
+        footerGrid.Children.Add(_footerLeftIcons);
 
-        _footerFolders = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        leftFooter.Children.Add(_footerFolders);
-        footerGrid.Children.Add(leftFooter);
-
-        _powerButton = new Border
+        // Inline confirmation pill for destructive actions (Restart / Shut down)
+        _powerConfirmPill = new Border
         {
-            CornerRadius = new CornerRadius(9),
-            Padding = new Thickness(10, 6, 10, 6),
-            Background = Brushes.Transparent,
-            Cursor = Cursors.Hand,
+            CornerRadius = new CornerRadius(10),
+            BorderThickness = new Thickness(1),
+            Padding = new Thickness(11, 4, 6, 4),
             HorizontalAlignment = HorizontalAlignment.Right,
             VerticalAlignment = VerticalAlignment.Center,
-            ToolTip = "Power options"
+            Visibility = Visibility.Collapsed,
+            Tag = "PillSurface"
         };
-        var powerContent = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        var powerGlyph = new System.Windows.Shapes.Path
+        var confirmRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        _powerConfirmLabel = new TextBlock { Text = "Restart PC?", FontSize = 11.5, FontWeight = FontWeights.Medium, Margin = new Thickness(0, 0, 10, 0), VerticalAlignment = VerticalAlignment.Center, Tag = "InkLabel" };
+        var cancelBtn = new Border { CornerRadius = new CornerRadius(7), Padding = new Thickness(8, 3, 8, 3), Margin = new Thickness(0, 0, 4, 0), Cursor = Cursors.Hand, Background = Brushes.Transparent, Child = new TextBlock { Text = "Cancel", FontSize = 11, Tag = "MutedLabel" } };
+        cancelBtn.MouseEnter += (_, _) => cancelBtn.Background = _hoverBrush;
+        cancelBtn.MouseLeave += (_, _) => cancelBtn.Background = Brushes.Transparent;
+        cancelBtn.MouseLeftButtonUp += (_, _) => HidePowerConfirm();
+        _powerConfirmActionText = new TextBlock { Text = "Restart", FontSize = 11, FontWeight = FontWeights.SemiBold, Foreground = Brushes.White };
+        _powerConfirmActionBtn = new Border { CornerRadius = new CornerRadius(7), Padding = new Thickness(10, 3, 10, 3), Cursor = Cursors.Hand, Background = FrozenBrush(Color.FromRgb(0xD9, 0x5A, 0x5A)), Child = _powerConfirmActionText };
+        _powerConfirmActionBtn.MouseLeftButtonUp += (_, _) =>
         {
-            Data = Geometry.Parse("M 10,2 V 9 M 5.8,4.2 A 6.5,6.5 0 1 0 14.2,4.2"),
-            StrokeThickness = 1.6,
-            StrokeStartLineCap = PenLineCap.Round,
-            Width = 13,
-            Height = 13,
-            Stretch = Stretch.Uniform,
-            Margin = new Thickness(0, 0, 6, 0)
+            string act = _pendingPowerAction;
+            HidePowerConfirm();
+            Hide();
+            if (act == "restart") SafeSystemPower.Restart();
+            else if (act == "shutdown") SafeSystemPower.ShutDown();
         };
-        powerContent.Children.Add(powerGlyph);
-        powerContent.Children.Add(new TextBlock { Text = "Power", FontSize = 12, FontWeight = FontWeights.Medium, Tag = "InkLabel" });
-        _powerButton.Child = powerContent;
-        _powerButton.MouseEnter += (_, _) => _powerButton.Background = _hoverBrush;
-        _powerButton.MouseLeave += (_, _) => _powerButton.Background = Brushes.Transparent;
-        _powerButton.MouseLeftButtonUp += (_, _) =>
-        {
-            var menu = BuildPowerMenu();
-            menu.PlacementTarget = _powerButton;
-            menu.Placement = PlacementMode.Top;
-            menu.IsOpen = true;
-        };
-        Grid.SetColumn(_powerButton, 1);
-        footerGrid.Children.Add(_powerButton);
-        footer.Child = footerGrid;
-        Grid.SetRow(footer, 2);
-        rootLayout.Children.Add(footer);
+        confirmRow.Children.Add(_powerConfirmLabel);
+        confirmRow.Children.Add(cancelBtn);
+        confirmRow.Children.Add(_powerConfirmActionBtn);
+        _powerConfirmPill.Child = confirmRow;
+        footerGrid.Children.Add(_powerConfirmPill);
+
+        // Direct power icons matching reference image
+        _powerIconsPanel = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
+        _powerIconsPanel.Children.Add(MakeIconButton("M 13.5,3.2 A 6.8,6.8 0 1 0 16.8,13.5 A 5.4,5.4 0 1 1 13.5,3.2 Z", "Sleep", () => { Hide(); SafeSystemPower.Sleep(); }));
+        _powerIconsPanel.Children.Add(MakeIconButton("M 16,10 A 6,6 0 1 1 14.2,5.8 M 14.2,2.5 V 6 H 10.7", "Restart", () => ShowPowerConfirm("restart")));
+        _powerIconsPanel.Children.Add(MakeIconButton("M 10,2.5 V 9 M 5.8,4.6 A 6.4,6.4 0 1 0 14.2,4.6", "Shut down", () => ShowPowerConfirm("shutdown")));
+        _powerIconsPanel.Children.Add(new Border { Width = 1, Height = 16, Margin = new Thickness(6, 0, 6, 0), Tag = "DivBg" });
+        _powerIconsPanel.Children.Add(MakeIconButton("M 10,3.5 A 3,3 0 1 0 10,9.5 A 3,3 0 1 0 10,3.5 M 4.5,16.5 C 4.5,13 7,11.5 10,11.5 C 13,11.5 15.5,13 15.5,16.5", "Lock", () => { Hide(); SafeSystemPower.Lock(); }));
+        footerGrid.Children.Add(_powerIconsPanel);
+
+        _footerBorder.Child = footerGrid;
+        Grid.SetRow(_footerBorder, 1);
+        mainGrid.Children.Add(_footerBorder);
 
         // Layered glass card
         var cardLayer = new Grid();
@@ -334,7 +684,7 @@ public sealed class AuraStartMenuWindow : Window
             IsHitTestVisible = false
         };
         cardLayer.Children.Add(_innerBevel);
-        cardLayer.Children.Add(new Border { Padding = new Thickness(20, 18, 20, 14), Child = rootLayout });
+        cardLayer.Children.Add(mainGrid);
 
         _card = new Border
         {
@@ -342,6 +692,7 @@ public sealed class AuraStartMenuWindow : Window
             Height = _menuHeight,
             CornerRadius = new CornerRadius(CornerRadiusPx),
             BorderThickness = new Thickness(1),
+            ClipToBounds = true,
             Child = cardLayer
         };
 
@@ -359,6 +710,7 @@ public sealed class AuraStartMenuWindow : Window
         Deactivated += (_, _) =>
         {
             _lastDeactivatedUtc = DateTime.UtcNow;
+            HidePowerConfirm();
             if (IsVisible) Hide();
         };
 
@@ -367,9 +719,9 @@ public sealed class AuraStartMenuWindow : Window
 
     public static (double Width, double Height, int Columns) GetLayoutMetrics(string? layout) => (layout ?? "Balanced").ToLowerInvariant() switch
     {
-        "compact" => (468.0, 460.0, 3),
-        "expanded" => (656.0, 576.0, 5),
-        _ => (556.0, 530.0, 4)
+        "compact" => (640.0, 496.0, 3),
+        "expanded" => (860.0, 604.0, 5),
+        _ => (760.0, 552.0, 4)
     };
 
     private void ApplyLayoutDimensions(string? layout)
@@ -378,6 +730,22 @@ public sealed class AuraStartMenuWindow : Window
         _menuWidth = w;
         _menuHeight = h;
         _pinnedColumns = cols;
+    }
+
+    private void ShowPowerConfirm(string action)
+    {
+        _pendingPowerAction = action;
+        _powerConfirmLabel.Text = action == "restart" ? "Restart PC?" : "Shut down PC?";
+        _powerConfirmActionText.Text = action == "restart" ? "Restart" : "Shut down";
+        _powerIconsPanel.Visibility = Visibility.Collapsed;
+        _powerConfirmPill.Visibility = Visibility.Visible;
+    }
+
+    private void HidePowerConfirm()
+    {
+        _pendingPowerAction = string.Empty;
+        _powerConfirmPill.Visibility = Visibility.Collapsed;
+        _powerIconsPanel.Visibility = Visibility.Visible;
     }
 
     public void UpdatePinnedApps(IList<AuraDockAppItem> apps)
@@ -402,7 +770,7 @@ public sealed class AuraStartMenuWindow : Window
         Color surface = TryFindResource("AuraSurfaceColor") is Color c ? c : Color.FromRgb(0x16, 0x1A, 0x24);
         _accentColor = TryFindResource("AuraAccentColor") is Color ac ? ac : Color.FromRgb(0x82, 0xAC, 0xD9);
         _inkPrimary = TryFindResource("AuraInkPrimaryColor") is Color ik ? ik : Color.FromRgb(0xF5, 0xF7, 0xFB);
-        _inkSecondary = TryFindResource("AuraInkSecondaryColor") is Color sk ? sk : Color.FromRgb(0xB4, 0xBE, 0xCE);
+        _inkSecondary = TryFindResource("AuraInkSecondaryColor") is Color sk ? sk : Color.FromRgb(0xAE, 0xB9, 0xCA);
         _isDark = (0.299 * surface.R + 0.587 * surface.G + 0.114 * surface.B) / 255.0 < 0.5;
 
         if (!string.IsNullOrWhiteSpace(fontFamily)) FontFamily = new FontFamily(fontFamily);
@@ -410,69 +778,89 @@ public sealed class AuraStartMenuWindow : Window
         double glassOpacity = Math.Max(0.35, Math.Min(1.0, _options.GlassOpacity));
         _card.Background = MakeGlassFill(_isDark, surface, reducedTransparency, glassOpacity);
         _card.BorderBrush = MakeGlassRim(_isDark);
-        _innerBevel.BorderBrush = FrozenBrush(Color.FromArgb(_isDark ? (byte)36 : (byte)155, 255, 255, 255));
+        _innerBevel.BorderBrush = FrozenBrush(Color.FromArgb(_isDark ? (byte)36 : (byte)160, 255, 255, 255));
         _card.Effect = MakeShadow(_isDark);
+
+        // Heavier translucent sidebar material for hierarchy (apple-design §12)
+        _sidebarPanel.Background = FrozenBrush(Color.FromArgb(
+            reducedTransparency ? (byte)250 : (byte)(_isDark ? 68 : 42),
+            _isDark ? (byte)8 : (byte)230,
+            _isDark ? (byte)11 : (byte)236,
+            _isDark ? (byte)18 : (byte)246));
 
         var inkBrush = FrozenBrush(_inkPrimary);
         var mutedBrush = FrozenBrush(_inkSecondary);
-        var divBrush = FrozenBrush(Color.FromArgb(_isDark ? (byte)42 : (byte)30, _isDark ? (byte)255 : (byte)15, _isDark ? (byte)255 : (byte)23, _isDark ? (byte)255 : (byte)42));
-        var searchBg = FrozenBrush(Color.FromArgb(_isDark ? (byte)28 : (byte)18, _isDark ? (byte)255 : (byte)15, _isDark ? (byte)255 : (byte)23, _isDark ? (byte)255 : (byte)42));
+        var divBrush = FrozenBrush(Color.FromArgb(_isDark ? (byte)40 : (byte)32, _isDark ? (byte)255 : (byte)15, _isDark ? (byte)255 : (byte)23, _isDark ? (byte)255 : (byte)42));
+        _hoverBrush = FrozenBrush(Color.FromArgb(_isDark ? (byte)30 : (byte)20, _isDark ? (byte)255 : (byte)15, _isDark ? (byte)255 : (byte)23, _isDark ? (byte)255 : (byte)42));
+        _cardFillBrush = FrozenBrush(Color.FromArgb(_isDark ? (byte)26 : (byte)145, _isDark ? (byte)255 : (byte)255, _isDark ? (byte)255 : (byte)255, _isDark ? (byte)255 : (byte)255));
+        _cardRimBrush = FrozenBrush(Color.FromArgb(_isDark ? (byte)34 : (byte)55, _isDark ? (byte)255 : (byte)148, _isDark ? (byte)255 : (byte)163, _isDark ? (byte)255 : (byte)184));
+        _pillBgBrush = FrozenBrush(Color.FromArgb(_isDark ? (byte)36 : (byte)24, _isDark ? (byte)255 : (byte)15, _isDark ? (byte)255 : (byte)23, _isDark ? (byte)255 : (byte)42));
+        _accentSoftBrush = FrozenBrush(Color.FromArgb(46, _accentColor.R, _accentColor.G, _accentColor.B));
 
+        _sidebarPanel.BorderBrush = divBrush;
+        _footerBorder.BorderBrush = divBrush;
+        _searchHost.Background = _cardFillBrush;
+        _searchHost.BorderBrush = _cardRimBrush;
+        _searchIconPath.Stroke = mutedBrush;
         _searchBox.Foreground = inkBrush;
         _searchBox.CaretBrush = FrozenBrush(_accentColor);
         _searchPlaceholder.Foreground = mutedBrush;
-        _userAvatar.Background = FrozenBrush(Color.FromArgb(46, _accentColor.R, _accentColor.G, _accentColor.B));
+        _newTaskBox.Foreground = inkBrush;
+        _newTaskBox.CaretBrush = FrozenBrush(_accentColor);
+        _userAvatar.Background = _accentSoftBrush;
         _userInitials.Foreground = FrozenBrush(_accentColor);
-
-        if (_card.Child is Grid cardLayer && cardLayer.Children.Count > 1 &&
-            cardLayer.Children[1] is Border pad && pad.Child is Grid rootLayout)
-        {
-            if (rootLayout.Children[0] is Border sh)
-            {
-                sh.Background = searchBg;
-                sh.BorderBrush = divBrush;
-                if (sh.Child is Grid sg && sg.Children[0] is System.Windows.Shapes.Path sp) sp.Stroke = mutedBrush;
-            }
-            if (rootLayout.Children[2] is Border ft) ft.BorderBrush = divBrush;
-        }
+        _mediaProgressFill.Background = FrozenBrush(_accentColor);
 
         foreach (TextBlock tb in FindTagged<TextBlock>(_card, "MutedLabel")) tb.Foreground = mutedBrush;
         foreach (TextBlock tb in FindTagged<TextBlock>(_card, "InkLabel")) tb.Foreground = inkBrush;
-        if (_powerButton.Child is StackPanel psp && psp.Children[0] is System.Windows.Shapes.Path pg) pg.Stroke = inkBrush;
+        foreach (TextBlock tb in FindTagged<TextBlock>(_card, "AccentLabel")) tb.Foreground = FrozenBrush(_accentColor);
+        foreach (Border b in FindTagged<Border>(_card, "SideCard")) { b.Background = _cardFillBrush; b.BorderBrush = _cardRimBrush; }
+        foreach (Border b in FindTagged<Border>(_card, "PillSurface")) b.Background = _pillBgBrush;
+        foreach (Border b in FindTagged<Border>(_card, "AccentBtn")) b.Background = _accentSoftBrush;
+        foreach (Border b in FindTagged<Border>(_card, "DivBg")) b.Background = divBrush;
+        foreach (System.Windows.Shapes.Path p in FindTagged<System.Windows.Shapes.Path>(_card, "MutedStroke")) p.Stroke = mutedBrush;
+        foreach (System.Windows.Shapes.Path p in FindTagged<System.Windows.Shapes.Path>(_card, "IconStroke")) p.Stroke = inkBrush;
+        foreach (System.Windows.Shapes.Path p in FindTagged<System.Windows.Shapes.Path>(_card, "InkFill")) p.Fill = inkBrush;
+        foreach (System.Windows.Shapes.Path p in FindTagged<System.Windows.Shapes.Path>(_card, "InkStrokeFill")) { p.Fill = inkBrush; p.Stroke = inkBrush; }
 
-        _hoverBrush = FrozenBrush(Color.FromArgb(_isDark ? (byte)28 : (byte)18, _isDark ? (byte)255 : (byte)15, _isDark ? (byte)255 : (byte)23, _isDark ? (byte)255 : (byte)42));
-        _appsList.ItemContainerStyle = BuildListItemStyle();
+        _quickLinksSection.Visibility = _options.ShowQuickFolders ? Visibility.Visible : Visibility.Collapsed;
+        _allAppsToggleText.Visibility = _options.ShowAllApps ? Visibility.Visible : Visibility.Collapsed;
+        _resultsList.ItemContainerStyle = BuildListItemStyle();
 
-        // Hide quick folders on Compact if desired; always show user badge cleanly when folders are hidden.
-        bool showFolders = _options.ShowQuickFolders;
-        _footerFolders.Visibility = showFolders ? Visibility.Visible : Visibility.Collapsed;
-        _userBadge.Visibility = (!showFolders || _menuWidth >= 600) ? Visibility.Visible : Visibility.Collapsed;
-
+        RebuildQuickLinks();
+        RebuildTasksUI();
+        RebuildCategoryPills();
         RebuildPinnedGrid();
-        RebuildFooterFolders();
-        ApplyFilter();
+        RebuildRecentGrid();
+        UpdateRightPaneView();
     }
 
     /// <summary>
-    /// Pre-warms the installed apps catalog off the UI thread so the very first Windows-key tap is instant.
+    /// Pre-warms apps, recent files, and user files off the UI thread so the first Windows-key tap is instant.
     /// </summary>
     public void PrewarmCatalogAsync()
     {
-        if (_appsLoaded || _appsLoading) return;
-        _appsLoading = true;
+        if (_catalogLoaded || _catalogLoading) return;
+        _catalogLoading = true;
         Task.Run(() =>
         {
-            List<StartMenuAppEntry> scanned;
-            try { scanned = StartMenuAppCatalog.ScanInstalledApps(); }
-            catch { scanned = new List<StartMenuAppEntry>(); }
+            List<StartMenuAppEntry> apps;
+            List<RecentFileEntry> recents;
+            List<RecentFileEntry> userFiles;
+            try { apps = StartMenuAppCatalog.ScanInstalledApps(); } catch { apps = new(); }
+            try { recents = StartMenuAppCatalog.ScanRecentFiles(9); } catch { recents = new(); }
+            try { userFiles = StartMenuAppCatalog.ScanUserQuickFiles(35); } catch { userFiles = new(); }
 
             Dispatcher.BeginInvoke(new Action(() =>
             {
-                _allApps = scanned;
-                _appsLoaded = true;
-                _appsLoading = false;
+                _allApps = apps;
+                _recentFiles = recents;
+                _userFiles = userFiles;
+                _catalogLoaded = true;
+                _catalogLoading = false;
                 _loadingHint.Visibility = Visibility.Collapsed;
-                if (IsVisible) ApplyFilter();
+                RebuildRecentGrid();
+                if (IsVisible) UpdateRightPaneView();
             }));
         });
     }
@@ -489,15 +877,23 @@ public sealed class AuraStartMenuWindow : Window
             return;
         }
 
-        // Open immediately (<15ms); kick off async scan if catalog is not yet warmed.
-        if (!_appsLoaded)
+        // Refresh greeting and date instantaneously
+        string rawUser = string.IsNullOrWhiteSpace(Environment.UserName) ? "User" : Environment.UserName.Trim();
+        _greetingText.Text = BuildGreeting(rawUser);
+        _myDayDateText.Text = DateTime.Now.ToString("dddd, MMM d");
+        HidePowerConfirm();
+
+        if (!_catalogLoaded)
         {
-            _loadingHint.Visibility = _options.ShowAllApps ? Visibility.Visible : Visibility.Collapsed;
+            _loadingHint.Visibility = Visibility.Visible;
             PrewarmCatalogAsync();
         }
 
+        _showingAllApps = false;
+        _activeCategory = "All";
         _searchBox.Text = string.Empty;
-        ApplyFilter();
+        RebuildCategoryPills();
+        UpdateRightPaneView();
 
         var work = SystemParameters.WorkArea;
         Left = work.Left + (work.Width - Width) * 0.5;
@@ -507,6 +903,10 @@ public sealed class AuraStartMenuWindow : Window
         Activate();
         _searchBox.Focus();
 
+        // Refresh live Weather (cached 20m) & Media session asynchronously without blocking open
+        _ = RefreshWeatherAsync();
+        _ = RefreshMediaAsync();
+
         if (AuraMotion.ShouldReduceMotion)
         {
             _openShift.Y = 0;
@@ -515,56 +915,300 @@ public sealed class AuraStartMenuWindow : Window
         else
         {
             var ease = new QuarticEase { EasingMode = EasingMode.EaseOut };
-            _openShift.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(12.0, 0.0, TimeSpan.FromMilliseconds(170)) { EasingFunction = ease });
-            _outerHost.BeginAnimation(OpacityProperty, new DoubleAnimation(0.0, 1.0, TimeSpan.FromMilliseconds(140)) { EasingFunction = ease });
+            _openShift.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(14.0, 0.0, TimeSpan.FromMilliseconds(180)) { EasingFunction = ease });
+            _outerHost.BeginAnimation(OpacityProperty, new DoubleAnimation(0.0, 1.0, TimeSpan.FromMilliseconds(150)) { EasingFunction = ease });
         }
     }
 
     public void ReleaseCachedIcons()
     {
         foreach (var app in _allApps) app.UnloadIcon();
-        _appsList.ItemsSource = null;
-        _appsLoaded = false;
-        _appsLoading = false;
+        foreach (var f in _recentFiles) f.UnloadIcon();
+        foreach (var f in _userFiles) f.UnloadIcon();
+        _resultsList.ItemsSource = null;
+        _catalogLoaded = false;
+        _catalogLoading = false;
     }
 
-    private void ApplyFilter()
+    private async Task RefreshWeatherAsync()
+    {
+        try
+        {
+            var snap = await WeatherWidgetService.GetWeatherAsync(_options.WeatherCity).ConfigureAwait(false);
+            if (snap == null) return;
+            var (label, _) = WeatherWidgetService.DescribeWmoCode(snap.WeatherCode, snap.IsDay);
+            await Dispatcher.InvokeAsync(() =>
+            {
+                _weatherPillText.Text = $"{Math.Round(snap.TemperatureC)}° · {label}";
+            });
+        }
+        catch { }
+    }
+
+    private async Task RefreshMediaAsync()
+    {
+        try
+        {
+            var snap = await WindowsMediaSessionReader.GetCurrentSessionAsync(_lastMediaTrackKey).ConfigureAwait(false);
+            await Dispatcher.InvokeAsync(() =>
+            {
+                if (!snap.HasSession || string.IsNullOrWhiteSpace(snap.Title))
+                {
+                    _mediaTitleText.Text = "Nothing playing";
+                    _mediaArtistText.Text = "Ready for media";
+                    _mediaProgressFill.Width = 0;
+                    _mediaArtImage.Source = null;
+                    _mediaIsPlaying = false;
+                    _mediaPlayGlyph.Data = Geometry.Parse("M 3,2 L 10,6 L 3,10 Z");
+                    return;
+                }
+
+                _mediaTitleText.Text = snap.Title;
+                _mediaArtistText.Text = string.IsNullOrWhiteSpace(snap.Artist) ? snap.SourceApp : snap.Artist;
+                _mediaIsPlaying = snap.IsPlaying;
+                _mediaPlayGlyph.Data = snap.IsPlaying
+                    ? Geometry.Parse("M 2.5,2 H 5 V 10 H 2.5 Z M 7,2 H 9.5 V 10 H 7 Z")
+                    : Geometry.Parse("M 3,2 L 10,6 L 3,10 Z");
+
+                if (snap.Duration.TotalSeconds > 0)
+                {
+                    double frac = Math.Max(0, Math.Min(1, snap.Position.TotalSeconds / snap.Duration.TotalSeconds));
+                    _mediaProgressFill.Width = 104 * frac;
+                }
+                else _mediaProgressFill.Width = 0;
+
+                if (snap.ThumbnailFetched && snap.ThumbnailBytes != null && snap.ThumbnailBytes.Length > 0)
+                {
+                    _lastMediaTrackKey = snap.TrackKey;
+                    try
+                    {
+                        using var ms = new MemoryStream(snap.ThumbnailBytes, writable: false);
+                        var bi = new BitmapImage();
+                        bi.BeginInit();
+                        bi.StreamSource = ms;
+                        bi.DecodePixelWidth = 68;
+                        bi.CacheOption = BitmapCacheOption.OnLoad;
+                        bi.EndInit();
+                        bi.Freeze();
+                        _mediaArtImage.Source = bi;
+                    }
+                    catch { }
+                }
+            });
+        }
+        catch { }
+    }
+
+    private void UpdateRightPaneView()
     {
         string q = _searchBox.Text ?? string.Empty;
         bool searching = !string.IsNullOrWhiteSpace(q);
-        _pinnedSection.Visibility = searching ? Visibility.Collapsed : Visibility.Visible;
+        bool filteredCat = !string.Equals(_activeCategory, "All", StringComparison.OrdinalIgnoreCase);
 
-        bool showApps = searching || _options.ShowAllApps;
-        _appsHeading.Visibility = showApps ? Visibility.Visible : Visibility.Collapsed;
-        _appsList.Visibility = showApps ? Visibility.Visible : Visibility.Collapsed;
-        if (!showApps)
+        if (!searching && !_showingAllApps && !filteredCat)
         {
-            _loadingHint.Visibility = Visibility.Collapsed;
+            _defaultRightView.Visibility = Visibility.Visible;
+            _searchResultsView.Visibility = Visibility.Collapsed;
+            _pinnedHeading.Text = "Pinned";
             return;
         }
 
-        _appsHeading.Text = searching ? "Results" : "All apps";
+        _defaultRightView.Visibility = Visibility.Collapsed;
+        _searchResultsView.Visibility = Visibility.Visible;
 
-        var filtered = StartMenuAppCatalog.FilterApps(_allApps, q);
-        _appsList.ItemsSource = filtered;
-        if (filtered.Count > 0) _appsList.SelectedIndex = 0;
-        if (_appsLoaded) _loadingHint.Visibility = Visibility.Collapsed;
+        if (_showingAllApps && !searching && !filteredCat)
+        {
+            _resultsHeading.Text = $"All apps ({_allApps.Count})";
+            var allItems = _allApps.Select(a => new StartMenuSearchItem
+            {
+                Title = a.Name,
+                Subtitle = "Application",
+                TargetPath = a.ShortcutPath,
+                Kind = "App",
+                AppEntry = a
+            }).ToList();
+            _resultsList.ItemsSource = allItems;
+            if (allItems.Count > 0) _resultsList.SelectedIndex = 0;
+            return;
+        }
+
+        var hits = StartMenuAppCatalog.SearchAll(q, _activeCategory, _allApps, _recentFiles, _userFiles, maxResults: 24);
+        _resultsHeading.Text = searching
+            ? (hits.Count == 0 ? "No matches found" : $"Results ({hits.Count})")
+            : $"{_activeCategory} ({hits.Count})";
+        _resultsList.ItemsSource = hits;
+        if (hits.Count > 0) _resultsList.SelectedIndex = 0;
+    }
+
+    private void RebuildCategoryPills()
+    {
+        _categoryPillsPanel.Children.Clear();
+        var inkBrush = FrozenBrush(_inkPrimary);
+        var mutedBrush = FrozenBrush(_inkSecondary);
+        var accentBrush = FrozenBrush(_accentColor);
+
+        foreach (string cat in new[] { "All", "Apps", "Settings", "Files" })
+        {
+            string captured = cat;
+            bool active = string.Equals(_activeCategory, cat, StringComparison.OrdinalIgnoreCase);
+            var pill = new Border
+            {
+                CornerRadius = new CornerRadius(12),
+                Padding = new Thickness(12, 4.5, 12, 4.5),
+                Margin = new Thickness(0, 0, 7, 0),
+                BorderThickness = new Thickness(1),
+                BorderBrush = active ? FrozenBrush(Color.FromArgb(140, _accentColor.R, _accentColor.G, _accentColor.B)) : _cardRimBrush,
+                Background = active ? _accentSoftBrush : Brushes.Transparent,
+                Cursor = Cursors.Hand,
+                Child = new TextBlock
+                {
+                    Text = cat,
+                    FontSize = 11.5,
+                    FontWeight = active ? FontWeights.SemiBold : FontWeights.Normal,
+                    Foreground = active ? accentBrush : mutedBrush
+                }
+            };
+            pill.MouseEnter += (_, _) => { if (!active) pill.Background = _hoverBrush; };
+            pill.MouseLeave += (_, _) => { if (!active) pill.Background = Brushes.Transparent; };
+            pill.MouseLeftButtonUp += (_, _) =>
+            {
+                _activeCategory = captured;
+                _showingAllApps = false;
+                RebuildCategoryPills();
+                UpdateRightPaneView();
+            };
+            _categoryPillsPanel.Children.Add(pill);
+        }
+    }
+
+    private void RebuildQuickLinks()
+    {
+        _quickLinksGrid.Children.Clear();
+        var inkBrush = FrozenBrush(_inkPrimary);
+        string user = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        var links = new (string Label, string Target, string Icon)[]
+        {
+            ("Documents", Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "M 3,3 H 9 L 11,5 H 15 V 15 H 3 Z"),
+            ("Downloads", System.IO.Path.Combine(user, "Downloads"), "M 9,3 V 11 M 5.5,8 L 9,11.5 L 12.5,8 M 3,14.5 H 15"),
+            ("Pictures", Environment.GetFolderPath(Environment.SpecialFolder.MyPictures), "M 2.5,4 H 15.5 V 14 H 2.5 Z M 2.5,12 L 6.5,8.5 L 10,11.5 L 12.5,9.5 L 15.5,12"),
+            ("Desktop", Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "M 2.5,3.5 H 15.5 V 12.5 H 2.5 Z M 6,15 H 12 M 9,12.5 V 15"),
+            ("This PC", "shell:MyComputerFolder", "M 3,3 H 15 V 11 H 3 Z M 7,14 H 11"),
+            ("Settings", "ms-settings:", "M 9,6 A 3,3 0 1 0 9,12 A 3,3 0 1 0 9,6 M 9,2 V 4 M 9,14 V 16 M 2,9 H 4 M 14,9 H 16")
+        };
+
+        foreach (var (label, target, iconData) in links)
+        {
+            string t = target;
+            var btn = new Border
+            {
+                CornerRadius = new CornerRadius(8),
+                BorderThickness = new Thickness(1),
+                BorderBrush = _cardRimBrush,
+                Background = _cardFillBrush,
+                Padding = new Thickness(8, 6, 8, 6),
+                Margin = new Thickness(0, 0, 5, 5),
+                Cursor = Cursors.Hand
+            };
+            var row = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            row.Children.Add(new System.Windows.Shapes.Path
+            {
+                Data = Geometry.Parse(iconData),
+                Stroke = FrozenBrush(_inkSecondary),
+                StrokeThickness = 1.3,
+                StrokeStartLineCap = PenLineCap.Round,
+                StrokeEndLineCap = PenLineCap.Round,
+                Width = 12,
+                Height = 12,
+                Stretch = Stretch.Uniform,
+                Margin = new Thickness(0, 0, 7, 0),
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            row.Children.Add(new TextBlock { Text = label, FontSize = 11, Foreground = inkBrush, TextTrimming = TextTrimming.CharacterEllipsis });
+            btn.Child = row;
+            btn.MouseEnter += (_, _) => btn.Background = _hoverBrush;
+            btn.MouseLeave += (_, _) => btn.Background = _cardFillBrush;
+            btn.MouseLeftButtonUp += (_, _) => { Hide(); LaunchTarget(t, null); };
+            _quickLinksGrid.Children.Add(btn);
+        }
+    }
+
+    private void RebuildTasksUI()
+    {
+        _tasksListPanel.Children.Clear();
+        var inkBrush = FrozenBrush(_inkPrimary);
+        var mutedBrush = FrozenBrush(_inkSecondary);
+        var accentBrush = FrozenBrush(_accentColor);
+
+        for (int i = 0; i < _tasks.Count; i++)
+        {
+            int idx = i;
+            var item = _tasks[idx];
+            var row = new Grid { Margin = new Thickness(2, 2.5, 2, 2.5), Cursor = Cursors.Hand };
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+            var check = new System.Windows.Shapes.Path
+            {
+                Data = item.Done ? Geometry.Parse("M 2,6.5 L 5,9.5 L 10.5,3") : Geometry.Parse("M 2,6.5 L 5,9.5 L 10.5,3"),
+                Stroke = item.Done ? accentBrush : mutedBrush,
+                StrokeThickness = 1.5,
+                StrokeStartLineCap = PenLineCap.Round,
+                StrokeEndLineCap = PenLineCap.Round,
+                Width = 11,
+                Height = 11,
+                Opacity = item.Done ? 1.0 : 0.45,
+                Margin = new Thickness(0, 0, 8, 0),
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            row.Children.Add(check);
+
+            var tb = new TextBlock
+            {
+                Text = item.Text,
+                FontSize = 11.5,
+                Foreground = item.Done ? mutedBrush : inkBrush,
+                TextDecorations = item.Done ? TextDecorations.Strikethrough : null,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            Grid.SetColumn(tb, 1);
+            row.Children.Add(tb);
+
+            row.MouseLeftButtonUp += (_, _) =>
+            {
+                item.Done = !item.Done;
+                SaveTasks(_tasks);
+                RebuildTasksUI();
+            };
+
+            var ctx = new ContextMenu();
+            var del = new MenuItem { Header = "Remove task" };
+            del.Click += (_, _) =>
+            {
+                _tasks.RemoveAt(idx);
+                SaveTasks(_tasks);
+                RebuildTasksUI();
+            };
+            ctx.Items.Add(del);
+            row.ContextMenu = ctx;
+
+            _tasksListPanel.Children.Add(row);
+        }
     }
 
     private void RebuildPinnedGrid()
     {
         _pinnedGrid.Children.Clear();
         var inkBrush = FrozenBrush(_inkPrimary);
-        var hoverBg = FrozenBrush(Color.FromArgb(_isDark ? (byte)28 : (byte)18, _isDark ? (byte)255 : (byte)15, _isDark ? (byte)255 : (byte)23, _isDark ? (byte)255 : (byte)42));
-        int maxPinned = _pinnedColumns * 2;
+        int maxPinned = _pinnedColumns * 3;
 
         foreach (var app in _pinnedApps.Take(maxPinned))
         {
             var captured = app;
             var tile = new Border
             {
-                CornerRadius = new CornerRadius(10),
-                Padding = new Thickness(6, 10, 6, 8),
+                CornerRadius = new CornerRadius(11),
+                Padding = new Thickness(6, 10, 6, 9),
                 Margin = new Thickness(2),
                 Background = Brushes.Transparent,
                 Cursor = Cursors.Hand
@@ -573,22 +1217,22 @@ public sealed class AuraStartMenuWindow : Window
             BitmapSource? icon = ResolvePinnedIcon(app.TargetPath);
             if (icon != null)
             {
-                var img = new Image { Source = icon, Width = 28, Height = 28, HorizontalAlignment = HorizontalAlignment.Center };
+                var img = new Image { Source = icon, Width = 32, Height = 32, HorizontalAlignment = HorizontalAlignment.Center };
                 RenderOptions.SetBitmapScalingMode(img, BitmapScalingMode.HighQuality);
                 sp.Children.Add(img);
             }
             sp.Children.Add(new TextBlock
             {
                 Text = app.Name,
-                FontSize = 11.5,
+                FontSize = 11,
                 Foreground = inkBrush,
-                Margin = new Thickness(0, 6, 0, 0),
+                Margin = new Thickness(0, 7, 0, 0),
                 HorizontalAlignment = HorizontalAlignment.Center,
                 TextTrimming = TextTrimming.CharacterEllipsis,
-                MaxWidth = 104
+                MaxWidth = 96
             });
             tile.Child = sp;
-            tile.MouseEnter += (_, _) => tile.Background = hoverBg;
+            tile.MouseEnter += (_, _) => tile.Background = _hoverBrush;
             tile.MouseLeave += (_, _) => tile.Background = Brushes.Transparent;
             tile.MouseLeftButtonUp += (_, _) =>
             {
@@ -597,7 +1241,7 @@ public sealed class AuraStartMenuWindow : Window
             };
 
             var ctx = new ContextMenu();
-            var unpinItem = new MenuItem { Header = $"Unpin {captured.Name} from Start & Dock" };
+            var unpinItem = new MenuItem { Header = $"Unpin {captured.Name}" };
             unpinItem.Click += (_, _) =>
             {
                 _pinnedApps.RemoveAll(p => string.Equals(p.TargetPath, captured.TargetPath, StringComparison.OrdinalIgnoreCase) &&
@@ -612,33 +1256,88 @@ public sealed class AuraStartMenuWindow : Window
         }
     }
 
-    private void OnAppsListContextMenuOpening(object sender, ContextMenuEventArgs e)
+    private void RebuildRecentGrid()
     {
-        if (_appsList.SelectedItem is not StartMenuAppEntry entry)
+        _recentGrid.Children.Clear();
+        var inkBrush = FrozenBrush(_inkPrimary);
+        var mutedBrush = FrozenBrush(_inkSecondary);
+        var list = _recentFiles.Take(3).ToList();
+
+        if (list.Count == 0)
+        {
+            _recentSection.Visibility = _catalogLoaded ? Visibility.Collapsed : Visibility.Visible;
+            return;
+        }
+        _recentSection.Visibility = Visibility.Visible;
+
+        foreach (var entry in list)
+        {
+            var captured = entry;
+            var card = new Border
+            {
+                CornerRadius = new CornerRadius(10),
+                BorderThickness = new Thickness(1),
+                BorderBrush = _cardRimBrush,
+                Background = _cardFillBrush,
+                Padding = new Thickness(9, 8, 9, 8),
+                Margin = new Thickness(0, 0, 7, 0),
+                Cursor = Cursors.Hand
+            };
+            var row = new Grid();
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+            var img = new Image { Source = entry.Icon, Width = 24, Height = 24, Margin = new Thickness(0, 0, 8, 0), VerticalAlignment = VerticalAlignment.Center };
+            RenderOptions.SetBitmapScalingMode(img, BitmapScalingMode.HighQuality);
+            row.Children.Add(img);
+
+            var txt = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+            txt.Children.Add(new TextBlock { Text = entry.Name, FontSize = 11, FontWeight = FontWeights.Medium, Foreground = inkBrush, TextTrimming = TextTrimming.CharacterEllipsis });
+            txt.Children.Add(new TextBlock { Text = entry.TimeAgo, FontSize = 9.5, Foreground = mutedBrush });
+            Grid.SetColumn(txt, 1);
+            row.Children.Add(txt);
+            card.Child = row;
+            card.MouseEnter += (_, _) => card.Background = _hoverBrush;
+            card.MouseLeave += (_, _) => card.Background = _cardFillBrush;
+            card.MouseLeftButtonUp += (_, _) =>
+            {
+                Hide();
+                LaunchTarget(captured.TargetPath, null);
+            };
+            _recentGrid.Children.Add(card);
+        }
+    }
+
+    private void OnResultsContextMenuOpening(object sender, ContextMenuEventArgs e)
+    {
+        if (_resultsList.SelectedItem is not StartMenuSearchItem item || item.Kind == "Calculator")
         {
             e.Handled = true;
             return;
         }
 
-        string target = entry.ShortcutPath ?? string.Empty;
-        bool alreadyPinned = _pinnedApps.Any(p => string.Equals(p.Name, entry.Name, StringComparison.OrdinalIgnoreCase));
-
+        string target = item.TargetPath;
+        bool alreadyPinned = _pinnedApps.Any(p => string.Equals(p.Name, item.Title, StringComparison.OrdinalIgnoreCase));
         var menu = new ContextMenu();
-        var pinItem = new MenuItem { Header = alreadyPinned ? $"Unpin {entry.Name} from Start & Dock" : $"Pin {entry.Name} to Start & Dock" };
-        pinItem.Click += (_, _) =>
+
+        if (item.Kind == "App")
         {
-            if (alreadyPinned)
+            var pinItem = new MenuItem { Header = alreadyPinned ? $"Unpin {item.Title}" : $"Pin {item.Title} to Start & Dock" };
+            pinItem.Click += (_, _) =>
             {
-                _pinnedApps.RemoveAll(p => string.Equals(p.Name, entry.Name, StringComparison.OrdinalIgnoreCase));
-            }
-            else if (!string.IsNullOrWhiteSpace(target))
-            {
-                _pinnedApps.Add(new AuraDockAppItem { Name = entry.Name, TargetPath = target });
-            }
-            RebuildPinnedGrid();
-            _onPinnedAppsChanged?.Invoke(_pinnedApps.Select(a => a.Clone()).ToList());
-        };
-        menu.Items.Add(pinItem);
+                if (alreadyPinned)
+                {
+                    _pinnedApps.RemoveAll(p => string.Equals(p.Name, item.Title, StringComparison.OrdinalIgnoreCase));
+                }
+                else
+                {
+                    _pinnedApps.Add(new AuraDockAppItem { Name = item.Title, TargetPath = target });
+                }
+                RebuildPinnedGrid();
+                _onPinnedAppsChanged?.Invoke(_pinnedApps.Select(a => a.Clone()).ToList());
+            };
+            menu.Items.Add(pinItem);
+        }
 
         if (!string.IsNullOrWhiteSpace(target) && File.Exists(target))
         {
@@ -651,122 +1350,254 @@ public sealed class AuraStartMenuWindow : Window
             menu.Items.Add(openLoc);
         }
 
-        _appsList.ContextMenu = menu;
-    }
-
-    private void RebuildFooterFolders()
-    {
-        _footerFolders.Children.Clear();
-        var inkBrush = FrozenBrush(_inkPrimary);
-        var hoverBg = FrozenBrush(Color.FromArgb(_isDark ? (byte)28 : (byte)18, _isDark ? (byte)255 : (byte)15, _isDark ? (byte)255 : (byte)23, _isDark ? (byte)255 : (byte)42));
-
-        var folders = new (string Label, string Target)[]
-        {
-            ("Home", Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)),
-            ("Documents", Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments)),
-            ("Downloads", System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads")),
-            ("Pictures", Environment.GetFolderPath(Environment.SpecialFolder.MyPictures)),
-            ("Settings", "ms-settings:")
-        };
-
-        foreach (var (label, target) in folders)
-        {
-            string t = target;
-            var btn = new Border
-            {
-                CornerRadius = new CornerRadius(8),
-                Padding = new Thickness(9, 5, 9, 5),
-                Margin = new Thickness(0, 0, 4, 0),
-                Background = Brushes.Transparent,
-                Cursor = Cursors.Hand,
-                Child = new TextBlock { Text = label, FontSize = 11.5, Foreground = inkBrush }
-            };
-            btn.MouseEnter += (_, _) => btn.Background = hoverBg;
-            btn.MouseLeave += (_, _) => btn.Background = Brushes.Transparent;
-            btn.MouseLeftButtonUp += (_, _) =>
-            {
-                Hide();
-                LaunchTarget(t, null);
-            };
-            _footerFolders.Children.Add(btn);
-        }
-    }
-
-    private ContextMenu BuildPowerMenu()
-    {
-        var m = new ContextMenu();
-        var lockItem = new MenuItem { Header = "Lock" };
-        lockItem.Click += (_, _) => { Hide(); LockWorkStation(); };
-        var sleepItem = new MenuItem { Header = "Sleep" };
-        sleepItem.Click += (_, _) => { Hide(); SetSuspendState(false, false, false); };
-        var restartItem = new MenuItem { Header = "Restart" };
-        restartItem.Click += (_, _) => { Hide(); RunPowerCommand("/r /t 0"); };
-        var shutdownItem = new MenuItem { Header = "Shut down" };
-        shutdownItem.Click += (_, _) => { Hide(); RunPowerCommand("/s /t 0"); };
-        m.Items.Add(lockItem);
-        m.Items.Add(sleepItem);
-        m.Items.Add(new Separator());
-        m.Items.Add(restartItem);
-        m.Items.Add(shutdownItem);
-        return m;
-    }
-
-    private static string GetUserInitials(string userName)
-    {
-        var parts = userName.Split(new[] { ' ', '.', '_', '-' }, StringSplitOptions.RemoveEmptyEntries);
-        if (parts.Length >= 2) return (char.ToUpperInvariant(parts[0][0]).ToString() + char.ToUpperInvariant(parts[1][0]));
-        return userName.Length >= 1 ? char.ToUpperInvariant(userName[0]).ToString() : "U";
-    }
-
-    private static void RunPowerCommand(string args)
-    {
-        try
-        {
-            string exe = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "System32", "shutdown.exe");
-            Process.Start(new ProcessStartInfo(exe, args) { UseShellExecute = false, CreateNoWindow = true });
-        }
-        catch { }
+        if (menu.Items.Count == 0) { e.Handled = true; return; }
+        _resultsList.ContextMenu = menu;
     }
 
     private void OnPreviewKeyDown(object sender, KeyEventArgs e)
     {
         if (e.Key == Key.Escape)
         {
-            Hide();
+            if (_powerConfirmPill.Visibility == Visibility.Visible) HidePowerConfirm();
+            else Hide();
             e.Handled = true;
         }
-        else if (e.Key == Key.Down)
+        else if (e.Key == Key.Down && _searchResultsView.Visibility == Visibility.Visible)
         {
-            if (_appsList.Items.Count > 0)
+            if (_resultsList.Items.Count > 0)
             {
-                _appsList.SelectedIndex = Math.Min(_appsList.Items.Count - 1, _appsList.SelectedIndex + 1);
-                _appsList.ScrollIntoView(_appsList.SelectedItem);
+                _resultsList.SelectedIndex = Math.Min(_resultsList.Items.Count - 1, _resultsList.SelectedIndex + 1);
+                _resultsList.ScrollIntoView(_resultsList.SelectedItem);
             }
             e.Handled = true;
         }
-        else if (e.Key == Key.Up)
+        else if (e.Key == Key.Up && _searchResultsView.Visibility == Visibility.Visible)
         {
-            if (_appsList.Items.Count > 0)
+            if (_resultsList.Items.Count > 0)
             {
-                _appsList.SelectedIndex = Math.Max(0, _appsList.SelectedIndex - 1);
-                _appsList.ScrollIntoView(_appsList.SelectedItem);
+                _resultsList.SelectedIndex = Math.Max(0, _resultsList.SelectedIndex - 1);
+                _resultsList.ScrollIntoView(_resultsList.SelectedItem);
             }
             e.Handled = true;
         }
-        else if (e.Key == Key.Enter)
+        else if (e.Key == Key.Enter && _searchResultsView.Visibility == Visibility.Visible && !_newTaskBox.IsFocused)
         {
-            LaunchSelectedApp();
+            ExecuteSelectedResult();
             e.Handled = true;
         }
     }
 
-    private void LaunchSelectedApp()
+    private void ExecuteSelectedResult()
     {
-        if (_appsList.SelectedItem is StartMenuAppEntry entry && !string.IsNullOrWhiteSpace(entry.ShortcutPath))
+        if (_resultsList.SelectedItem is not StartMenuSearchItem item) return;
+        if (item.Kind == "Calculator" && item.TargetPath.StartsWith("clipboard:", StringComparison.Ordinal))
+        {
+            try { Clipboard.SetText(item.TargetPath.Substring("clipboard:".Length)); } catch { }
+            Hide();
+            return;
+        }
+        if (string.Equals(item.TargetPath, "zeroaura://open", StringComparison.OrdinalIgnoreCase))
         {
             Hide();
-            LaunchTarget(entry.ShortcutPath, null);
+            _onOpenPersonalization?.Invoke();
+            return;
         }
+        Hide();
+        LaunchTarget(item.TargetPath, item.Arguments);
+    }
+
+    private Border MakeSidebarCard() => new()
+    {
+        CornerRadius = new CornerRadius(12),
+        BorderThickness = new Thickness(1),
+        Padding = new Thickness(11, 9, 11, 10),
+        Margin = new Thickness(0, 0, 0, 10),
+        Tag = "SideCard"
+    };
+
+    private Border MakeIconButton(string pathData, string tooltip, Action onClick)
+    {
+        var btn = new Border
+        {
+            Width = 30,
+            Height = 30,
+            CornerRadius = new CornerRadius(8),
+            Margin = new Thickness(1, 0, 1, 0),
+            Background = Brushes.Transparent,
+            Cursor = Cursors.Hand,
+            ToolTip = tooltip,
+            Child = new System.Windows.Shapes.Path
+            {
+                Data = Geometry.Parse(pathData),
+                StrokeThickness = 1.5,
+                StrokeStartLineCap = PenLineCap.Round,
+                StrokeEndLineCap = PenLineCap.Round,
+                StrokeLineJoin = PenLineJoin.Round,
+                Width = 14,
+                Height = 14,
+                Stretch = Stretch.Uniform,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+                Tag = "IconStroke"
+            }
+        };
+        btn.MouseEnter += (_, _) => btn.Background = _hoverBrush;
+        btn.MouseLeave += (_, _) => btn.Background = Brushes.Transparent;
+        btn.MouseLeftButtonUp += (_, _) => onClick();
+        return btn;
+    }
+
+    private Border WrapSmallMediaBtn(UIElement glyph, string tooltip, Action onClick)
+    {
+        var b = new Border
+        {
+            Width = 24,
+            Height = 24,
+            CornerRadius = new CornerRadius(12),
+            Background = Brushes.Transparent,
+            Cursor = Cursors.Hand,
+            ToolTip = tooltip,
+            Child = glyph
+        };
+        b.MouseEnter += (_, _) => b.Background = _hoverBrush;
+        b.MouseLeave += (_, _) => b.Background = Brushes.Transparent;
+        b.MouseLeftButtonUp += (_, e) => { onClick(); e.Handled = true; };
+        return b;
+    }
+
+    private DataTemplate BuildSearchResultTemplate()
+    {
+        var tpl = new DataTemplate(typeof(StartMenuSearchItem));
+        var grid = new FrameworkElementFactory(typeof(Grid));
+        grid.SetValue(MarginProperty, new Thickness(8, 6, 8, 6));
+        var c0 = new FrameworkElementFactory(typeof(ColumnDefinition));
+        c0.SetValue(ColumnDefinition.WidthProperty, GridLength.Auto);
+        var c1 = new FrameworkElementFactory(typeof(ColumnDefinition));
+        c1.SetValue(ColumnDefinition.WidthProperty, new GridLength(1, GridUnitType.Star));
+        var c2 = new FrameworkElementFactory(typeof(ColumnDefinition));
+        c2.SetValue(ColumnDefinition.WidthProperty, GridLength.Auto);
+        grid.AppendChild(c0);
+        grid.AppendChild(c1);
+        grid.AppendChild(c2);
+
+        var img = new FrameworkElementFactory(typeof(Image));
+        img.SetBinding(Image.SourceProperty, new System.Windows.Data.Binding("Icon"));
+        img.SetValue(WidthProperty, 22.0);
+        img.SetValue(HeightProperty, 22.0);
+        img.SetValue(MarginProperty, new Thickness(0, 0, 12, 0));
+        img.SetValue(VerticalAlignmentProperty, VerticalAlignment.Center);
+        grid.AppendChild(img);
+
+        var stack = new FrameworkElementFactory(typeof(StackPanel));
+        stack.SetValue(Grid.ColumnProperty, 1);
+        stack.SetValue(VerticalAlignmentProperty, VerticalAlignment.Center);
+
+        var title = new FrameworkElementFactory(typeof(TextBlock));
+        title.SetBinding(TextBlock.TextProperty, new System.Windows.Data.Binding("Title"));
+        title.SetValue(TextBlock.FontSizeProperty, 12.5);
+        title.SetValue(TextBlock.FontWeightProperty, FontWeights.Medium);
+        title.SetValue(TextBlock.TextTrimmingProperty, TextTrimming.CharacterEllipsis);
+        stack.AppendChild(title);
+
+        var sub = new FrameworkElementFactory(typeof(TextBlock));
+        sub.SetBinding(TextBlock.TextProperty, new System.Windows.Data.Binding("Subtitle"));
+        sub.SetValue(TextBlock.FontSizeProperty, 10.5);
+        sub.SetValue(OpacityProperty, 0.65);
+        sub.SetValue(TextBlock.TextTrimmingProperty, TextTrimming.CharacterEllipsis);
+        stack.AppendChild(sub);
+        grid.AppendChild(stack);
+
+        var badge = new FrameworkElementFactory(typeof(TextBlock));
+        badge.SetBinding(TextBlock.TextProperty, new System.Windows.Data.Binding("Kind"));
+        badge.SetValue(Grid.ColumnProperty, 2);
+        badge.SetValue(TextBlock.FontSizeProperty, 10.0);
+        badge.SetValue(OpacityProperty, 0.55);
+        badge.SetValue(VerticalAlignmentProperty, VerticalAlignment.Center);
+        badge.SetValue(MarginProperty, new Thickness(8, 0, 2, 0));
+        grid.AppendChild(badge);
+
+        tpl.VisualTree = grid;
+        return tpl;
+    }
+
+    private Style BuildListItemStyle()
+    {
+        var style = new Style(typeof(ListBoxItem));
+        style.Setters.Add(new Setter(FocusVisualStyleProperty, null));
+        style.Setters.Add(new Setter(ForegroundProperty, FrozenBrush(_inkPrimary)));
+        style.Setters.Add(new Setter(CursorProperty, Cursors.Hand));
+        var tpl = new ControlTemplate(typeof(ListBoxItem));
+        var bd = new FrameworkElementFactory(typeof(Border));
+        bd.Name = "RowBd";
+        bd.SetValue(Border.CornerRadiusProperty, new CornerRadius(9));
+        bd.SetValue(Border.BackgroundProperty, Brushes.Transparent);
+        bd.AppendChild(new FrameworkElementFactory(typeof(ContentPresenter)));
+        tpl.VisualTree = bd;
+
+        var hover = new Trigger { Property = IsMouseOverProperty, Value = true };
+        hover.Setters.Add(new Setter(Border.BackgroundProperty, _hoverBrush, "RowBd"));
+        tpl.Triggers.Add(hover);
+
+        var sel = new Trigger { Property = ListBoxItem.IsSelectedProperty, Value = true };
+        sel.Setters.Add(new Setter(Border.BackgroundProperty, _accentSoftBrush, "RowBd"));
+        tpl.Triggers.Add(sel);
+
+        style.Setters.Add(new Setter(TemplateProperty, tpl));
+        return style;
+    }
+
+    private static string BuildGreeting(string user)
+    {
+        int hr = DateTime.Now.Hour;
+        string part = hr < 12 ? "Good morning" : (hr < 18 ? "Good afternoon" : "Good evening");
+        return $"{part}, {user}";
+    }
+
+    private static string GetUserInitials(string userName)
+    {
+        var parts = userName.Split(new[] { ' ', '.', '_', '-' }, StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length >= 2) return char.ToUpperInvariant(parts[0][0]).ToString() + char.ToUpperInvariant(parts[1][0]);
+        return userName.Length >= 1 ? char.ToUpperInvariant(userName[0]).ToString() : "U";
+    }
+
+    private static string GetTasksFilePath()
+    {
+        string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        return System.IO.Path.Combine(local, "ZeroAura", "start-tasks.json");
+    }
+
+    private static List<StartTaskItem> LoadTasks()
+    {
+        try
+        {
+            string p = GetTasksFilePath();
+            if (File.Exists(p))
+            {
+                using var fs = File.OpenRead(p);
+                var ser = new DataContractJsonSerializer(typeof(List<StartTaskItem>));
+                if (ser.ReadObject(fs) is List<StartTaskItem> list && list.Count > 0) return list;
+            }
+        }
+        catch { }
+
+        return new List<StartTaskItem>
+        {
+            new() { Text = "Customize theme & widgets", Done = false },
+            new() { Text = "Pin favorite apps to dock", Done = true }
+        };
+    }
+
+    private static void SaveTasks(List<StartTaskItem> tasks)
+    {
+        try
+        {
+            string p = GetTasksFilePath();
+            Directory.CreateDirectory(System.IO.Path.GetDirectoryName(p)!);
+            using var fs = new FileStream(p, FileMode.Create, FileAccess.Write, FileShare.None);
+            var ser = new DataContractJsonSerializer(typeof(List<StartTaskItem>));
+            ser.WriteObject(fs, tasks);
+        }
+        catch { }
     }
 
     private static void LaunchTarget(string target, string? args)
@@ -799,58 +1630,6 @@ public sealed class AuraStartMenuWindow : Window
             ?? NativeStockIconExtractor.GetStockIcon("file-generic");
     }
 
-    private DataTemplate BuildAppRowTemplate()
-    {
-        var tpl = new DataTemplate(typeof(StartMenuAppEntry));
-        var sp = new FrameworkElementFactory(typeof(StackPanel));
-        sp.SetValue(StackPanel.OrientationProperty, Orientation.Horizontal);
-        sp.SetValue(MarginProperty, new Thickness(6, 5, 6, 5));
-
-        var img = new FrameworkElementFactory(typeof(Image));
-        img.SetBinding(Image.SourceProperty, new System.Windows.Data.Binding("Icon"));
-        img.SetValue(WidthProperty, 20.0);
-        img.SetValue(HeightProperty, 20.0);
-        img.SetValue(MarginProperty, new Thickness(0, 0, 12, 0));
-        sp.AppendChild(img);
-
-        var tb = new FrameworkElementFactory(typeof(TextBlock));
-        tb.SetBinding(TextBlock.TextProperty, new System.Windows.Data.Binding("Name"));
-        tb.SetValue(TextBlock.FontSizeProperty, 13.0);
-        tb.SetValue(VerticalAlignmentProperty, VerticalAlignment.Center);
-        tb.SetValue(TextBlock.TextTrimmingProperty, TextTrimming.CharacterEllipsis);
-        sp.AppendChild(tb);
-
-        tpl.VisualTree = sp;
-        return tpl;
-    }
-
-    private Style BuildListItemStyle()
-    {
-        var style = new Style(typeof(ListBoxItem));
-        style.Setters.Add(new Setter(FocusVisualStyleProperty, null));
-        style.Setters.Add(new Setter(ForegroundProperty, FrozenBrush(_inkPrimary)));
-        style.Setters.Add(new Setter(CursorProperty, Cursors.Hand));
-        var tpl = new ControlTemplate(typeof(ListBoxItem));
-        var bd = new FrameworkElementFactory(typeof(Border));
-        bd.Name = "RowBd";
-        bd.SetValue(Border.CornerRadiusProperty, new CornerRadius(8));
-        bd.SetValue(Border.BackgroundProperty, Brushes.Transparent);
-        var cp = new FrameworkElementFactory(typeof(ContentPresenter));
-        bd.AppendChild(cp);
-        tpl.VisualTree = bd;
-
-        var hover = new Trigger { Property = IsMouseOverProperty, Value = true };
-        hover.Setters.Add(new Setter(Border.BackgroundProperty, _hoverBrush, "RowBd"));
-        tpl.Triggers.Add(hover);
-
-        var sel = new Trigger { Property = ListBoxItem.IsSelectedProperty, Value = true };
-        sel.Setters.Add(new Setter(Border.BackgroundProperty, FrozenBrush(Color.FromArgb(40, _accentColor.R, _accentColor.G, _accentColor.B)), "RowBd"));
-        tpl.Triggers.Add(sel);
-
-        style.Setters.Add(new Setter(TemplateProperty, tpl));
-        return style;
-    }
-
     private static IEnumerable<T> FindTagged<T>(DependencyObject root, string tag) where T : FrameworkElement
     {
         int count = VisualTreeHelper.GetChildrenCount(root);
@@ -869,21 +1648,21 @@ public sealed class AuraStartMenuWindow : Window
         return b;
     }
 
-    private static Brush MakeGlassFill(bool isDark, Color surface, bool reducedTransparency, double opacity = 0.88)
+    private static Brush MakeGlassFill(bool isDark, Color surface, bool reducedTransparency, double opacity = 0.86)
     {
-        if (reducedTransparency) return FrozenBrush(Color.FromArgb(246, surface.R, surface.G, surface.B));
-        byte topAlpha = (byte)Math.Max(72, Math.Min(250, Math.Round(opacity * 255.0)));
-        byte botAlpha = (byte)Math.Max(64, Math.Min(245, Math.Round(opacity * 242.0)));
-        var b = new LinearGradientBrush { StartPoint = new Point(0, 0), EndPoint = new Point(0, 1) };
+        if (reducedTransparency) return FrozenBrush(Color.FromArgb(248, surface.R, surface.G, surface.B));
+        byte topAlpha = (byte)Math.Max(78, Math.Min(250, Math.Round(opacity * 250.0)));
+        byte botAlpha = (byte)Math.Max(70, Math.Min(245, Math.Round(opacity * 238.0)));
+        var b = new LinearGradientBrush { StartPoint = new Point(0, 0), EndPoint = new Point(1, 1) };
         if (isDark)
         {
-            b.GradientStops.Add(new GradientStop(Color.FromArgb(topAlpha, (byte)Math.Min(255, surface.R + 10), (byte)Math.Min(255, surface.G + 12), (byte)Math.Min(255, surface.B + 16)), 0.0));
-            b.GradientStops.Add(new GradientStop(Color.FromArgb(botAlpha, (byte)Math.Max(0, surface.R - 4), (byte)Math.Max(0, surface.G - 4), (byte)Math.Max(0, surface.B - 4)), 1.0));
+            b.GradientStops.Add(new GradientStop(Color.FromArgb(topAlpha, (byte)Math.Min(255, surface.R + 12), (byte)Math.Min(255, surface.G + 14), (byte)Math.Min(255, surface.B + 20)), 0.0));
+            b.GradientStops.Add(new GradientStop(Color.FromArgb(botAlpha, (byte)Math.Max(0, surface.R - 4), (byte)Math.Max(0, surface.G - 4), (byte)Math.Max(0, surface.B - 2)), 1.0));
         }
         else
         {
             b.GradientStops.Add(new GradientStop(Color.FromArgb(topAlpha, 255, 255, 255), 0.0));
-            b.GradientStops.Add(new GradientStop(Color.FromArgb(botAlpha, 240, 244, 250), 1.0));
+            b.GradientStops.Add(new GradientStop(Color.FromArgb(botAlpha, 236, 241, 249), 1.0));
         }
         b.Freeze();
         return b;
@@ -894,14 +1673,14 @@ public sealed class AuraStartMenuWindow : Window
         var b = new LinearGradientBrush { StartPoint = new Point(0, 0), EndPoint = new Point(0, 1) };
         if (isDark)
         {
-            b.GradientStops.Add(new GradientStop(Color.FromArgb(90, 255, 255, 255), 0.0));
-            b.GradientStops.Add(new GradientStop(Color.FromArgb(28, 255, 255, 255), 0.45));
-            b.GradientStops.Add(new GradientStop(Color.FromArgb(16, 255, 255, 255), 1.0));
+            b.GradientStops.Add(new GradientStop(Color.FromArgb(92, 255, 255, 255), 0.0));
+            b.GradientStops.Add(new GradientStop(Color.FromArgb(30, 255, 255, 255), 0.5));
+            b.GradientStops.Add(new GradientStop(Color.FromArgb(18, 255, 255, 255), 1.0));
         }
         else
         {
             b.GradientStops.Add(new GradientStop(Color.FromArgb(220, 255, 255, 255), 0.0));
-            b.GradientStops.Add(new GradientStop(Color.FromArgb(64, 145, 160, 185), 1.0));
+            b.GradientStops.Add(new GradientStop(Color.FromArgb(70, 145, 160, 185), 1.0));
         }
         b.Freeze();
         return b;
@@ -912,25 +1691,32 @@ public sealed class AuraStartMenuWindow : Window
         var eff = new DropShadowEffect
         {
             Color = isDark ? Colors.Black : Color.FromRgb(0x18, 0x22, 0x35),
-            BlurRadius = 26,
-            ShadowDepth = 8,
+            BlurRadius = 28,
+            ShadowDepth = 10,
             Direction = 270,
-            Opacity = isDark ? 0.50 : 0.20,
+            Opacity = isDark ? 0.55 : 0.22,
             RenderingBias = RenderingBias.Performance
         };
         eff.Freeze();
         return eff;
     }
 
+    /// <summary>
+    /// Renders a 1:1 visual snapshot of the redesigned two-pane frosted Start Menu above the Floating Dock.
+    /// </summary>
     public static void RenderStartMenuCloseup(string outPath, bool isDark, Color accentColor, string? wallpaperPath = null)
     {
-        const int width = 760;
-        const int height = 620;
-        const double previewW = 556.0;
-        const double previewH = 502.0;
+        const int width = 980;
+        const int height = 650;
+        const double previewW = 760.0;
+        const double previewH = 540.0;
         var surface = isDark ? Color.FromRgb(0x16, 0x1A, 0x24) : Color.FromRgb(0xF6, 0xF8, 0xFC);
         var ink = isDark ? Color.FromRgb(0xF5, 0xF7, 0xFB) : Color.FromRgb(0x0F, 0x17, 0x2A);
-        var muted = isDark ? Color.FromRgb(0xA6, 0xB2, 0xC6) : Color.FromRgb(0x47, 0x55, 0x69);
+        var muted = isDark ? Color.FromRgb(0xA8, 0xB4, 0xC8) : Color.FromRgb(0x47, 0x55, 0x69);
+        var cardBg = FrozenBrush(Color.FromArgb(isDark ? (byte)26 : (byte)145, 255, 255, 255));
+        var cardRim = FrozenBrush(Color.FromArgb(isDark ? (byte)36 : (byte)55, isDark ? (byte)255 : (byte)148, isDark ? (byte)255 : (byte)163, isDark ? (byte)255 : (byte)184));
+        var divBrush = FrozenBrush(Color.FromArgb(isDark ? (byte)42 : (byte)34, isDark ? (byte)255 : (byte)15, isDark ? (byte)255 : (byte)23, isDark ? (byte)255 : (byte)42));
+        var accentSoft = FrozenBrush(Color.FromArgb(46, accentColor.R, accentColor.G, accentColor.B));
 
         var root = new Canvas { Width = width, Height = height };
         if (!string.IsNullOrWhiteSpace(wallpaperPath) && File.Exists(wallpaperPath))
@@ -938,12 +1724,12 @@ public sealed class AuraStartMenuWindow : Window
             var bi = new BitmapImage();
             bi.BeginInit();
             bi.UriSource = new Uri(wallpaperPath, UriKind.Absolute);
-            bi.DecodePixelWidth = 1024;
+            bi.DecodePixelWidth = 1280;
             bi.CacheOption = BitmapCacheOption.OnLoad;
             bi.EndInit();
             bi.Freeze();
             root.Children.Add(new Image { Source = bi, Width = width, Height = height, Stretch = Stretch.UniformToFill });
-            root.Children.Add(new Rectangle { Width = width, Height = height, Fill = FrozenBrush(Color.FromArgb(isDark ? (byte)64 : (byte)32, 8, 12, 20)) });
+            root.Children.Add(new Rectangle { Width = width, Height = height, Fill = FrozenBrush(Color.FromArgb(isDark ? (byte)56 : (byte)28, 8, 12, 20)) });
         }
 
         var card = new Border
@@ -953,83 +1739,152 @@ public sealed class AuraStartMenuWindow : Window
             CornerRadius = new CornerRadius(CornerRadiusPx),
             BorderThickness = new Thickness(1),
             BorderBrush = MakeGlassRim(isDark),
-            Background = MakeGlassFill(isDark, surface, false, 0.88),
+            Background = MakeGlassFill(isDark, surface, false, 0.86),
             Effect = MakeShadow(isDark),
-            Padding = new Thickness(20, 18, 20, 14)
+            ClipToBounds = true
         };
-        var layout = new Grid();
-        layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        layout.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
-        layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
-        var search = new Border
+        var mainGrid = new Grid();
+        mainGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        mainGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+        var panes = new Grid();
+        panes.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(252) });
+        panes.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+        // Left Sidebar Mockup matching live layout 1:1
+        var side = new Border
         {
-            CornerRadius = new CornerRadius(12),
-            Background = FrozenBrush(Color.FromArgb(28, 255, 255, 255)),
-            BorderBrush = FrozenBrush(Color.FromArgb(40, 255, 255, 255)),
-            BorderThickness = new Thickness(1),
-            Padding = new Thickness(12, 9, 12, 9),
-            Margin = new Thickness(0, 0, 0, 16),
-            Child = new TextBlock { Text = "Search apps...", FontSize = 13.5, Foreground = FrozenBrush(muted) }
+            Background = FrozenBrush(Color.FromArgb(68, 8, 11, 18)),
+            BorderBrush = divBrush,
+            BorderThickness = new Thickness(0, 0, 1, 0),
+            Padding = new Thickness(18, 18, 16, 12)
         };
-        layout.Children.Add(search);
-
-        var body = new StackPanel();
-        body.Children.Add(new TextBlock { Text = "Pinned", FontSize = 11.5, FontWeight = FontWeights.SemiBold, Foreground = FrozenBrush(muted), Margin = new Thickness(4, 0, 0, 8) });
-        var pinned = new UniformGrid { Columns = 4, Margin = new Thickness(0, 0, 0, 16) };
-        foreach (var (name, key) in new[] { ("File Explorer", "explorer"), ("Settings", "settings"), ("Terminal", "wt.exe"), ("Browser", "network") })
+        var sideStack = new StackPanel();
+        var prof = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 16) };
+        prof.Children.Add(new Border
         {
-            var sp = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(4, 8, 4, 8) };
-            var ic = key == "wt.exe" ? ResolvePinnedIcon("wt.exe") : NativeStockIconExtractor.GetStockIcon(key);
-            if (ic != null) sp.Children.Add(new Image { Source = ic, Width = 28, Height = 28, HorizontalAlignment = HorizontalAlignment.Center });
-            sp.Children.Add(new TextBlock { Text = name, FontSize = 11.5, Foreground = FrozenBrush(ink), Margin = new Thickness(0, 6, 0, 0), HorizontalAlignment = HorizontalAlignment.Center });
-            pinned.Children.Add(sp);
+            Width = 38, Height = 38, CornerRadius = new CornerRadius(19),
+            Background = accentSoft, Margin = new Thickness(0, 0, 11, 0),
+            Child = new TextBlock { Text = "A", FontSize = 14, FontWeight = FontWeights.SemiBold, Foreground = FrozenBrush(accentColor), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center }
+        });
+        var gs = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+        gs.Children.Add(new TextBlock { Text = "Good evening, Alex", FontSize = 14, FontWeight = FontWeights.SemiBold, Foreground = FrozenBrush(ink) });
+        gs.Children.Add(new TextBlock { Text = "ZERO AURA Desktop", FontSize = 10.5, Foreground = FrozenBrush(muted) });
+        prof.Children.Add(gs);
+        sideStack.Children.Add(prof);
+
+        Border MakeCard(string heading, string line1, string line2, string badge)
+        {
+            var inner = new StackPanel();
+            var hd = new Grid { Margin = new Thickness(0, 0, 0, 7) };
+            hd.Children.Add(new TextBlock { Text = heading, FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = FrozenBrush(ink) });
+            if (!string.IsNullOrEmpty(badge))
+                hd.Children.Add(new Border { CornerRadius = new CornerRadius(9), Padding = new Thickness(7, 2, 7, 2), Background = cardBg, HorizontalAlignment = HorizontalAlignment.Right, Child = new TextBlock { Text = badge, FontSize = 10, Foreground = FrozenBrush(muted) } });
+            inner.Children.Add(hd);
+            inner.Children.Add(new TextBlock { Text = line1, FontSize = 12, FontWeight = FontWeights.Medium, Foreground = FrozenBrush(ink) });
+            inner.Children.Add(new TextBlock { Text = line2, FontSize = 10.5, Foreground = FrozenBrush(muted) });
+            return new Border { CornerRadius = new CornerRadius(12), BorderThickness = new Thickness(1), BorderBrush = cardRim, Background = cardBg, Padding = new Thickness(11, 9, 11, 10), Margin = new Thickness(0, 0, 0, 10), Child = inner };
         }
-        body.Children.Add(pinned);
+        sideStack.Children.Add(MakeCard("My Day", DateTime.Now.ToString("dddd, MMM d"), "Focus & schedule", "19° · Clear"));
+        sideStack.Children.Add(MakeCard("Now Playing", "Midnight Reflections", "Ambient Sessions", "SMTC"));
 
-        body.Children.Add(new TextBlock { Text = "All apps", FontSize = 11.5, FontWeight = FontWeights.SemiBold, Foreground = FrozenBrush(muted), Margin = new Thickness(4, 0, 0, 8) });
-        foreach (string appName in new[] { "Calculator", "Notepad", "Paint", "Task Manager", "Windows PowerShell" })
+        sideStack.Children.Add(new TextBlock { Text = "Quick Links", FontSize = 11.5, FontWeight = FontWeights.SemiBold, Foreground = FrozenBrush(muted), Margin = new Thickness(2, 2, 0, 7) });
+        var qg = new UniformGrid { Columns = 2, Margin = new Thickness(0, 0, 0, 12) };
+        foreach (string l in new[] { "Documents", "Downloads", "Pictures", "Desktop", "This PC", "Settings" })
         {
-            body.Children.Add(new Border
+            qg.Children.Add(new Border { CornerRadius = new CornerRadius(8), BorderThickness = new Thickness(1), BorderBrush = cardRim, Background = cardBg, Padding = new Thickness(9, 6, 9, 6), Margin = new Thickness(0, 0, 5, 5), Child = new TextBlock { Text = l, FontSize = 11, Foreground = FrozenBrush(ink) } });
+        }
+        sideStack.Children.Add(qg);
+
+        sideStack.Children.Add(new TextBlock { Text = "Tasks", FontSize = 11.5, FontWeight = FontWeights.SemiBold, Foreground = FrozenBrush(muted), Margin = new Thickness(2, 0, 0, 6) });
+        sideStack.Children.Add(new TextBlock { Text = "✓  Customize theme & widgets", FontSize = 11.5, Foreground = FrozenBrush(ink), Margin = new Thickness(2, 2, 0, 3) });
+        sideStack.Children.Add(new TextBlock { Text = "✓  Pin favorite apps to dock", FontSize = 11.5, Foreground = FrozenBrush(muted), TextDecorations = TextDecorations.Strikethrough, Margin = new Thickness(2, 2, 0, 3) });
+        sideStack.Children.Add(new TextBlock { Text = "+  Add task", FontSize = 11.5, Foreground = FrozenBrush(muted), Margin = new Thickness(2, 5, 0, 0) });
+        side.Child = sideStack;
+        panes.Children.Add(side);
+
+        // Right Pane Mockup
+        var right = new StackPanel { Margin = new Thickness(20, 18, 20, 12) };
+        right.Children.Add(new Border
+        {
+            CornerRadius = new CornerRadius(12), BorderThickness = new Thickness(1), BorderBrush = cardRim, Background = cardBg,
+            Padding = new Thickness(13, 9, 13, 9), Margin = new Thickness(0, 0, 0, 12),
+            Child = new TextBlock { Text = "Search apps, files, settings, or math...", FontSize = 12.5, Foreground = FrozenBrush(muted) }
+        });
+        var pills = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 16) };
+        foreach (string c in new[] { "All", "Apps", "Settings", "Files" })
+        {
+            bool act = c == "All";
+            pills.Children.Add(new Border
             {
-                CornerRadius = new CornerRadius(8),
-                Padding = new Thickness(10, 7, 10, 7),
-                Background = appName == "Calculator" ? FrozenBrush(Color.FromArgb(40, accentColor.R, accentColor.G, accentColor.B)) : Brushes.Transparent,
-                Child = new TextBlock { Text = appName, FontSize = 13, Foreground = FrozenBrush(ink) }
+                CornerRadius = new CornerRadius(12), Padding = new Thickness(12, 4.5, 12, 4.5), Margin = new Thickness(0, 0, 7, 0),
+                BorderThickness = new Thickness(1), BorderBrush = act ? FrozenBrush(Color.FromArgb(140, accentColor.R, accentColor.G, accentColor.B)) : cardRim,
+                Background = act ? accentSoft : Brushes.Transparent,
+                Child = new TextBlock { Text = c, FontSize = 11.5, FontWeight = act ? FontWeights.SemiBold : FontWeights.Normal, Foreground = act ? FrozenBrush(accentColor) : FrozenBrush(muted) }
             });
         }
-        Grid.SetRow(body, 1);
-        layout.Children.Add(body);
+        right.Children.Add(pills);
 
-        var footer = new Border
+        var pHead = new Grid { Margin = new Thickness(2, 0, 2, 10) };
+        pHead.Children.Add(new TextBlock { Text = "Pinned", FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = FrozenBrush(ink) });
+        pHead.Children.Add(new TextBlock { Text = "All apps  →", FontSize = 11.5, Foreground = FrozenBrush(muted), HorizontalAlignment = HorizontalAlignment.Right });
+        right.Children.Add(pHead);
+
+        var pinGrid = new UniformGrid { Columns = 4, Margin = new Thickness(0, 0, 0, 18) };
+        foreach (var (name, key) in new[]
         {
-            BorderThickness = new Thickness(0, 1, 0, 0),
-            BorderBrush = FrozenBrush(Color.FromArgb(38, 255, 255, 255)),
-            Padding = new Thickness(0, 10, 0, 0)
-        };
-        var fg = new Grid();
-        var leftFolders = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        var avatar = new Border
+            ("File Explorer", "explorer"), ("Settings", "settings"), ("Terminal", "wt.exe"), ("Browser", "network"),
+            ("This PC", "this-pc"), ("Gallery", "gallery"), ("Control", "control-panel"), ("Security", "uac-shield"),
+            ("Files", "folder"), ("Pictures", "folder-pictures"), ("Music", "folder-music"), ("Videos", "folder-videos")
+        })
         {
-            Width = 22,
-            Height = 22,
-            CornerRadius = new CornerRadius(11),
-            Background = FrozenBrush(Color.FromArgb(46, accentColor.R, accentColor.G, accentColor.B)),
-            Margin = new Thickness(0, 0, 8, 0),
-            Child = new TextBlock { Text = "A", FontSize = 10, FontWeight = FontWeights.SemiBold, Foreground = FrozenBrush(accentColor), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center }
-        };
-        leftFolders.Children.Add(avatar);
-        foreach (string f in new[] { "Home", "Documents", "Downloads", "Pictures", "Settings" })
-        {
-            leftFolders.Children.Add(new TextBlock { Text = f, FontSize = 11.5, Foreground = FrozenBrush(ink), Margin = new Thickness(0, 0, 12, 0), VerticalAlignment = VerticalAlignment.Center });
+            var sp = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(4, 10, 4, 10) };
+            var ic = key == "wt.exe" ? ResolvePinnedIcon("wt.exe") : NativeStockIconExtractor.GetStockIcon(key);
+            if (ic != null) sp.Children.Add(new Image { Source = ic, Width = 32, Height = 32, HorizontalAlignment = HorizontalAlignment.Center });
+            sp.Children.Add(new TextBlock { Text = name, FontSize = 11, Foreground = FrozenBrush(ink), Margin = new Thickness(0, 6, 0, 0), HorizontalAlignment = HorizontalAlignment.Center });
+            pinGrid.Children.Add(sp);
         }
-        fg.Children.Add(leftFolders);
-        fg.Children.Add(new TextBlock { Text = "Power", FontSize = 12, FontWeight = FontWeights.Medium, Foreground = FrozenBrush(accentColor), HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center });
-        footer.Child = fg;
-        Grid.SetRow(footer, 2);
-        layout.Children.Add(footer);
+        right.Children.Add(pinGrid);
 
-        card.Child = layout;
+        var rHead = new Grid { Margin = new Thickness(2, 0, 2, 8) };
+        rHead.Children.Add(new TextBlock { Text = "Recent Activity", FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = FrozenBrush(ink) });
+        rHead.Children.Add(new TextBlock { Text = "See all  →", FontSize = 11.5, Foreground = FrozenBrush(muted), HorizontalAlignment = HorizontalAlignment.Right });
+        right.Children.Add(rHead);
+
+        var recGrid = new UniformGrid { Columns = 3 };
+        foreach (var (rn, rt, rk) in new[] { ("Design System.md", "15m ago", "file-text"), ("Roadmap.pdf", "1h ago", "file-pdf"), ("App.xaml.cs", "3h ago", "file-code") })
+        {
+            var row = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            var ic = NativeStockIconExtractor.GetStockIcon(rk);
+            if (ic != null) row.Children.Add(new Image { Source = ic, Width = 22, Height = 22, Margin = new Thickness(0, 0, 8, 0) });
+            var ts = new StackPanel();
+            ts.Children.Add(new TextBlock { Text = rn, FontSize = 10.5, FontWeight = FontWeights.Medium, Foreground = FrozenBrush(ink) });
+            ts.Children.Add(new TextBlock { Text = rt, FontSize = 9.5, Foreground = FrozenBrush(muted) });
+            row.Children.Add(ts);
+            recGrid.Children.Add(new Border { CornerRadius = new CornerRadius(10), BorderThickness = new Thickness(1), BorderBrush = cardRim, Background = cardBg, Padding = new Thickness(9, 8, 9, 8), Margin = new Thickness(0, 0, 7, 0), Child = row });
+        }
+        right.Children.Add(recGrid);
+        Grid.SetColumn(right, 1);
+        panes.Children.Add(right);
+        mainGrid.Children.Add(panes);
+
+        // Footer bar
+        var ft = new Border { BorderThickness = new Thickness(0, 1, 0, 0), BorderBrush = divBrush, Padding = new Thickness(18, 10, 18, 10) };
+        var fg = new Grid();
+        var fl = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        foreach (string p in new[] { "M 2,5 H 18 V 15 H 2 Z", "M 3,5 L 8,10 L 3,15 M 10,15 H 17", "M 10,7 A 3,3 0 1 0 10,13 A 3,3 0 1 0 10,7" })
+            fl.Children.Add(new System.Windows.Shapes.Path { Data = Geometry.Parse(p), Stroke = FrozenBrush(ink), StrokeThickness = 1.5, Width = 14, Height = 14, Stretch = Stretch.Uniform, Margin = new Thickness(0, 0, 16, 0) });
+        fg.Children.Add(fl);
+        var fr = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
+        foreach (string p in new[] { "M 13.5,3.2 A 6.8,6.8 0 1 0 16.8,13.5 A 5.4,5.4 0 1 1 13.5,3.2 Z", "M 16,10 A 6,6 0 1 1 14.2,5.8", "M 10,2.5 V 9 M 5.8,4.6 A 6.4,6.4 0 1 0 14.2,4.6", "M 10,3.5 A 3,3 0 1 0 10,9.5 A 3,3 0 1 0 10,3.5 M 4.5,16.5 C 4.5,13 7,11.5 10,11.5 C 13,11.5 15.5,13 15.5,16.5" })
+            fr.Children.Add(new System.Windows.Shapes.Path { Data = Geometry.Parse(p), Stroke = FrozenBrush(ink), StrokeThickness = 1.5, Width = 14, Height = 14, Stretch = Stretch.Uniform, Margin = new Thickness(14, 0, 0, 0) });
+        fg.Children.Add(fr);
+        ft.Child = fg;
+        Grid.SetRow(ft, 1);
+        mainGrid.Children.Add(ft);
+
+        card.Child = mainGrid;
         Canvas.SetLeft(card, (width - previewW) * 0.5);
         Canvas.SetTop(card, 22);
         root.Children.Add(card);

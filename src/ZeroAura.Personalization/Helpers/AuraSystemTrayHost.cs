@@ -1,17 +1,28 @@
 using System.Drawing;
 using System.IO;
+using System.Windows;
+using System.Windows.Media;
+using ZeroAura.UI.Shared.Controls;
 
 namespace ZeroAura.Personalization.Helpers;
 
 /// <summary>
-/// Lightweight Windows system tray daemon host using System.Windows.Forms.NotifyIcon.
-/// Keeps Floating Dock and Desktop Widgets alive when the Personalization Center window is closed.
-/// Uses explicit namespace qualification to avoid WPF/WinForms type collisions.
+/// Lightweight Windows system tray daemon host using System.Windows.Forms.NotifyIcon
+/// paired with ZERO AURA's frosted WPF AuraTrayMenuWindow (zero legacy white WinForms menu).
 /// </summary>
 public sealed class AuraSystemTrayHost : IDisposable
 {
     private readonly System.Windows.Forms.NotifyIcon _notifyIcon;
-    private readonly System.Windows.Forms.ContextMenuStrip _menu;
+    private readonly Func<bool> _isDockOn;
+    private readonly Func<bool> _isWidgetsOn;
+    private readonly Func<bool> _isStartMenuOn;
+    private readonly Action _onOpen;
+    private readonly Action _onToggleLightDark;
+    private readonly Action _onToggleDock;
+    private readonly Action _onToggleWidgets;
+    private readonly Action _onToggleStartMenu;
+    private readonly Action _onQuit;
+    private AuraTrayMenuWindow? _activeMenu;
     private Icon? _loadedIcon;
     private bool _balloonShown;
     private bool _disposed;
@@ -21,51 +32,69 @@ public sealed class AuraSystemTrayHost : IDisposable
         Action onToggleLightDark,
         Action onToggleDock,
         Action onToggleWidgets,
-        Action onQuit)
+        Action onQuit,
+        Action? onToggleStartMenu = null,
+        Func<bool>? isDockOn = null,
+        Func<bool>? isWidgetsOn = null,
+        Func<bool>? isStartMenuOn = null)
     {
-        _menu = new System.Windows.Forms.ContextMenuStrip();
-
-        var openItem = new System.Windows.Forms.ToolStripMenuItem("Open ZERO AURA");
-        openItem.Font = new Font(openItem.Font, FontStyle.Bold);
-        openItem.Click += (_, _) => onOpen();
-        _menu.Items.Add(openItem);
-
-        _menu.Items.Add(new System.Windows.Forms.ToolStripSeparator());
-
-        var themeItem = new System.Windows.Forms.ToolStripMenuItem("Toggle Light / Dark");
-        themeItem.Click += (_, _) => onToggleLightDark();
-        _menu.Items.Add(themeItem);
-
-        var dockItem = new System.Windows.Forms.ToolStripMenuItem("Toggle Floating Dock");
-        dockItem.Click += (_, _) => onToggleDock();
-        _menu.Items.Add(dockItem);
-
-        var widgetsItem = new System.Windows.Forms.ToolStripMenuItem("Toggle Desktop Widgets");
-        widgetsItem.Click += (_, _) => onToggleWidgets();
-        _menu.Items.Add(widgetsItem);
-
-        _menu.Items.Add(new System.Windows.Forms.ToolStripSeparator());
-
-        var quitItem = new System.Windows.Forms.ToolStripMenuItem("Quit ZERO AURA");
-        quitItem.Click += (_, _) => onQuit();
-        _menu.Items.Add(quitItem);
+        _onOpen = onOpen;
+        _onToggleLightDark = onToggleLightDark;
+        _onToggleDock = onToggleDock;
+        _onToggleWidgets = onToggleWidgets;
+        _onToggleStartMenu = onToggleStartMenu ?? (() => { });
+        _onQuit = onQuit;
+        _isDockOn = isDockOn ?? (() => false);
+        _isWidgetsOn = isWidgetsOn ?? (() => false);
+        _isStartMenuOn = isStartMenuOn ?? (() => false);
 
         _loadedIcon = LoadTrayIcon();
         _notifyIcon = new System.Windows.Forms.NotifyIcon
         {
             Text = "ZERO AURA",
             Icon = _loadedIcon ?? SystemIcons.Application,
-            ContextMenuStrip = _menu,
             Visible = true
         };
-        _notifyIcon.DoubleClick += (_, _) => onOpen();
-        _notifyIcon.MouseClick += (_, e) =>
+        _notifyIcon.DoubleClick += (_, _) => _onOpen();
+        _notifyIcon.MouseUp += (_, e) =>
         {
             if (e.Button == System.Windows.Forms.MouseButtons.Left)
             {
-                onOpen();
+                _onOpen();
+            }
+            else if (e.Button == System.Windows.Forms.MouseButtons.Right)
+            {
+                var pt = System.Windows.Forms.Cursor.Position;
+                Application.Current?.Dispatcher.BeginInvoke(new Action(() => ShowFrostedMenu(pt.X, pt.Y)));
             }
         };
+    }
+
+    private void ShowFrostedMenu(int pxX, int pxY)
+    {
+        if (_disposed) return;
+        try { _activeMenu?.Close(); } catch { }
+
+        double scaleX = 1.0, scaleY = 1.0;
+        if (Application.Current?.MainWindow != null)
+        {
+            var dpi = VisualTreeHelper.GetDpi(Application.Current.MainWindow);
+            scaleX = dpi.DpiScaleX > 0 ? dpi.DpiScaleX : 1.0;
+            scaleY = dpi.DpiScaleY > 0 ? dpi.DpiScaleY : 1.0;
+        }
+
+        _activeMenu = new AuraTrayMenuWindow(
+            _isDockOn(),
+            _isWidgetsOn(),
+            _isStartMenuOn(),
+            _onOpen,
+            _onToggleLightDark,
+            _onToggleDock,
+            _onToggleWidgets,
+            _onToggleStartMenu,
+            _onQuit);
+        _activeMenu.Closed += (_, _) => _activeMenu = null;
+        _activeMenu.ShowAtCursorDip(new System.Windows.Point(pxX / scaleX, pxY / scaleY));
     }
 
     public void ShowMinimizedBalloonOnce()
@@ -90,7 +119,7 @@ public sealed class AuraSystemTrayHost : IDisposable
             string icoPath = Path.Combine(AssetLocator.FindAssetsRoot(), "brand", "zero-aura.ico");
             if (File.Exists(icoPath))
             {
-                return new Icon(icoPath, new Size(32, 32));
+                return new Icon(icoPath, new System.Drawing.Size(32, 32));
             }
         }
         catch { }
@@ -111,13 +140,13 @@ public sealed class AuraSystemTrayHost : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
+        try { _activeMenu?.Close(); } catch { }
         try
         {
             _notifyIcon.Visible = false;
             _notifyIcon.Dispose();
         }
         catch { }
-        try { _menu.Dispose(); } catch { }
         try { _loadedIcon?.Dispose(); } catch { }
     }
 }

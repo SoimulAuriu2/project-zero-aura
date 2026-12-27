@@ -1203,8 +1203,6 @@ public sealed class PersonalizationViewModel : ObservableObject
             {
                 "W11ConceptDark" => "W11 Concept Dark",
                 "W11ConceptLight" => "W11 Concept Light",
-                "AuraDark" => "Aura Dark",
-                "AuraLight" => "Aura Light",
                 _ => "Windows Default"
             };
             string ic = SelectedIconMode switch
@@ -1216,6 +1214,17 @@ public sealed class PersonalizationViewModel : ObservableObject
             };
             return $"{ic} icons, {cur} cursors";
         }
+    }
+
+    private static string NormalizeCursorScheme(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return "WindowsDefault";
+        string s = raw!.Trim();
+        if (s.Equals("W11ConceptDark", StringComparison.OrdinalIgnoreCase) || s.Equals("W11 Concept Dark", StringComparison.OrdinalIgnoreCase) || s.Equals("AuraDark", StringComparison.OrdinalIgnoreCase))
+            return "W11ConceptDark";
+        if (s.Equals("W11ConceptLight", StringComparison.OrdinalIgnoreCase) || s.Equals("W11 Concept Light", StringComparison.OrdinalIgnoreCase) || s.Equals("AuraLight", StringComparison.OrdinalIgnoreCase))
+            return "W11ConceptLight";
+        return "WindowsDefault";
     }
 
     public bool ApplyLockScreenBranding
@@ -1764,7 +1773,7 @@ public sealed class PersonalizationViewModel : ObservableObject
         if (Enum.TryParse<AuraTaskbarStyle>(state.ActiveTaskbarStyle, true, out var tb)) _selectedTaskbarStyle = tb;
         _selectedIconTintHex = string.IsNullOrWhiteSpace(state.ActiveIconTintHex) ? "Default" : state.ActiveIconTintHex;
         _customIconTintHex = _selectedIconTintHex;
-        _selectedCursorScheme = string.IsNullOrWhiteSpace(state.ActiveCursorScheme) ? "WindowsDefault" : state.ActiveCursorScheme;
+        _selectedCursorScheme = NormalizeCursorScheme(state.ActiveCursorScheme);
         _selectedFontFamily = string.IsNullOrWhiteSpace(state.PreferredFontFamily) ? FontChoices[0] : state.PreferredFontFamily;
         _taskbarHideSearch = state.TaskbarHideSearch;
         _taskbarHideTaskView = state.TaskbarHideTaskView;
@@ -1963,12 +1972,48 @@ public sealed class PersonalizationViewModel : ObservableObject
     private void ApplyIconsOnly()
     {
         var theme = SelectedTheme?.Manifest; if (theme == null) return;
-        RunTransactionAsync(theme, new ThemeApplyOptions
+        var mode = SelectedIconMode;
+        var opts = new ThemeApplyOptions
         {
-            ApplyAppearance = false, ApplyWallpaper = false, ApplyIcons = true, IconModeOverride = SelectedIconMode,
+            ApplyAppearance = false, ApplyWallpaper = false, ApplyIcons = true, IconModeOverride = mode,
             IconTintHexOverride = SelectedIconTintHex, RestartExplorerForIcons = RestartExplorerForIcons,
             ApplySounds = false, ApplyTaskbarPreferences = false
-        }, $"Icons updated ({SelectedIconMode})");
+        };
+        RunTransactionAsync(theme, opts, $"Icons updated ({mode})", afterSuccess: () => TryApplyShellIconsElevated(mode, theme));
+    }
+
+    private void TryApplyShellIconsElevated(AuraIconMode mode, AuraThemeManifest theme)
+    {
+        if (mode == AuraIconMode.ProjectZeroSync) return;
+        if (new ZeroAura.ThemeEngine.Platform.WindowsShellNotifier().IsProcessElevated()) return;
+
+        try
+        {
+            string exe = System.Reflection.Assembly.GetExecutingAssembly().Location;
+            if (string.IsNullOrWhiteSpace(exe) || !File.Exists(exe)) return;
+
+            string args;
+            if (mode == AuraIconMode.WindowsDefault)
+            {
+                args = "--clear-shell-icons";
+            }
+            else
+            {
+                string sourceDir = _catalog.ResolveAssetPath(theme.Assets.IconPackDirectory);
+                string packFolder = string.IsNullOrWhiteSpace(sourceDir) ? "aura-default" : Path.GetFileName(sourceDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+                if (string.IsNullOrWhiteSpace(packFolder)) packFolder = "aura-default";
+                string targetIconsDir = Path.Combine(_paths.InstalledIconsDir, packFolder);
+                if (!Directory.Exists(targetIconsDir)) return;
+                args = $"--apply-shell-icons \"{targetIconsDir}\"";
+            }
+
+            Process.Start(new ProcessStartInfo(exe, args) { UseShellExecute = true, Verb = "runas" });
+        }
+        catch (System.ComponentModel.Win32Exception)
+        {
+            ShowToast("Per-user icons applied. Admin prompt skipped for Explorer folder icons.", false);
+        }
+        catch { }
     }
 
     private void ApplySoundsOnly()
@@ -2108,23 +2153,48 @@ public sealed class PersonalizationViewModel : ObservableObject
         var themeCard = Themes.FirstOrDefault(t => string.Equals(t.Id, p.ThemeId, StringComparison.OrdinalIgnoreCase)) ?? SelectedTheme ?? Themes.FirstOrDefault();
         if (themeCard == null) return;
 
-        SelectAndPreviewTheme(themeCard, new Point(0.5, 0.5));
+        // 1. Theme & Appearance section
+        foreach (var t in Themes) t.IsSelected = ReferenceEquals(t, themeCard);
+        SelectedTheme = themeCard;
+        AppliedThemeId = themeCard.Id;
+
         if (Enum.TryParse<AuraAppearanceMode>(p.AppearanceMode, true, out var am)) SelectedAppearanceMode = am;
         SelectedAccentHex = string.IsNullOrWhiteSpace(p.AccentHex) ? themeCard.Manifest.Palette.AccentPrimary : p.AccentHex;
+        foreach (var s in AccentPresets)
+        {
+            s.IsSelected = string.Equals(s.DarkHex, SelectedAccentHex, StringComparison.OrdinalIgnoreCase) ||
+                           string.Equals(s.LightHex, SelectedAccentHex, StringComparison.OrdinalIgnoreCase);
+        }
         EnableWindowsTransparency = p.EnableTransparency;
+        ReducedMotion = p.ReducedMotion;
+        ReducedTransparency = p.ReducedTransparency;
+
+        // 2. Icons, Sounds, Cursors & Fonts sections
         if (Enum.TryParse<AuraWallpaperTransition>(p.WallpaperTransition, true, out var tr)) SelectedTransition = tr;
         if (Enum.TryParse<AuraIconMode>(p.IconMode, true, out var im)) SelectedIconMode = im;
         SelectedIconTintHex = string.IsNullOrWhiteSpace(p.IconTintHex) ? "Default" : p.IconTintHex;
-        SelectedCursorScheme = string.IsNullOrWhiteSpace(p.CursorScheme) ? "WindowsDefault" : p.CursorScheme;
+        SelectedCursorScheme = NormalizeCursorScheme(p.CursorScheme);
         EnableSounds = p.EnableSounds;
+        if (!string.IsNullOrWhiteSpace(p.FontFamily)) SelectedFontFamily = p.FontFamily;
+
+        // 3. Taskbar, Dock & Pinned apps section
         if (p.Taskbar != null)
         {
             if (Enum.TryParse<AuraTaskbarStyle>(p.Taskbar.Style, true, out var tb)) SelectedTaskbarStyle = tb;
             TaskbarHideSearch = p.Taskbar.HideSearch;
             TaskbarHideTaskView = p.Taskbar.HideTaskView;
             TaskbarHideWidgets = p.Taskbar.HideWidgets;
+            FloatingDockEnabled = p.Taskbar.FloatingDockEnabled;
+            AutoHideNativeTaskbar = p.Taskbar.AutoHideNativeTaskbar;
+            if (p.Taskbar.PinnedApps != null && p.Taskbar.PinnedApps.Count > 0)
+            {
+                PinnedDockApps.Clear();
+                foreach (var a in p.Taskbar.PinnedApps) PinnedDockApps.Add(a.Clone());
+                PinnedDockAppsChanged?.Invoke(PinnedDockApps.ToList());
+            }
         }
-        if (!string.IsNullOrWhiteSpace(p.FontFamily)) SelectedFontFamily = p.FontFamily;
+
+        // 4. Widgets section (all 9 widgets synced)
         if (p.Widgets != null)
         {
             _widgetConfig = p.Widgets.Clone();
@@ -2132,23 +2202,54 @@ public sealed class PersonalizationViewModel : ObservableObject
             WidgetsChanged?.Invoke(_widgetConfig);
         }
 
+        // 5. Wallpaper section (match catalog item + extract embedded wallpaper)
         string? wallOverride = _presets.ExtractWallpaperFromPreset(card.ArchivePath, _paths.InstalledWallpapersDir);
-        if (!string.IsNullOrWhiteSpace(wallOverride) && File.Exists(wallOverride))
+        var matchedCatalogWall = !string.IsNullOrWhiteSpace(p.WallpaperId)
+            ? _allWallpapers.FirstOrDefault(w => string.Equals(w.Id, p.WallpaperId, StringComparison.OrdinalIgnoreCase))
+            : null;
+        foreach (var w in _allWallpapers) w.IsSelected = ReferenceEquals(w, matchedCatalogWall);
+        if (matchedCatalogWall != null)
         {
-            _currentHeroWallpaperPath = wallOverride!;
-            OnPropertyChanged(nameof(CurrentHeroWallpaperPath));
-            PreviewWallpaperRequested?.Invoke(wallOverride!, SelectedTransition, new Point(0.5, 0.5));
+            SelectedWallpaper = matchedCatalogWall;
+            CustomWallpaperPath = string.Empty;
+        }
+        else if (!string.IsNullOrWhiteSpace(wallOverride) && File.Exists(wallOverride))
+        {
+            CustomWallpaperPath = wallOverride!;
         }
 
-        RunTransactionAsync(themeCard.Manifest, new ThemeApplyOptions
+        string effectiveWall = !string.IsNullOrWhiteSpace(wallOverride) && File.Exists(wallOverride)
+            ? wallOverride!
+            : (matchedCatalogWall?.FullPath4K ?? themeCard.Wallpaper4KPath);
+
+        _currentHeroWallpaperPath = effectiveWall;
+        OnPropertyChanged(nameof(CurrentHeroWallpaperPath));
+        ThemeVisualSwapRequested?.Invoke(themeCard.Id, ReducedTransparency, ReducedMotion);
+        LiveAccentPreviewRequested?.Invoke(SelectedAccentHex);
+        PreviewWallpaperRequested?.Invoke(effectiveWall, SelectedTransition, new Point(0.5, 0.5));
+        RefreshIconPreviewGrid();
+        PersistPrefs();
+
+        var opts = new ThemeApplyOptions
         {
             ApplyAppearance = true, AppearanceModeOverride = SelectedAppearanceMode, AccentHexOverride = SelectedAccentHex,
-            EnableTransparencyOverride = EnableWindowsTransparency, ApplyWallpaper = true, WallpaperPathOverride = wallOverride,
+            EnableTransparencyOverride = EnableWindowsTransparency, ApplyWallpaper = true, WallpaperPathOverride = effectiveWall,
             ApplyIcons = true, IconModeOverride = SelectedIconMode, IconTintHexOverride = SelectedIconTintHex,
             RestartExplorerForIcons = RestartExplorerForIcons, ApplySounds = true, DisableAllSounds = !EnableSounds,
             ApplyTaskbarPreferences = true, TaskbarStyleOverride = SelectedTaskbarStyle, TaskbarConfigOverride = BuildTaskbarConfig(),
             ApplyCursors = true, CursorSchemeOverride = SelectedCursorScheme, FontFamilyOverride = SelectedFontFamily
-        }, $"Applied preset '{p.Name}'");
+        };
+
+        string? previousPath = ZeroAura.UI.Shared.Controls.DesktopWallpaperTransitionWindow.ResolveLiveWallpaperPath(Harmony.CurrentWallpaperPath);
+        if (AnimateDesktopOnWallpaperSwitch && !ReducedMotion && !string.IsNullOrWhiteSpace(previousPath) && File.Exists(effectiveWall))
+        {
+            DesktopWallpaperTransitionRequested?.Invoke(previousPath, effectiveWall, SelectedTransition, new Point(0.5, 0.5),
+                () => RunTransactionAsync(themeCard.Manifest, opts, $"Applied preset '{p.Name}'", () => TryApplyShellIconsElevated(SelectedIconMode, themeCard.Manifest)));
+        }
+        else
+        {
+            RunTransactionAsync(themeCard.Manifest, opts, $"Applied preset '{p.Name}'", () => TryApplyShellIconsElevated(SelectedIconMode, themeCard.Manifest));
+        }
     }
 
     private void RestartAsAdministrator()
@@ -2295,12 +2396,14 @@ public sealed class PersonalizationViewModel : ObservableObject
         OnPropertyChanged(nameof(WidgetShowFocusTimer));
         OnPropertyChanged(nameof(WidgetShowNotes));
         OnPropertyChanged(nameof(WidgetShowMediaPlayer));
+        OnPropertyChanged(nameof(WidgetShowWeather));
         OnPropertyChanged(nameof(WidgetOpacity));
+        OnPropertyChanged(nameof(WidgetOpacityPercentText));
         OnPropertyChanged(nameof(WidgetOpacityLabel));
         OnPropertyChanged(nameof(WidgetStatusText));
     }
 
-    private void RunTransactionAsync(AuraThemeManifest manifest, ThemeApplyOptions opts, string successLabel)
+    private void RunTransactionAsync(AuraThemeManifest manifest, ThemeApplyOptions opts, string successLabel, Action? afterSuccess = null)
     {
         IsBusy = true; ProgressPercent = 5; ProgressLabel = "Preparing snapshot...";
         var prog = new Progress<ThemeApplyProgress>(p => Application.Current?.Dispatcher.BeginInvoke(new Action(() =>
@@ -2319,6 +2422,7 @@ public sealed class PersonalizationViewModel : ObservableObject
                     if (opts.ApplyAppearance && opts.ApplyWallpaper && opts.ApplyIcons) AppliedThemeId = manifest.Id;
                     string msg = res.Warnings.Count > 0 ? $"{successLabel} ({res.Warnings[0]})" : successLabel;
                     ShowToast(msg, false);
+                    afterSuccess?.Invoke();
                 }
                 else
                 {

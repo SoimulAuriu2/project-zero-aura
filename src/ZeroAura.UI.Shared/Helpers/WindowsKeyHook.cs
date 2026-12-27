@@ -6,8 +6,9 @@ namespace ZeroAura.UI.Shared.Helpers;
 /// <summary>
 /// Lightweight low-level keyboard hook (WH_KEYBOARD_LL) that intercepts ONLY a bare Windows-key
 /// tap (press and release with no other key pressed in between) to open the ZERO AURA Custom Start Menu.
-/// All injected keys (LLKHF_INJECTED) and every Win+&lt;combo&gt; shortcut (Win+D, Win+E, Win+R, Win+L,
-/// Win+V, Win+Tab, Win+Shift+S, Win+A, Win+N, Win+B, etc.) pass straight through untouched.
+/// Swallows the hardware Win key-up and atomically injects [0xE8 down, 0xE8 up, Win up] so Explorer
+/// never opens the native Start Menu alongside ZERO AURA and never leaves the Win key stuck.
+/// All injected keys (LLKHF_INJECTED) and every Win+&lt;combo&gt; shortcut pass straight through untouched.
 /// </summary>
 public sealed class WindowsKeyHook : IDisposable
 {
@@ -22,6 +23,7 @@ public sealed class WindowsKeyHook : IDisposable
     private const uint LlkhfInjected = 0x10;
     private const uint InputKeyboard = 1;
     private const uint KeyEventFKeyUp = 0x0002;
+    private const long TriggerDebounceTicks = 180 * TimeSpan.TicksPerMillisecond;
 
     private delegate IntPtr LowLevelKeyboardProc(int nCode, IntPtr wParam, IntPtr lParam);
 
@@ -92,6 +94,7 @@ public sealed class WindowsKeyHook : IDisposable
     private IntPtr _hookId;
     private bool _winDown;
     private bool _comboUsed;
+    private long _lastTriggerTicks;
     private bool _disposed;
 
     public WindowsKeyHook(Action onWinKeyTap, Func<bool>? shouldSkip = null)
@@ -123,7 +126,7 @@ public sealed class WindowsKeyHook : IDisposable
             {
                 var kb = Marshal.PtrToStructure<KbdLlHookStruct>(lParam);
 
-                // Ignore ALL injected keys so SendInput(Win+B), Win+A, Win+N, etc. never trigger this hook.
+                // Ignore ALL injected keys so SendInput(Win+B), Win+A, Win+N, and our own mask sequence pass straight through.
                 if ((kb.flags & LlkhfInjected) != 0)
                 {
                     return CallNextHookEx(_hookId, nCode, wParam, lParam);
@@ -152,10 +155,16 @@ public sealed class WindowsKeyHook : IDisposable
 
                         if (trigger)
                         {
-                            // Tap an unassigned virtual key (0xE8) so Explorer suppresses the native Start Menu
-                            // cleanly while letting the Win key-up pass through normally (never sticks Win down).
-                            SendUnassignedMaskKey();
-                            _onWinKeyTap();
+                            long now = DateTime.UtcNow.Ticks;
+                            // Atomically inject [0xE8 down, 0xE8 up, Win up] and swallow the raw hardware WM_KEYUP
+                            // so Windows never opens its native Start Menu alongside ZERO AURA.
+                            SendMaskAndWinUp((ushort)kb.vkCode);
+                            if (now - _lastTriggerTicks >= TriggerDebounceTicks)
+                            {
+                                _lastTriggerTicks = now;
+                                _onWinKeyTap();
+                            }
+                            return new IntPtr(1);
                         }
                     }
                 }
@@ -174,7 +183,7 @@ public sealed class WindowsKeyHook : IDisposable
         return CallNextHookEx(_hookId, nCode, wParam, lParam);
     }
 
-    private static void SendUnassignedMaskKey()
+    private static void SendMaskAndWinUp(ushort winVk)
     {
         try
         {
@@ -189,6 +198,11 @@ public sealed class WindowsKeyHook : IDisposable
                 {
                     type = InputKeyboard,
                     U = new InputUnion { ki = new KeybdInput { wVk = VkMaskUnassigned, dwFlags = KeyEventFKeyUp } }
+                },
+                new Input
+                {
+                    type = InputKeyboard,
+                    U = new InputUnion { ki = new KeybdInput { wVk = winVk, dwFlags = KeyEventFKeyUp } }
                 }
             };
             SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<Input>());

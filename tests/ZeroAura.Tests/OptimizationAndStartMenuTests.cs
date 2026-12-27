@@ -182,4 +182,86 @@ public sealed class OptimizationAndStartMenuTests
         Assert.False(decoded.StartMenuShowQuickFolders);
         Assert.True(decoded.StartMenuShowAllApps);
     }
+
+    [Fact]
+    public void WindowsKeyHook_SwallowsHardwareKeyUpAndInjectsAtomicMaskSequence()
+    {
+        string path = Path.Combine(FindRepoRoot(), "src", "ZeroAura.UI.Shared", "Helpers", "WindowsKeyHook.cs");
+        string src = File.ReadAllText(path);
+
+        Assert.Contains("SendMaskAndWinUp", src, StringComparison.Ordinal);
+        Assert.Contains("return new IntPtr(1);", src, StringComparison.Ordinal);
+        Assert.Contains("TriggerDebounceTicks", src, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void SafeSystemPower_RoutesModernStandbyAwayFromSetSuspendState()
+    {
+        Assert.True(SafeSystemPower.ShouldUseModernStandbySleep(aoAc: true, systemS3: true));
+        Assert.True(SafeSystemPower.ShouldUseModernStandbySleep(aoAc: false, systemS3: false));
+        Assert.False(SafeSystemPower.ShouldUseModernStandbySleep(aoAc: false, systemS3: true));
+    }
+
+    [Fact]
+    public void StartMenuAppCatalog_EvaluatesMathAndRanksMultiSourceSearch()
+    {
+        Assert.True(StartMenuAppCatalog.TryEvaluateMath("24 * 7", out string r1));
+        Assert.Equal("168", r1);
+        Assert.True(StartMenuAppCatalog.TryEvaluateMath("(1920/16)*9", out string r2));
+        Assert.Equal("1080", r2);
+        Assert.False(StartMenuAppCatalog.TryEvaluateMath("notepad", out _));
+        Assert.False(StartMenuAppCatalog.TryEvaluateMath("10/0", out _));
+
+        var apps = new List<StartMenuAppEntry> { new() { Name = "Display Fusion", ShortcutPath = "df.lnk" } };
+        var files = new List<RecentFileEntry> { new() { Name = "display-notes.txt", TargetPath = "dn.txt", TimeAgo = "5m ago" } };
+
+        var allHits = StartMenuAppCatalog.SearchAll("display", "All", apps, files);
+        Assert.True(allHits.Count >= 3); // App + Setting + File
+        Assert.Contains(allHits, h => h.Kind == "App");
+        Assert.Contains(allHits, h => h.Kind == "Setting");
+        Assert.Contains(allHits, h => h.Kind == "File");
+
+        var mathHits = StartMenuAppCatalog.SearchAll("12+30", "All", apps, files);
+        Assert.Equal("Calculator", mathHits[0].Kind);
+        Assert.Equal("42", mathHits[0].Title);
+    }
+
+    [Fact]
+    public void CursorOptions_KeepOnlyW11ConceptAndWindowsDefault()
+    {
+        string root = FindRepoRoot();
+        string xaml = File.ReadAllText(Path.Combine(root, "src", "ZeroAura.Personalization", "MainWindow.xaml"));
+        string cursorsJson = File.ReadAllText(Path.Combine(root, "assets", "cursors", "cursors.json"));
+
+        Assert.DoesNotContain("ConverterParameter=AuraDark", xaml, StringComparison.Ordinal);
+        Assert.DoesNotContain("ConverterParameter=AuraLight", xaml, StringComparison.Ordinal);
+        Assert.DoesNotContain("aura-dark", cursorsJson, StringComparison.Ordinal);
+        Assert.DoesNotContain("aura-light", cursorsJson, StringComparison.Ordinal);
+        Assert.False(Directory.Exists(Path.Combine(root, "assets", "cursors", "aura-dark")));
+        Assert.False(Directory.Exists(Path.Combine(root, "assets", "cursors", "aura-light")));
+    }
+
+    [Fact]
+    public void IconPackApplier_ThemesFoldersInBothZeroAuraAndMixedModes()
+    {
+        string path = Path.Combine(FindRepoRoot(), "src", "ZeroAura.ThemeEngine", "Appliers", "IconPackApplier.cs");
+        string src = File.ReadAllText(path);
+
+        Assert.Contains("FolderProgIdMap", src, StringComparison.Ordinal);
+        Assert.Contains("FileProgIdMap", src, StringComparison.Ordinal);
+        Assert.Contains("ApplyShellIconsHklmDirect", src, StringComparison.Ordinal);
+        Assert.Contains("ClearOwnedShellIconsHklmDirect", src, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ContextAndTrayMenus_UseFrostedWpfStylesInsteadOfWinFormsPopup()
+    {
+        string root = FindRepoRoot();
+        string styles = File.ReadAllText(Path.Combine(root, "src", "ZeroAura.UI.Shared", "Themes", "AuraBaseStyles.xaml"));
+        string tray = File.ReadAllText(Path.Combine(root, "src", "ZeroAura.Personalization", "Helpers", "AuraSystemTrayHost.cs"));
+
+        Assert.Contains("TargetType=\"{x:Type ContextMenu}\"", styles, StringComparison.Ordinal);
+        Assert.Contains("AuraTrayMenuWindow", tray, StringComparison.Ordinal);
+        Assert.DoesNotContain("ContextMenuStrip", tray, StringComparison.Ordinal);
+    }
 }

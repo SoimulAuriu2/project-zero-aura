@@ -102,21 +102,13 @@ public static class CursorApplier
 
     private static (string FolderName, string DisplayName, string CanonicalId) ResolveScheme(string scheme)
     {
-        if (scheme.Equals("W11ConceptDark", StringComparison.OrdinalIgnoreCase) ||
-            scheme.Equals("W11 Concept Dark", StringComparison.OrdinalIgnoreCase))
-        {
-            return ("w11-concept-dark", "W11 Concept Dark (Jepri Creations)", "W11ConceptDark");
-        }
         if (scheme.Equals("W11ConceptLight", StringComparison.OrdinalIgnoreCase) ||
-            scheme.Equals("W11 Concept Light", StringComparison.OrdinalIgnoreCase))
+            scheme.Equals("W11 Concept Light", StringComparison.OrdinalIgnoreCase) ||
+            scheme.Equals("AuraLight", StringComparison.OrdinalIgnoreCase) ||
+            scheme.Equals("Aura Light", StringComparison.OrdinalIgnoreCase))
         {
             return ("w11-concept-light", "W11 Concept Light (Jepri Creations)", "W11ConceptLight");
         }
-        if (scheme.Equals("AuraLight", StringComparison.OrdinalIgnoreCase) ||
-            scheme.Equals("Aura Light", StringComparison.OrdinalIgnoreCase))
-        {
-            return ("aura-light", "Aura Light", "AuraLight");
-        }
-        return ("aura-dark", "Aura Dark", "AuraDark");
+        return ("w11-concept-dark", "W11 Concept Dark (Jepri Creations)", "W11ConceptDark");
     }
 }

@@ -106,7 +106,7 @@ public sealed class NativeTrayAndMediaTests
         string src = File.ReadAllText(path);
 
         Assert.Contains("_lastDeactivatedUtc", src, StringComparison.Ordinal);
-        Assert.Contains("_appsList.ItemContainerStyle = BuildListItemStyle();", src, StringComparison.Ordinal);
+        Assert.Contains("_resultsList.ItemContainerStyle = BuildListItemStyle();", src, StringComparison.Ordinal);
         Assert.Contains("_hoverBrush", src, StringComparison.Ordinal);
     }
 }

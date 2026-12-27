@@ -36,17 +36,17 @@ internal static class CursorGenerator
 
     public static void Generate(string assetsRoot)
     {
-        GeneratePack(Path.Combine(assetsRoot, "cursors", "aura-dark"), isDark: true);
-        GeneratePack(Path.Combine(assetsRoot, "cursors", "aura-light"), isDark: false);
-
+        // Only Jepri Creations W11 Concept Dark & Light and Windows Default are shipped.
         string json =
             "{\r\n" +
             "  \"schemaVersion\": \"1.0\",\r\n" +
             "  \"schemes\": [\r\n" +
-            "    { \"id\": \"AuraDark\", \"name\": \"Aura Dark\", \"folder\": \"cursors/aura-dark\" },\r\n" +
-            "    { \"id\": \"AuraLight\", \"name\": \"Aura Light\", \"folder\": \"cursors/aura-light\" }\r\n" +
+            "    { \"id\": \"WindowsDefault\", \"name\": \"Windows Default\", \"folder\": \"\" },\r\n" +
+            "    { \"id\": \"W11ConceptDark\", \"name\": \"W11 Concept Dark\", \"folder\": \"cursors/w11-concept-dark\", \"author\": \"Jepri Creations\", \"url\": \"https://www.deviantart.com/jepricreations\" },\r\n" +
+            "    { \"id\": \"W11ConceptLight\", \"name\": \"W11 Concept Light\", \"folder\": \"cursors/w11-concept-light\", \"author\": \"Jepri Creations\", \"url\": \"https://www.deviantart.com/jepricreations\" }\r\n" +
             "  ]\r\n" +
-            "}";
+            "}\r\n";
+        Directory.CreateDirectory(Path.Combine(assetsRoot, "cursors"));
         File.WriteAllText(Path.Combine(assetsRoot, "cursors", "cursors.json"), json, new System.Text.UTF8Encoding(false));
     }
 

@@ -38,7 +38,7 @@ public sealed class PresetAndPortabilityTests
             AppearanceMode = "Dark",
             AccentHex = "#63A9BA",
             IconTintHex = "#4EA8BE",
-            CursorScheme = "AuraDark",
+            CursorScheme = "W11ConceptDark",
             FontFamily = "Bahnschrift",
             Widgets = new AuraWidgetConfig
             {

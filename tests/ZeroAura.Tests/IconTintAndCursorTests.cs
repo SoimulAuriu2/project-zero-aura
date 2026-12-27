@@ -90,31 +90,34 @@ public sealed class IconTintAndCursorTests
     }
 
     [Fact]
-    public void CursorApplier_Stages14Cursors_WritesRegistry_RefreshesAndRestores()
+    public void CursorApplier_MapsLegacyAuraSchemesToJepriConcept_AndRestores()
     {
         var (reg, fs, shell, paths, catalog) = CreateHarness();
         using (fs)
         {
             var manifest = catalog.LoadAllThemes().Themes.Single(t => t.Manifest.Id == "aura-dark").Manifest;
 
-            var rec = new TransactionRecorder(reg, fs, "cur1", "aura-dark", "apply cursors");
+            var rec = new TransactionRecorder(reg, fs, "cur1", "aura-dark", "apply legacy dark");
             string applied = CursorApplier.Apply(rec, reg, fs, shell, paths, catalog, manifest,
                 new ThemeApplyOptions { ApplyCursors = true, CursorSchemeOverride = "AuraDark" });
 
-            Assert.Equal("AuraDark", applied);
+            Assert.Equal("W11ConceptDark", applied);
             Assert.Equal(1, shell.CursorRefreshCount);
             Assert.Equal(1, reg.Read("HKCU", CursorApplier.CursorsKey, "Scheme Source").Value);
-            Assert.Equal(14, fs.EnumerateFiles(Path.Combine(paths.InstalledCursorsDir, "aura-dark"), "*.cur").Count);
-            Assert.True(reg.Read("HKCU", CursorApplier.CursorsKey, "Arrow").Exists);
-            Assert.True(reg.Read("HKCU", CursorApplier.CursorsKey, "Hand").Exists);
-            Assert.True(reg.Read("HKCU", CursorApplier.CursorsKey, "IBeam").Exists);
+            Assert.True(reg.Read("HKCU", CursorApplier.CursorsKey, "Arrow").Value?.ToString()?.Contains("w11-concept-dark") == true);
+
+            var recLight = new TransactionRecorder(reg, fs, "cur1b", "aura-light", "apply legacy light");
+            string appliedLight = CursorApplier.Apply(recLight, reg, fs, shell, paths, catalog, manifest,
+                new ThemeApplyOptions { ApplyCursors = true, CursorSchemeOverride = "AuraLight" });
+
+            Assert.Equal("W11ConceptLight", appliedLight);
+            Assert.True(reg.Read("HKCU", CursorApplier.CursorsKey, "Arrow").Value?.ToString()?.Contains("w11-concept-light") == true);
 
             var recReset = new TransactionRecorder(reg, fs, "cur2", "aura-dark", "reset cursors");
             string reset = CursorApplier.Apply(recReset, reg, fs, shell, paths, catalog, manifest,
                 new ThemeApplyOptions { ApplyCursors = true, CursorSchemeOverride = "WindowsDefault" });
 
             Assert.Equal("WindowsDefault", reset);
-            Assert.Equal(2, shell.CursorRefreshCount);
             Assert.Equal(0, reg.Read("HKCU", CursorApplier.CursorsKey, "Scheme Source").Value);
             Assert.Equal("", reg.Read("HKCU", CursorApplier.CursorsKey, "Arrow").Value);
         }

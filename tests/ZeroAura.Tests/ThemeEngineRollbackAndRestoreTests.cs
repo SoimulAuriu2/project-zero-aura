@@ -92,7 +92,7 @@ public sealed class ThemeEngineRollbackAndRestoreTests
             fs.WriteAllText(userFile, "keep me");
 
             var theme = catalog.LoadAllThemes().Themes.Single(t => t.Manifest.Id == "aura-lavender").Manifest;
-            Assert.True(manager.ApplyTheme(theme, new ThemeApplyOptions { ApplyCursors = true, CursorSchemeOverride = "AuraDark" }).Succeeded);
+            Assert.True(manager.ApplyTheme(theme, new ThemeApplyOptions { ApplyCursors = true, CursorSchemeOverride = "W11ConceptDark" }).Succeeded);
 
             var preState = manager.LoadUserState();
             preState.Widgets.Enabled = true;

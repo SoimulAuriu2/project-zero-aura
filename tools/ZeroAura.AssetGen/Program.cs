@@ -15,12 +15,21 @@ internal static class Program
         // Reliable headless rendering without GPU surface allocation limits at 4K
         RenderOptions.ProcessRenderMode = RenderMode.SoftwareOnly;
 
-        string assetsRoot = args.Length > 0
-            ? Path.GetFullPath(args[0])
+        bool presetsOnly = args.Any(a => string.Equals(a, "--presets-only", StringComparison.OrdinalIgnoreCase));
+        string assetsRoot = args.FirstOrDefault(a => !a.StartsWith("--", StringComparison.Ordinal)) is string p && !string.IsNullOrWhiteSpace(p)
+            ? Path.GetFullPath(p)
             : Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "assets"));
 
         Console.WriteLine($"[ZeroAura.AssetGen] Generating original assets into: {assetsRoot}");
         Directory.CreateDirectory(assetsRoot);
+
+        if (presetsOnly)
+        {
+            Console.WriteLine("  Regenerating 5 curated community .aurapreset packages ONLY...");
+            CommunityPresetGenerator.Generate(assetsRoot);
+            Console.WriteLine("[ZeroAura.AssetGen] Done.");
+            return 0;
+        }
 
         Console.WriteLine("  1/7 Generating brand identity, WinPE backdrop & avatars...");
         BrandGenerator.Generate(assetsRoot);

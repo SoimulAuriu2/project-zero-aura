@@ -142,7 +142,11 @@ public partial class MainWindow : Window
             onToggleLightDark: () => Dispatcher.BeginInvoke(new Action(() => _vm.QuickToggleLightDarkCommand.Execute(null))),
             onToggleDock: () => Dispatcher.BeginInvoke(new Action(() => _vm.FloatingDockEnabled = !_vm.FloatingDockEnabled)),
             onToggleWidgets: () => Dispatcher.BeginInvoke(new Action(() => _vm.WidgetsEnabled = !_vm.WidgetsEnabled)),
-            onQuit: () => Dispatcher.BeginInvoke(new Action(RequestExplicitQuit)));
+            onQuit: () => Dispatcher.BeginInvoke(new Action(RequestExplicitQuit)),
+            onToggleStartMenu: () => Dispatcher.BeginInvoke(new Action(() => _vm.CustomStartMenuEnabled = !_vm.CustomStartMenuEnabled)),
+            isDockOn: () => _vm.FloatingDockEnabled,
+            isWidgetsOn: () => _vm.WidgetsEnabled,
+            isStartMenuOn: () => _vm.CustomStartMenuEnabled);
     }
 
     [System.Runtime.InteropServices.DllImport("kernel32.dll")]
@@ -253,7 +257,8 @@ public partial class MainWindow : Window
         Layout = _vm.StartMenuLayout,
         GlassOpacity = _vm.StartMenuOpacity,
         ShowQuickFolders = _vm.StartMenuShowQuickFolders,
-        ShowAllApps = _vm.StartMenuShowAllApps
+        ShowAllApps = _vm.StartMenuShowAllApps,
+        WeatherCity = _vm.WidgetConfig.WeatherCity ?? string.Empty
     };
 
     private void OnCustomStartMenuChanged(bool enabled)
@@ -307,7 +312,12 @@ public partial class MainWindow : Window
             _vm.PinnedDockApps.ToList(),
             _vm.ReducedTransparency,
             onPinnedAppsChanged: apps => Dispatcher.BeginInvoke(new Action(() => _vm.UpdatePinnedDockAppsFromDock(apps))),
-            options: BuildStartMenuOptions());
+            options: BuildStartMenuOptions(),
+            onOpenPersonalization: () => Dispatcher.BeginInvoke(new Action(() =>
+            {
+                RestoreFromTray();
+                NavigateTo(6, fromKeyboard: false);
+            })));
         sm.ApplyThemeStyle(_vm.ReducedTransparency, _vm.SelectedFontFamily, BuildStartMenuOptions());
         return sm;
     }

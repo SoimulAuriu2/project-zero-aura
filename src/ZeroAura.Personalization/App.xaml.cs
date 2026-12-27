@@ -39,12 +39,38 @@ public partial class App : Application
 
         bool isCapture = !string.IsNullOrWhiteSpace(captureDir);
         bool restoreTaskbarOnly = false;
+        string? applyShellIconsDir = null;
+        bool clearShellIcons = false;
         for (int i = 0; i < e.Args.Length; i++)
         {
             if (string.Equals(e.Args[i], "--restore-taskbar", StringComparison.OrdinalIgnoreCase))
             {
                 restoreTaskbarOnly = true;
             }
+            else if (string.Equals(e.Args[i], "--apply-shell-icons", StringComparison.OrdinalIgnoreCase) && i + 1 < e.Args.Length)
+            {
+                applyShellIconsDir = e.Args[i + 1];
+            }
+            else if (string.Equals(e.Args[i], "--clear-shell-icons", StringComparison.OrdinalIgnoreCase))
+            {
+                clearShellIcons = true;
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(applyShellIconsDir))
+        {
+            ZeroAura.ThemeEngine.Appliers.IconPackApplier.ApplyShellIconsHklmDirect(applyShellIconsDir!);
+            new WindowsShellNotifier().NotifyShellIconsChanged(rebuildCache: true, restartExplorer: true);
+            Shutdown(0);
+            return;
+        }
+
+        if (clearShellIcons)
+        {
+            ZeroAura.ThemeEngine.Appliers.IconPackApplier.ClearOwnedShellIconsHklmDirect();
+            new WindowsShellNotifier().NotifyShellIconsChanged(rebuildCache: true, restartExplorer: true);
+            Shutdown(0);
+            return;
         }
 
         if (restoreTaskbarOnly)

@@ -59,9 +59,13 @@ public static class IconPackApplier
         ("106", "settings.ico"), ("107", "drive-os.ico"), ("179", "folder-favorites.ico")
     };
 
-    private static readonly (string ProgId, string IcoFile)[] ProgIdMap =
+    private static readonly (string ProgId, string IcoFile)[] FolderProgIdMap =
     {
-        ("Folder", "folder.ico"), ("Directory", "folder.ico"), ("Drive", "drive-fixed.ico"),
+        ("Folder", "folder.ico"), ("Directory", "folder.ico"), ("Drive", "drive-fixed.ico")
+    };
+
+    private static readonly (string ProgId, string IcoFile)[] FileProgIdMap =
+    {
         ("ms-settings", "settings.ico"), ("txtfile", "file-text.ico"), ("rtffile", "file-text.ico"),
         ("inifile", "file-text.ico"), ("CompressedFolder", "file-archive.ico"), ("CABFolder", "file-archive.ico"),
         ("batfile", "file-code.ico"), ("cmdfile", "file-code.ico"), ("jsonfile", "file-code.ico"),
@@ -70,6 +74,9 @@ public static class IconPackApplier
         ("WMP11.AssocFile.MP3", "file-audio.ico"), ("WMP11.AssocFile.WAV", "file-audio.ico"), ("WMP11.AssocFile.FLAC", "file-audio.ico"),
         ("WMP11.AssocFile.MP4", "file-video.ico"), ("WMP11.AssocFile.MKV", "file-video.ico"), ("MSEdgePDF", "file-pdf.ico")
     };
+
+    private static readonly (string ProgId, string IcoFile)[] ProgIdMap =
+        FolderProgIdMap.Concat(FileProgIdMap).ToArray();
 
     public static AuraIconMode ResolveIconMode(AuraThemeManifest manifest, ThemeApplyOptions options)
     {
@@ -159,9 +166,17 @@ public static class IconPackApplier
             }
         }
 
+        // Both ZeroAura and Mixed theme standard Folder/Directory/Drive ProgIds so Explorer folders always update.
+        foreach (var prog in FolderProgIdMap)
+        {
+            string icoPath = Path.Combine(targetIconsDir, prog.IcoFile);
+            if (!fs.FileExists(icoPath)) continue;
+            recorder.WriteRegistry("HKCU", $@"Software\Classes\{prog.ProgId}\DefaultIcon", "", icoPath + ",0", "String");
+        }
+
         if (appliedMode == AuraIconMode.ZeroAura)
         {
-            foreach (var prog in ProgIdMap)
+            foreach (var prog in FileProgIdMap)
             {
                 string icoPath = Path.Combine(targetIconsDir, prog.IcoFile);
                 if (!fs.FileExists(icoPath)) continue;
@@ -170,7 +185,7 @@ public static class IconPackApplier
         }
         else
         {
-            RemoveOwnedProgIdOverrides(recorder, registry);
+            RemoveOwnedFileProgIdOverrides(recorder, registry);
         }
 
         // Write global Explorer Shell Icons when elevated so standard Explorer folders & drives update too
@@ -240,6 +255,63 @@ public static class IconPackApplier
                 recorder.DeleteRegistryValue("HKCU", keyPath, "");
             }
         }
+    }
+
+    private static void RemoveOwnedFileProgIdOverrides(TransactionRecorder recorder, IRegistryStore registry)
+    {
+        foreach (var prog in FileProgIdMap)
+        {
+            string keyPath = $@"Software\Classes\{prog.ProgId}\DefaultIcon";
+            var rec = registry.Read("HKCU", keyPath, "");
+            if (rec.Exists && rec.Value is string s && s.IndexOf(OwnedPathToken, StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                recorder.DeleteRegistryValue("HKCU", keyPath, "");
+            }
+        }
+    }
+
+    /// <summary>
+    /// Writes HKLM Shell Icons (folder.ico, folder-open.ico, drives, overlays) when invoked elevated.
+    /// Safe no-op if the directory does not exist.
+    /// </summary>
+    public static void ApplyShellIconsHklmDirect(string targetIconsDir)
+    {
+        if (string.IsNullOrWhiteSpace(targetIconsDir) || !Directory.Exists(targetIconsDir)) return;
+        try
+        {
+            using var exp = Microsoft.Win32.Registry.LocalMachine.CreateSubKey(ExplorerKey, writable: true);
+            exp?.SetValue("Max Cached Icons", "4096", Microsoft.Win32.RegistryValueKind.String);
+
+            using var key = Microsoft.Win32.Registry.LocalMachine.CreateSubKey(ShellIconsKey, writable: true);
+            if (key == null) return;
+            foreach (var kv in ShellIconsMap)
+            {
+                string icoPath = Path.Combine(targetIconsDir, kv.Ico);
+                if (!File.Exists(icoPath)) continue;
+                key.SetValue(kv.Key, icoPath + ",0", Microsoft.Win32.RegistryValueKind.String);
+            }
+        }
+        catch { }
+    }
+
+    /// <summary>
+    /// Removes ONLY ZERO AURA-owned entries from HKLM Shell Icons when invoked elevated.
+    /// </summary>
+    public static void ClearOwnedShellIconsHklmDirect()
+    {
+        try
+        {
+            using var key = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(ShellIconsKey, writable: true);
+            if (key == null) return;
+            foreach (var kv in ShellIconsMap)
+            {
+                if (key.GetValue(kv.Key) is string s && s.IndexOf(OwnedPathToken, StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    key.DeleteValue(kv.Key, throwOnMissingValue: false);
+                }
+            }
+        }
+        catch { }
     }
 
     public static void CleanOwnedUserFolderDesktopIni(
