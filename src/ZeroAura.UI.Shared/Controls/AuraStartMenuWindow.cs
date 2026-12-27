@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Runtime.Serialization;
 using System.Runtime.Serialization.Json;
 using System.Threading;
@@ -8,6 +9,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Media.Effects;
@@ -52,15 +54,29 @@ internal sealed class StartTaskItem
 public sealed class AuraStartMenuWindow : Window
 {
     private const double CornerRadiusPx = 8.0; // Exact match with native DWM DWMWCP_ROUND for a single seamless edge
+    private const uint SwpNoSize = 0x0001;
+    private const uint SwpNoZOrder = 0x0004;
+    private const uint SwpNoActivate = 0x0010;
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int x, int y, int cx, int cy, uint uFlags);
+
     private const string SettingsGearPath = "M 12,15 A 3,3 0 1 0 12,9 A 3,3 0 1 0 12,15 Z M 19.4,15 A 1.65,1.65 0 0 0 19.73,16.82 L 19.79,16.88 A 2,2 0 1 1 16.96,19.71 L 16.9,19.65 A 1.65,1.65 0 0 0 15.08,19.32 A 1.65,1.65 0 0 0 14.08,20.83 V 21 A 2,2 0 1 1 10.08,21 V 20.91 A 1.65,1.65 0 0 0 9,19.4 A 1.65,1.65 0 0 0 7.18,19.73 L 7.12,19.79 A 2,2 0 1 1 4.29,16.96 L 4.35,16.9 A 1.65,1.65 0 0 0 4.68,15.08 A 1.65,1.65 0 0 0 3.17,14.08 H 3 A 2,2 0 1 1 3,10.08 H 3.09 A 1.65,1.65 0 0 0 4.6,9 A 1.65,1.65 0 0 0 4.27,7.18 L 4.21,7.12 A 2,2 0 1 1 7.04,4.29 L 7.1,4.35 A 1.65,1.65 0 0 0 8.92,4.68 H 9 A 1.65,1.65 0 0 0 10,3.17 V 3 A 2,2 0 1 1 14,3 V 3.09 A 1.65,1.65 0 0 0 15,4.6 A 1.65,1.65 0 0 0 16.82,4.27 L 16.88,4.21 A 2,2 0 1 1 19.71,7.04 L 19.65,7.1 A 1.65,1.65 0 0 0 19.32,8.92 V 9 A 1.65,1.65 0 0 0 20.83,10 H 21 A 2,2 0 1 1 21,14 H 20.91 A 1.65,1.65 0 0 0 19.4,15 Z";
 
     private readonly Border _card;
     private readonly Border _innerBevel;
     private readonly Border _sidebarPanel;
     private readonly Grid _outerHost;
-    private readonly TranslateTransform _openShift = new(0, 18);
-    private readonly ScaleTransform _openScale = new(0.955, 0.955);
+    private readonly TranslateTransform _openShift = new(0, 0);
+    private readonly ScaleTransform _openScale = new(0.972, 0.972);
     private readonly AuraSpringAnimator _openSpring;
+    private readonly DispatcherTimer _idleEvictTimer;
+    private IntPtr _selfHwnd;
+    private int _targetLeftPx;
+    private int _targetTopPx;
+    private double _dpiScaleX = 1.0;
+    private double _dpiScaleY = 1.0;
     private bool _isClosing;
     private readonly DispatcherTimer _indexSearchTimer;
     private int _searchGen;
@@ -189,7 +205,14 @@ public sealed class AuraStartMenuWindow : Window
             CornerRadius = new CornerRadius(0)
         });
 
-        _openSpring = new AuraSpringAnimator(0.0, OnOpenSpringFrame, dampingRatio: 0.94, response: 0.24, epsilon: 0.004);
+        _openSpring = new AuraSpringAnimator(0.0, OnOpenSpringFrame, dampingRatio: 1.0, response: 0.19, epsilon: 0.004);
+
+        _idleEvictTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(30) };
+        _idleEvictTimer.Tick += (_, _) =>
+        {
+            _idleEvictTimer.Stop();
+            if (!IsVisible) EvictIdleBitmaps();
+        };
 
         _reducedTransparency = reducedTransparency;
         _onPinnedAppsChanged = onPinnedAppsChanged;
@@ -761,7 +784,11 @@ public sealed class AuraStartMenuWindow : Window
         _outerHost.Children.Add(_card);
         Content = _outerHost;
 
-        SourceInitialized += (_, _) => AuraGlassBackdrop.ApplyNativeLiquidGlass(this, _isDark, _reducedTransparency);
+        SourceInitialized += (_, _) =>
+        {
+            _selfHwnd = new WindowInteropHelper(this).Handle;
+            AuraGlassBackdrop.ApplyNativeLiquidGlass(this, _isDark, _reducedTransparency, Math.Max(0.15, Math.Min(1.0, _options.GlassOpacity)));
+        };
         PreviewKeyDown += OnPreviewKeyDown;
         Deactivated += (_, _) =>
         {
@@ -825,15 +852,22 @@ public sealed class AuraStartMenuWindow : Window
         _surfaceColor = TryFindResource("AuraSurfaceColor") is Color c ? c : Color.FromRgb(0x14, 0x18, 0x22);
         _accentColor = TryFindResource("AuraAccentColor") is Color ac ? ac : Color.FromRgb(0x82, 0xAC, 0xD9);
         _inkPrimary = TryFindResource("AuraInkPrimaryColor") is Color ik ? ik : Color.FromRgb(0xF5, 0xF7, 0xFB);
-        _inkSecondary = TryFindResource("AuraInkSecondaryColor") is Color sk ? sk : Color.FromRgb(0xB8, 0xC4, 0xD6);
+        Color rawSec = TryFindResource("AuraInkSecondaryColor") is Color sk ? sk : Color.FromRgb(0xB8, 0xC4, 0xD6);
         _isDark = (0.299 * _surfaceColor.R + 0.587 * _surfaceColor.G + 0.114 * _surfaceColor.B) / 255.0 < 0.5;
+        // Boost secondary label vibrancy over translucent dark glass so headings stay sharp over vivid wallpapers.
+        _inkSecondary = _isDark
+            ? Color.FromRgb(
+                (byte)Math.Min(255, Math.Round(rawSec.R + (255 - rawSec.R) * 0.32)),
+                (byte)Math.Min(255, Math.Round(rawSec.G + (255 - rawSec.G) * 0.32)),
+                (byte)Math.Min(255, Math.Round(rawSec.B + (255 - rawSec.B) * 0.32)))
+            : rawSec;
 
         if (!string.IsNullOrWhiteSpace(fontFamily)) FontFamily = new FontFamily(fontFamily);
 
-        double glassOpacity = Math.Max(0.35, Math.Min(1.0, _options.GlassOpacity));
+        double glassOpacity = Math.Max(0.15, Math.Min(1.0, _options.GlassOpacity));
         _card.Background = MakeGlassFill(_isDark, _surfaceColor, reducedTransparency, glassOpacity);
         _card.BorderBrush = MakeGlassRim(_isDark);
-        _card.Effect = null; // Native DWM Acrylic provides the real shadow & blur
+        _card.Effect = null; // Native Acrylic provides the real shadow & blur
         _innerBevel.BorderBrush = FrozenBrush(Color.FromArgb(_isDark ? (byte)36 : (byte)185, 255, 255, 255));
 
         var inkBrush = FrozenBrush(_inkPrimary);
@@ -841,22 +875,22 @@ public sealed class AuraStartMenuWindow : Window
         var accentBrush = FrozenBrush(_accentColor);
         var divBrush = FrozenBrush(Color.FromArgb(_isDark ? (byte)24 : (byte)26, _isDark ? (byte)255 : (byte)15, _isDark ? (byte)255 : (byte)23, _isDark ? (byte)255 : (byte)42));
         _hoverBrush = FrozenBrush(Color.FromArgb(_isDark ? (byte)28 : (byte)20, _isDark ? (byte)255 : (byte)15, _isDark ? (byte)255 : (byte)23, _isDark ? (byte)255 : (byte)42));
-        _cardFillBrush = FrozenBrush(Color.FromArgb(_isDark ? (byte)20 : (byte)130, 255, 255, 255));
-        _cardRimBrush = FrozenBrush(Color.FromArgb(_isDark ? (byte)34 : (byte)54, _isDark ? (byte)255 : (byte)148, _isDark ? (byte)255 : (byte)163, _isDark ? (byte)255 : (byte)184));
+        _cardFillBrush = FrozenBrush(Color.FromArgb(_isDark ? (byte)26 : (byte)130, 255, 255, 255));
+        _cardRimBrush = FrozenBrush(Color.FromArgb(_isDark ? (byte)42 : (byte)54, _isDark ? (byte)255 : (byte)148, _isDark ? (byte)255 : (byte)163, _isDark ? (byte)255 : (byte)184));
         _pillBgBrush = FrozenBrush(Color.FromArgb(_isDark ? (byte)34 : (byte)26, _isDark ? (byte)255 : (byte)15, _isDark ? (byte)255 : (byte)23, _isDark ? (byte)255 : (byte)42));
         _accentSoftBrush = FrozenBrush(Color.FromArgb(_isDark ? (byte)54 : (byte)38, _accentColor.R, _accentColor.G, _accentColor.B));
 
         Foreground = inkBrush;
 
         _sidebarPanel.Background = FrozenBrush(Color.FromArgb(
-            reducedTransparency ? (byte)250 : (byte)(_isDark ? 46 : 30),
+            reducedTransparency ? (byte)250 : (byte)(_isDark ? 26 : 28),
             _isDark ? (byte)10 : (byte)222,
             _isDark ? (byte)14 : (byte)229,
             _isDark ? (byte)24 : (byte)244));
 
         if (IsLoaded)
         {
-            AuraGlassBackdrop.ApplyNativeLiquidGlass(this, _isDark, reducedTransparency);
+            AuraGlassBackdrop.ApplyNativeLiquidGlass(this, _isDark, reducedTransparency, glassOpacity);
         }
         _sidebarPanel.BorderBrush = divBrush;
         _footerBorder.BorderBrush = divBrush;
@@ -959,29 +993,43 @@ public sealed class AuraStartMenuWindow : Window
 
     private void OnOpenSpringFrame(double progress)
     {
-        double t = Math.Max(0.0, Math.Min(1.12, progress));
-        double clamped = Math.Max(0.0, Math.Min(1.0, progress));
+        double t = Math.Max(0.0, Math.Min(1.0, progress));
         if (AuraMotion.ShouldReduceMotion)
         {
             _openShift.Y = 0.0;
             _openScale.ScaleX = 1.0;
             _openScale.ScaleY = 1.0;
-            _outerHost.Opacity = clamped;
+            _outerHost.Opacity = t;
         }
         else
         {
-            double s = 0.955 + 0.045 * t;
+            double s = 0.972 + 0.028 * t;
             _openScale.ScaleX = s;
             _openScale.ScaleY = s;
-            _openShift.Y = 18.0 * (1.0 - t);
-            _outerHost.Opacity = Math.Min(1.0, Math.Max(0.0, t * 1.35));
+            _openShift.Y = 0.0;
+            _outerHost.Opacity = Math.Min(1.0, t * 1.45);
+            if (_selfHwnd != IntPtr.Zero && IsVisible)
+            {
+                int offsetY = (int)Math.Round(16.0 * _dpiScaleY * (1.0 - t));
+                SetWindowPos(_selfHwnd, IntPtr.Zero, _targetLeftPx, _targetTopPx + offsetY, 0, 0, SwpNoSize | SwpNoZOrder | SwpNoActivate);
+            }
         }
 
-        if (_isClosing && clamped <= 0.02)
+        if (_isClosing && t <= 0.02)
         {
             _isClosing = false;
             _openSpring.Stop();
+            _outerHost.CacheMode = null;
             Hide();
+            RestartIdleEvictTimer();
+        }
+        else if (!_isClosing && progress >= 0.996)
+        {
+            if (_selfHwnd != IntPtr.Zero && IsVisible && !AuraMotion.ShouldReduceMotion)
+            {
+                SetWindowPos(_selfHwnd, IntPtr.Zero, _targetLeftPx, _targetTopPx, 0, 0, SwpNoSize | SwpNoZOrder | SwpNoActivate);
+            }
+            _outerHost.CacheMode = null;
         }
     }
 
@@ -994,7 +1042,8 @@ public sealed class AuraStartMenuWindow : Window
             return;
         }
         _isClosing = true;
-        _openSpring.Configure(dampingRatio: 1.0, response: 0.14, epsilon: 0.008);
+        _outerHost.CacheMode ??= new BitmapCache(_dpiScaleX > 0 ? _dpiScaleX : 1.0);
+        _openSpring.Configure(dampingRatio: 1.0, response: 0.12, epsilon: 0.008);
         _openSpring.SetTarget(0.0);
     }
 
@@ -1002,7 +1051,23 @@ public sealed class AuraStartMenuWindow : Window
     {
         _isClosing = false;
         _openSpring.Stop();
+        _outerHost.CacheMode = null;
         Hide();
+        RestartIdleEvictTimer();
+    }
+
+    private void RestartIdleEvictTimer()
+    {
+        _idleEvictTimer.Stop();
+        _idleEvictTimer.Start();
+    }
+
+    private void EvictIdleBitmaps()
+    {
+        foreach (var app in _allApps) app.UnloadIcon();
+        foreach (var f in _userFiles) f.UnloadIcon();
+        _mediaArtImage.Source = null;
+        _lastMediaTrackKey = string.Empty;
     }
 
     public void ToggleNearBottomCenter(double anchorBottomDip)
@@ -1017,6 +1082,7 @@ public sealed class AuraStartMenuWindow : Window
             return;
         }
 
+        _idleEvictTimer.Stop();
         bool interruptingClose = _isClosing && IsVisible;
         _isClosing = false;
 
@@ -1032,22 +1098,39 @@ public sealed class AuraStartMenuWindow : Window
             PrewarmCatalogAsync();
         }
 
+        bool needPills = !string.Equals(_activeCategory, "All", StringComparison.OrdinalIgnoreCase) || _categoryPillsPanel.Children.Count == 0;
         _showingAllApps = false;
         _activeCategory = "All";
-        _searchBox.Text = string.Empty;
-        RebuildCategoryPills();
-        UpdateRightPaneView();
+        if (!string.IsNullOrEmpty(_searchBox.Text)) _searchBox.Text = string.Empty;
+        if (needPills) RebuildCategoryPills();
+        if (_defaultRightView.Visibility != Visibility.Visible) UpdateRightPaneView();
 
         var work = SystemParameters.WorkArea;
         Left = work.Left + (work.Width - Width) * 0.5;
         Top = Math.Max(work.Top + 10, anchorBottomDip - Height - 12);
+
+        var dpi = VisualTreeHelper.GetDpi(this);
+        _dpiScaleX = dpi.DpiScaleX > 0 ? dpi.DpiScaleX : 1.0;
+        _dpiScaleY = dpi.DpiScaleY > 0 ? dpi.DpiScaleY : 1.0;
+        _targetLeftPx = (int)Math.Round(Left * _dpiScaleX);
+        _targetTopPx = (int)Math.Round(Top * _dpiScaleY);
+
+        if (!AuraMotion.ShouldReduceMotion)
+        {
+            _outerHost.CacheMode ??= new BitmapCache(_dpiScaleX);
+        }
 
         if (!interruptingClose)
         {
             _openSpring.SnapTo(0.0);
             OnOpenSpringFrame(0.0);
             Show();
-            AuraGlassBackdrop.ApplyNativeLiquidGlass(this, _isDark, _reducedTransparency);
+            _selfHwnd = new WindowInteropHelper(this).Handle;
+            if (_selfHwnd != IntPtr.Zero && !AuraMotion.ShouldReduceMotion)
+            {
+                SetWindowPos(_selfHwnd, IntPtr.Zero, _targetLeftPx, _targetTopPx + (int)Math.Round(16.0 * _dpiScaleY), 0, 0, SwpNoSize | SwpNoZOrder | SwpNoActivate);
+            }
+            AuraGlassBackdrop.ApplyNativeLiquidGlass(this, _isDark, _reducedTransparency, Math.Max(0.15, Math.Min(1.0, _options.GlassOpacity)));
         }
 
         Activate();
@@ -1057,8 +1140,8 @@ public sealed class AuraStartMenuWindow : Window
         _ = RefreshMediaAsync();
 
         _openSpring.Configure(
-            dampingRatio: AuraMotion.ShouldReduceMotion ? 1.0 : 0.94,
-            response: AuraMotion.ShouldReduceMotion ? 0.12 : 0.24,
+            dampingRatio: 1.0,
+            response: AuraMotion.ShouldReduceMotion ? 0.12 : 0.19,
             epsilon: 0.004);
         _openSpring.SetTarget(1.0);
     }
@@ -1401,11 +1484,12 @@ public sealed class AuraStartMenuWindow : Window
                 MaxWidth = 96
             });
             tile.Child = sp;
+            AttachPressFeedback(tile);
             tile.MouseEnter += (_, _) => tile.Background = _hoverBrush;
             tile.MouseLeave += (_, _) => tile.Background = Brushes.Transparent;
             tile.MouseLeftButtonUp += (_, _) =>
             {
-                Hide();
+                HideImmediate();
                 LaunchTarget(captured.TargetPath, captured.Arguments);
             };
 
@@ -1470,11 +1554,12 @@ public sealed class AuraStartMenuWindow : Window
             stack.Children.Add(new TextBlock { Text = captured.TimeAgo, FontSize = 10, Foreground = mutedBrush });
 
             card.Child = stack;
+            AttachPressFeedback(card);
             card.MouseEnter += (_, _) => card.Background = _hoverBrush;
             card.MouseLeave += (_, _) => card.Background = _cardFillBrush;
             card.MouseLeftButtonUp += (_, _) =>
             {
-                Hide();
+                HideImmediate();
                 LaunchTarget(captured.TargetPath, null);
             };
             _recentGrid.Children.Add(card);
@@ -1842,28 +1927,45 @@ public sealed class AuraStartMenuWindow : Window
         return b;
     }
 
+    private static void AttachPressFeedback(Border el)
+    {
+        var sc = new ScaleTransform(1.0, 1.0);
+        el.RenderTransformOrigin = new Point(0.5, 0.5);
+        el.RenderTransform = sc;
+        el.MouseLeftButtonDown += (_, _) =>
+        {
+            if (AuraMotion.ShouldReduceMotion) return;
+            sc.ScaleX = 0.97;
+            sc.ScaleY = 0.97;
+        };
+        el.MouseLeftButtonUp += (_, _) =>
+        {
+            sc.ScaleX = 1.0;
+            sc.ScaleY = 1.0;
+        };
+        el.MouseLeave += (_, _) =>
+        {
+            sc.ScaleX = 1.0;
+            sc.ScaleY = 1.0;
+        };
+    }
+
     private static Brush MakeGlassFill(bool isDark, Color surface, bool reducedTransparency, double opacity = 0.88)
     {
         if (reducedTransparency) return FrozenBrush(Color.FromArgb(246, surface.R, surface.G, surface.B));
-        // Balanced Liquid Glass wash: translucent enough for real Acrylic glow, rich enough for contrast over bright wallpapers.
-        byte topAlpha = isDark
-            ? (byte)Math.Max(56, Math.Min(128, Math.Round(38 + opacity * 68)))
-            : (byte)Math.Max(64, Math.Min(132, Math.Round(48 + opacity * 78)));
-        byte botAlpha = isDark
-            ? (byte)Math.Max(78, Math.Min(148, Math.Round(56 + opacity * 78)))
-            : (byte)Math.Max(82, Math.Min(152, Math.Round(68 + opacity * 78)));
-
+        // Whisper-thin specular glass refraction sheen layered over low-alpha ACCENT_ENABLE_ACRYLICBLURBEHIND.
+        double scale = Math.Max(0.25, Math.Min(1.2, opacity));
         var b = new LinearGradientBrush { StartPoint = new Point(0, 0), EndPoint = new Point(1, 1) };
         if (isDark)
         {
-            b.GradientStops.Add(new GradientStop(Color.FromArgb(topAlpha, 0x1E, 0x28, 0x3C), 0.0));
-            b.GradientStops.Add(new GradientStop(Color.FromArgb(24, 0x94, 0xB8, 0xE8), 0.28));
-            b.GradientStops.Add(new GradientStop(Color.FromArgb(botAlpha, 0x0E, 0x14, 0x20), 1.0));
+            b.GradientStops.Add(new GradientStop(Color.FromArgb((byte)Math.Round(26 * scale), 0x90, 0xB8, 0xEC), 0.0));
+            b.GradientStops.Add(new GradientStop(Color.FromArgb((byte)Math.Round(8 * scale), 0x20, 0x30, 0x48), 0.35));
+            b.GradientStops.Add(new GradientStop(Color.FromArgb((byte)Math.Round(38 * scale), 0x0A, 0x10, 0x1C), 1.0));
         }
         else
         {
-            b.GradientStops.Add(new GradientStop(Color.FromArgb(topAlpha, 255, 255, 255), 0.0));
-            b.GradientStops.Add(new GradientStop(Color.FromArgb(botAlpha, 232, 239, 250), 1.0));
+            b.GradientStops.Add(new GradientStop(Color.FromArgb((byte)Math.Round(56 * scale), 255, 255, 255), 0.0));
+            b.GradientStops.Add(new GradientStop(Color.FromArgb((byte)Math.Round(72 * scale), 232, 239, 250), 1.0));
         }
         b.Freeze();
         return b;
@@ -1932,21 +2034,31 @@ public sealed class AuraStartMenuWindow : Window
             root.Children.Add(new Image { Source = bi, Width = width, Height = height, Stretch = Stretch.UniformToFill });
             root.Children.Add(new Rectangle { Width = width, Height = height, Fill = FrozenBrush(Color.FromArgb(isDark ? (byte)54 : (byte)24, 8, 12, 20)) });
 
-            // Simulate native Windows 11 Liquid Glass Gaussian blur directly behind the Start Menu card
+            // Simulate low-alpha Acrylic Liquid Glass (blur + subtle dark-navy luminosity tint)
             var blurLayer = new Border
             {
                 Width = previewW,
                 Height = previewH,
                 CornerRadius = new CornerRadius(CornerRadiusPx),
                 ClipToBounds = true,
-                Child = new Image
+                Child = new Grid
                 {
-                    Source = bi,
-                    Width = width,
-                    Height = height,
-                    Stretch = Stretch.UniformToFill,
-                    Margin = new Thickness(-(width - previewW) * 0.5, -18, 0, 0),
-                    Effect = new BlurEffect { Radius = 36, KernelType = KernelType.Gaussian, RenderingBias = RenderingBias.Performance }
+                    Children =
+                    {
+                        new Image
+                        {
+                            Source = bi,
+                            Width = width,
+                            Height = height,
+                            Stretch = Stretch.UniformToFill,
+                            Margin = new Thickness(-(width - previewW) * 0.5, -18, 0, 0),
+                            Effect = new BlurEffect { Radius = 36, KernelType = KernelType.Gaussian, RenderingBias = RenderingBias.Performance }
+                        },
+                        new Rectangle
+                        {
+                            Fill = FrozenBrush(isDark ? Color.FromArgb(58, 0x10, 0x17, 0x24) : Color.FromArgb(72, 0xF2, 0xF6, 0xFC))
+                        }
+                    }
                 }
             };
             Canvas.SetLeft(blurLayer, (width - previewW) * 0.5);
@@ -1975,7 +2087,7 @@ public sealed class AuraStartMenuWindow : Window
 
         var side = new Border
         {
-            Background = FrozenBrush(Color.FromArgb(isDark ? (byte)46 : (byte)30, isDark ? (byte)10 : (byte)222, isDark ? (byte)14 : (byte)229, isDark ? (byte)24 : (byte)244)),
+            Background = FrozenBrush(Color.FromArgb(isDark ? (byte)26 : (byte)28, isDark ? (byte)10 : (byte)222, isDark ? (byte)14 : (byte)229, isDark ? (byte)24 : (byte)244)),
             BorderBrush = FrozenBrush(Color.FromArgb(isDark ? (byte)24 : (byte)26, isDark ? (byte)255 : (byte)15, isDark ? (byte)255 : (byte)23, isDark ? (byte)255 : (byte)42)),
             BorderThickness = new Thickness(0, 0, 1, 0),
             Padding = new Thickness(24, 22, 20, 16)

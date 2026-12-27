@@ -91,19 +91,24 @@ public static class AuraSpringMath
 }
 
 /// <summary>
-/// Display-synced interruptible spring animator backed by CompositionTarget.Rendering.
+/// Display-synced interruptible spring animator backed by a single shared static
+/// CompositionTarget.Rendering loop so multiple active springs pay zero duplicate subscription cost.
 /// Retargeting preserves current on-screen presentation value and velocity.
 /// </summary>
 public sealed class AuraSpringAnimator : IDisposable
 {
+    private static readonly List<AuraSpringAnimator> ActiveAnimators = new();
+    private static readonly List<AuraSpringAnimator> RenderScratch = new();
+    private static readonly Stopwatch SharedClock = new();
+    private static bool _sharedSubscribed;
+    private static double _sharedLastTimestampSec;
+
     private readonly Action<double> _onFrame;
-    private readonly Stopwatch _clock = new();
     private SpringState _state;
     private double _target;
     private double _dampingRatio;
     private double _response;
     private double _epsilon;
-    private double _lastTimestampSec;
     private bool _running;
     private bool _disposed;
 
@@ -166,9 +171,8 @@ public sealed class AuraSpringAnimator : IDisposable
         if (!_running)
         {
             _running = true;
-            _clock.Restart();
-            _lastTimestampSec = 0.0;
-            CompositionTarget.Rendering += OnRendering;
+            ActiveAnimators.Add(this);
+            EnsureSharedLoopStarted();
         }
     }
 
@@ -185,37 +189,66 @@ public sealed class AuraSpringAnimator : IDisposable
         if (_running)
         {
             _running = false;
-            CompositionTarget.Rendering -= OnRendering;
-            _clock.Stop();
+            ActiveAnimators.Remove(this);
+            StopSharedLoopIfIdle();
         }
     }
 
-    private void OnRendering(object? sender, EventArgs e)
+    private static void EnsureSharedLoopStarted()
     {
-        if (_disposed || !_running)
+        if (_sharedSubscribed) return;
+        _sharedSubscribed = true;
+        SharedClock.Restart();
+        _sharedLastTimestampSec = 0.0;
+        CompositionTarget.Rendering += OnSharedRendering;
+    }
+
+    private static void StopSharedLoopIfIdle()
+    {
+        if (!_sharedSubscribed || ActiveAnimators.Count > 0) return;
+        _sharedSubscribed = false;
+        CompositionTarget.Rendering -= OnSharedRendering;
+        SharedClock.Stop();
+    }
+
+    private static void OnSharedRendering(object? sender, EventArgs e)
+    {
+        if (ActiveAnimators.Count == 0)
         {
-            Stop();
+            StopSharedLoopIfIdle();
             return;
         }
 
-        double nowSec = _clock.Elapsed.TotalSeconds;
-        double dt = nowSec - _lastTimestampSec;
-        _lastTimestampSec = nowSec;
-        if (dt <= 0.0)
+        double nowSec = SharedClock.Elapsed.TotalSeconds;
+        double dt = nowSec - _sharedLastTimestampSec;
+        _sharedLastTimestampSec = nowSec;
+        if (dt <= 0.0) return;
+
+        // Copy into reusable scratch buffer so callbacks may safely call SetTarget/Stop/Dispose.
+        RenderScratch.Clear();
+        RenderScratch.AddRange(ActiveAnimators);
+
+        for (int i = 0; i < RenderScratch.Count; i++)
         {
-            return;
+            var anim = RenderScratch[i];
+            if (anim._disposed || !anim._running) continue;
+
+            anim._state = AuraSpringMath.Step(anim._state, anim._target, dt, anim._dampingRatio, anim._response);
+            if (AuraSpringMath.IsSettled(anim._state, anim._target, anim._epsilon))
+            {
+                anim._state = new SpringState(anim._target, 0.0);
+                double settled = anim._target;
+                anim.Stop();
+                anim._onFrame(settled);
+            }
+            else
+            {
+                anim._onFrame(anim._state.Value);
+            }
         }
 
-        _state = AuraSpringMath.Step(_state, _target, dt, _dampingRatio, _response);
-        if (AuraSpringMath.IsSettled(_state, _target, _epsilon))
-        {
-            _state = new SpringState(_target, 0.0);
-            _onFrame(_target);
-            Stop();
-            return;
-        }
-
-        _onFrame(_state.Value);
+        RenderScratch.Clear();
+        StopSharedLoopIfIdle();
     }
 
     public void Dispose()

@@ -193,11 +193,11 @@ public static class AuraGlassBackdrop
     }
 
     /// <summary>
-    /// Applies true native Windows 11 Liquid Glass Acrylic blur (DWMSBT_TRANSIENTWINDOW)
-    /// with sub-pixel anti-aliased DWM rounded corners (DWMWCP_ROUND) and native shadow.
-    /// Requires AllowsTransparency = false, Background = Transparent, and WindowChrome GlassFrameThickness = -1.
+    /// Applies true low-alpha Windows 11 Acrylic Liquid Glass (ACCENT_ENABLE_ACRYLICBLURBEHIND with AccentFlags=2)
+    /// while disabling DWMWA_SYSTEMBACKDROP_TYPE's heavy ~80% opaque grey luminosity layer.
+    /// Keeps sub-pixel anti-aliased DWM rounded corners (DWMWCP_ROUND) and native shadow.
     /// </summary>
-    public static void ApplyNativeLiquidGlass(Window window, bool isDark, bool reducedTransparency)
+    public static void ApplyNativeLiquidGlass(Window window, bool isDark, bool reducedTransparency, double opacity = 0.88)
     {
         try
         {
@@ -225,18 +225,76 @@ public static class AuraGlassBackdrop
             int darkFlag = isDark ? 1 : 0;
             DwmSetWindowAttribute(hwnd, DwmwaUseImmersiveDarkMode, ref darkFlag, sizeof(int));
 
-            int transitionsDisabled = 0;
+            // Disable DWM's built-in fade so our critically damped spring runs cleanly by itself.
+            int transitionsDisabled = 1;
             DwmSetWindowAttribute(hwnd, DwmwaTransitionsForceDisabled, ref transitionsDisabled, sizeof(int));
 
             int cornerPref = DwmwcpRound;
             DwmSetWindowAttribute(hwnd, DwmwaWindowCornerPreference, ref cornerPref, sizeof(int));
 
             // Subtle luminous specular glass hairline border (COLORREF 0x00BBGGRR)
-            int borderColor = isDark ? 0x0064584C : 0x00FFFFFF;
+            int borderColor = isDark ? 0x00786A5C : 0x00FFFFFF;
             DwmSetWindowAttribute(hwnd, DwmwaBorderColor, ref borderColor, sizeof(int));
 
-            int backdropType = reducedTransparency ? DwmsbtDisable : DwmsbtTransientWindow;
+            // Disable Windows 11's heavy ~80% opaque grey luminosity layer.
+            int backdropType = DwmsbtDisable;
             DwmSetWindowAttribute(hwnd, DwmwaSystemBackdropType, ref backdropType, sizeof(int));
+
+            double clamped = Math.Max(0.15, Math.Min(1.0, opacity));
+            byte alpha;
+            byte r, g, b;
+            if (reducedTransparency)
+            {
+                alpha = 248;
+                r = isDark ? (byte)0x14 : (byte)0xF6;
+                g = isDark ? (byte)0x18 : (byte)0xF8;
+                b = isDark ? (byte)0x22 : (byte)0xFC;
+            }
+            else if (isDark)
+            {
+                alpha = (byte)Math.Max(10, Math.Min(64, Math.Round(10 + clamped * 44)));
+                r = 0x10; g = 0x17; b = 0x24;
+            }
+            else
+            {
+                alpha = (byte)Math.Max(28, Math.Min(108, Math.Round(28 + clamped * 64)));
+                r = 0xF2; g = 0xF6; b = 0xFC;
+            }
+
+            uint abgr = ((uint)alpha << 24) | ((uint)b << 16) | ((uint)g << 8) | r;
+            var accent = new AccentPolicy
+            {
+                AccentState = reducedTransparency ? AccentState.AccentDisabled : AccentState.AccentEnableAcrylicBlurBehind,
+                AccentFlags = 2, // USE_GRADIENT_COLOR so Windows honors our low-alpha tint directly
+                GradientColor = abgr,
+                AnimationId = 0
+            };
+
+            int size = Marshal.SizeOf<AccentPolicy>();
+            IntPtr ptr = Marshal.AllocHGlobal(size);
+            int swcaResult;
+            try
+            {
+                Marshal.StructureToPtr(accent, ptr, fDeleteOld: false);
+                var data = new WindowCompositionAttributeData
+                {
+                    Attribute = WcaAccentPolicy,
+                    Data = ptr,
+                    SizeOfData = size
+                };
+                swcaResult = SetWindowCompositionAttribute(hwnd, ref data);
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(ptr);
+            }
+
+            if (!reducedTransparency && swcaResult == 0)
+            {
+                // Graceful fallback to native Acrylic if SetWindowCompositionAttribute is unavailable.
+                int fallbackBackdrop = DwmsbtTransientWindow;
+                DwmSetWindowAttribute(hwnd, DwmwaSystemBackdropType, ref fallbackBackdrop, sizeof(int));
+            }
         }
         catch
         {

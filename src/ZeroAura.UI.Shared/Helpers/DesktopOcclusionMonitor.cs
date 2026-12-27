@@ -120,6 +120,7 @@ public sealed class DesktopOcclusionMonitor
     private bool _anyVisible = true;
 
     public bool AutoPauseInGames { get; set; } = true;
+    public bool IsFullscreenActiveCached { get; private set; }
 
     public bool AnyWidgetVisible
     {
@@ -263,6 +264,7 @@ public sealed class DesktopOcclusionMonitor
         }
 
         bool fullscreen = AutoPauseInGames && IsFullscreenAppOrGameActive();
+        IsFullscreenActiveCached = fullscreen;
         bool desktopFocused = !fullscreen && IsDesktopClass(GetForegroundWindow());
 
         List<NativeRect>? occluders = null;

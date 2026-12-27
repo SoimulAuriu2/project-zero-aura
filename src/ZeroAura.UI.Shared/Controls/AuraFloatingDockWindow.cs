@@ -265,6 +265,20 @@ public sealed class AuraFloatingDockWindow : Window
     private static readonly SolidColorBrush LightTooltipInkBrush = CreateFrozenBrush(Color.FromRgb(0x0F, 0x17, 0x2A));
     private static readonly DropShadowEffect DarkTooltipShadow = CreateFrozenShadow(Colors.Black, 10, 2, 0.34);
     private static readonly DropShadowEffect LightTooltipShadow = CreateFrozenShadow(Colors.Black, 10, 2, 0.14);
+    private static readonly DoubleAnimation FadeInPillAnim = CreateFrozenFadeAnim(1.0, 100);
+    private static readonly DoubleAnimation FadeOutPillAnim = CreateFrozenFadeAnim(0.0, 120);
+
+    private static DoubleAnimation CreateFrozenFadeAnim(double to, int ms)
+    {
+        var anim = new DoubleAnimation(to, TimeSpan.FromMilliseconds(ms))
+        {
+            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
+        };
+        anim.Freeze();
+        return anim;
+    }
+
+    private string _lastClockText = string.Empty;
 
     private readonly Dictionary<string, BitmapSource> _runningIconCache = new(StringComparer.OrdinalIgnoreCase);
     private Action? _onStartButtonClick;
@@ -486,25 +500,31 @@ public sealed class AuraFloatingDockWindow : Window
 
         SizeChanged += (_, _) => RepositionBottomCenter();
 
-        _refreshTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(5) };
+        _refreshTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(15) };
         _refreshTimer.Tick += (_, _) =>
         {
-            _clockText.Text = DateTime.Now.ToString("HH:mm");
+            string nowText = DateTime.Now.ToString("HH:mm");
+            if (!string.Equals(_lastClockText, nowText, StringComparison.Ordinal))
+            {
+                _lastClockText = nowText;
+                _clockText.Text = nowText;
+            }
             if (_replacingNativeTaskbar && !_nativeTrayGuard)
             {
                 EnforceNativeTaskbarHidden();
             }
             _refreshTickCount++;
-            if (_refreshTickCount % 6 == 0)
+            if (AutoPauseInGames && DesktopOcclusionMonitor.Shared.IsFullscreenActiveCached)
             {
-                SyncWindowsTaskbarPinDelta();
+                return;
             }
             RefreshRunningApps();
         };
 
         Loaded += (_, _) =>
         {
-            _clockText.Text = DateTime.Now.ToString("HH:mm");
+            _lastClockText = DateTime.Now.ToString("HH:mm");
+            _clockText.Text = _lastClockText;
             if (_replacingNativeTaskbar && !_nativeTrayGuard)
             {
                 EnforceNativeTaskbarHidden();
@@ -845,41 +865,52 @@ public sealed class AuraFloatingDockWindow : Window
         DockItemState? closestItem = null;
         double closestDist = double.MaxValue;
 
-        var items = EnumerateAllDockItems().ToList();
-        foreach (var item in items)
+        void UpdateList(List<DockItemState> list)
         {
-            if (item.Slot.ActualWidth <= 0) continue;
-            Point center = item.Slot.TranslatePoint(new Point(item.Slot.ActualWidth * 0.5, item.Slot.ActualHeight * 0.5), _iconRow);
-            double signedDist = center.X - pointerX;
-            double dist = Math.Abs(signedDist);
-
-            if (dist < closestDist)
+            for (int i = 0; i < list.Count; i++)
             {
-                closestDist = dist;
-                closestItem = item;
-            }
+                var item = list[i];
+                if (item.Slot.ActualWidth <= 0) continue;
+                Point center = item.Slot.TranslatePoint(new Point(item.Slot.ActualWidth * 0.5, item.Slot.ActualHeight * 0.5), _iconRow);
+                double signedDist = center.X - pointerX;
+                double dist = Math.Abs(signedDist);
 
-            double g = Math.Exp(-(dist * dist) / twoSigmaSq);
-            double targetScale = 1.0 + ((MaxHoverScale - 1.0) * g);
-            double targetLift = MaxHoverLift * g;
-            double neighborFactor = Math.Min(1.0, dist / 24.0);
-            double targetShiftX = Math.Sign(signedDist) * MaxNeighborParting * g * neighborFactor;
+                if (dist < closestDist)
+                {
+                    closestDist = dist;
+                    closestItem = item;
+                }
 
-            item.LastHoverScale = targetScale;
-            item.LastHoverLift = targetLift;
-            item.LastHoverShiftX = targetShiftX;
-            if (!item.IsPressed)
-            {
-                item.ScaleSpring.SetTarget(targetScale);
-                item.ShiftYSpring.SetTarget(targetLift);
-                item.ShiftXSpring.SetTarget(targetShiftX);
+                double g = Math.Exp(-(dist * dist) / twoSigmaSq);
+                double targetScale = 1.0 + ((MaxHoverScale - 1.0) * g);
+                double targetLift = MaxHoverLift * g;
+                double neighborFactor = Math.Min(1.0, dist / 24.0);
+                double targetShiftX = Math.Sign(signedDist) * MaxNeighborParting * g * neighborFactor;
+
+                item.LastHoverScale = targetScale;
+                item.LastHoverLift = targetLift;
+                item.LastHoverShiftX = targetShiftX;
+                if (!item.IsPressed)
+                {
+                    item.ScaleSpring.SetTarget(targetScale);
+                    item.ShiftYSpring.SetTarget(targetLift);
+                    item.ShiftXSpring.SetTarget(targetShiftX);
+                }
             }
         }
 
-        foreach (var item in items)
+        UpdateList(_pinnedItems);
+        UpdateList(_runningItems);
+
+        for (int i = 0; i < _pinnedItems.Count; i++)
         {
-            bool shouldHover = ReferenceEquals(item, closestItem) && closestDist <= HoverHitRadius;
-            SetItemHoverPill(item, shouldHover);
+            var item = _pinnedItems[i];
+            SetItemHoverPill(item, ReferenceEquals(item, closestItem) && closestDist <= HoverHitRadius);
+        }
+        for (int i = 0; i < _runningItems.Count; i++)
+        {
+            var item = _runningItems[i];
+            SetItemHoverPill(item, ReferenceEquals(item, closestItem) && closestDist <= HoverHitRadius);
         }
     }
 
@@ -911,10 +942,7 @@ public sealed class AuraFloatingDockWindow : Window
         }
         item.HoverPill.BeginAnimation(
             OpacityProperty,
-            new DoubleAnimation(targetOpacity, TimeSpan.FromMilliseconds(hovered ? 100 : 120))
-            {
-                EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
-            });
+            hovered ? FadeInPillAnim : FadeOutPillAnim);
     }
 
     private IEnumerable<DockItemState> EnumerateAllDockItems()

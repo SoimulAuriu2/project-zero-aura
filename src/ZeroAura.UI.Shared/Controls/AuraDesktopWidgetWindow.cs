@@ -693,6 +693,33 @@ public sealed class AuraDesktopWidgetWindow : Window
         private TextBlock? _batSub;
         private double _wavePhase;
         private int _demoBatteryPct = -1;
+        private Color _lastWaveColor;
+        private bool _lastWaveHasBattery;
+        private SolidColorBrush? _lastWaveFillBrush;
+        private static readonly DropShadowEffect SharedLegibilityShadow = CreateSharedLegibilityShadow();
+        private static readonly SolidColorBrush DarkBtnInkBrush = CreateStaticFrozenBrush(Color.FromRgb(0x0E, 0x12, 0x1A));
+
+        private static SolidColorBrush CreateStaticFrozenBrush(Color c)
+        {
+            var b = new SolidColorBrush(c);
+            b.Freeze();
+            return b;
+        }
+
+        private static DropShadowEffect CreateSharedLegibilityShadow()
+        {
+            var eff = new DropShadowEffect
+            {
+                Color = Colors.Black,
+                BlurRadius = 6,
+                ShadowDepth = 1.5,
+                Direction = 270,
+                Opacity = 0.65,
+                RenderingBias = RenderingBias.Performance
+            };
+            eff.Freeze();
+            return eff;
+        }
 
         private string _timerMode = "Pomodoro";
         private bool _timerRunning;
@@ -1451,20 +1478,7 @@ public sealed class AuraDesktopWidgetWindow : Window
             if (_weatherIconHost != null) _weatherIconHost.Child = BuildWeatherIcon(iconKind);
         }
 
-        private static DropShadowEffect MakeLegibilityShadow()
-        {
-            var eff = new DropShadowEffect
-            {
-                Color = Colors.Black,
-                BlurRadius = 6,
-                ShadowDepth = 1.5,
-                Direction = 270,
-                Opacity = 0.65,
-                RenderingBias = RenderingBias.Performance
-            };
-            eff.Freeze();
-            return eff;
-        }
+        private static DropShadowEffect MakeLegibilityShadow() => SharedLegibilityShadow;
 
         public void ApplyTheme(string? fontFamily, double opacity, bool reducedTransparency)
         {
@@ -1759,7 +1773,7 @@ public sealed class AuraDesktopWidgetWindow : Window
                             }
                             if (_interactive)
                             {
-                                MediaIntervalChanged?.Invoke(snap.IsPlaying ? TimeSpan.FromSeconds(2) : TimeSpan.FromSeconds(4));
+                                MediaIntervalChanged?.Invoke(snap.IsPlaying ? TimeSpan.FromSeconds(3) : TimeSpan.FromSeconds(6));
                             }
                         }
                         else
@@ -1774,7 +1788,7 @@ public sealed class AuraDesktopWidgetWindow : Window
                             }
                             if (_interactive)
                             {
-                                MediaIntervalChanged?.Invoke(TimeSpan.FromSeconds(4));
+                                MediaIntervalChanged?.Invoke(TimeSpan.FromSeconds(6));
                             }
                         }
                     }
@@ -1853,10 +1867,11 @@ public sealed class AuraDesktopWidgetWindow : Window
             if (_mediaTitle == null || _mediaSource == null) return;
             string foundTitle = string.Empty;
             string foundSource = "MEDIA KEYS";
+            var sb = new StringBuilder(160);
             EnumWindows((hwnd, _) =>
             {
                 if (!IsWindowVisible(hwnd)) return true;
-                var sb = new StringBuilder(160);
+                sb.Clear();
                 if (GetWindowTextW(hwnd, sb, sb.Capacity) <= 0) return true;
                 string t = sb.ToString();
                 if (t.IndexOf(" - Spotify", StringComparison.OrdinalIgnoreCase) >= 0 || (t.IndexOf("Spotify", StringComparison.OrdinalIgnoreCase) >= 0 && t.Contains(" - ")))
@@ -1964,6 +1979,11 @@ public sealed class AuraDesktopWidgetWindow : Window
             int rows = (int)Math.Ceiling((offset + DateTime.DaysInMonth(today.Year, today.Month)) / 7.0);
             for (int r = 0; r < rows; r++) _calGrid.RowDefinitions.Add(new RowDefinition());
             var start = first.AddDays(-offset);
+            var ff = new FontFamily(_fontFamily);
+            var accentBrush = FrozenBrush(_accentColor);
+            var todayInk = FrozenBrush(_isDark ? Color.FromRgb(0x0F, 0x13, 0x1A) : Colors.White);
+            var inMonthInk = FrozenBrush(_inkPrimary);
+            var outMonthInk = FrozenBrush(Color.FromArgb(76, _inkSecondary.R, _inkSecondary.G, _inkSecondary.B));
             for (int i = 0; i < rows * 7; i++)
             {
                 var d = start.AddDays(i);
@@ -1972,9 +1992,9 @@ public sealed class AuraDesktopWidgetWindow : Window
                 var cell = new Grid();
                 if (isToday)
                 {
-                    cell.Children.Add(new System.Windows.Shapes.Path { Data = BuildScallopGeometry(15, 15, 13.5, 1.3, 8, 96), Width = 30, Height = 30, Fill = new SolidColorBrush(_accentColor), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center });
+                    cell.Children.Add(new System.Windows.Shapes.Path { Data = BuildScallopGeometry(15, 15, 13.5, 1.3, 8, 96), Width = 30, Height = 30, Fill = accentBrush, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center });
                 }
-                var tb = new TextBlock { Text = d.Day.ToString(), FontFamily = new FontFamily(_fontFamily), FontSize = 11.5, FontWeight = isToday ? FontWeights.Bold : FontWeights.Medium, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Foreground = isToday ? new SolidColorBrush(_isDark ? Color.FromRgb(0x0F, 0x13, 0x1A) : Colors.White) : new SolidColorBrush(inMonth ? _inkPrimary : Color.FromArgb(76, _inkSecondary.R, _inkSecondary.G, _inkSecondary.B)) };
+                var tb = new TextBlock { Text = d.Day.ToString(), FontFamily = ff, FontSize = 11.5, FontWeight = isToday ? FontWeights.Bold : FontWeights.Medium, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Foreground = isToday ? todayInk : (inMonth ? inMonthInk : outMonthInk) };
                 cell.Children.Add(tb);
                 Grid.SetRow(cell, i / 7); Grid.SetColumn(cell, i % 7);
                 _calGrid.Children.Add(cell);
@@ -2009,13 +2029,19 @@ public sealed class AuraDesktopWidgetWindow : Window
             }
             geo.Freeze();
             Color waveColor = !hasBattery ? _accentColor : pct <= 15 ? Color.FromRgb(0xE0, 0x6C, 0x75) : pct <= 28 ? Color.FromRgb(0xE5, 0xB5, 0x67) : charging ? Color.FromRgb(0x5E, 0xB8, 0x8A) : _accentColor;
-            _batWave.Fill = FrozenBrush(Color.FromArgb(hasBattery ? (byte)102 : (byte)64, waveColor.R, waveColor.G, waveColor.B));
+            if (_lastWaveFillBrush == null || _lastWaveColor != waveColor || _lastWaveHasBattery != hasBattery)
+            {
+                _lastWaveColor = waveColor;
+                _lastWaveHasBattery = hasBattery;
+                _lastWaveFillBrush = FrozenBrush(Color.FromArgb(hasBattery ? (byte)102 : (byte)64, waveColor.R, waveColor.G, waveColor.B));
+                _batWave.Fill = _lastWaveFillBrush;
+            }
             _batWave.Data = geo;
             _batPct.Text = hasBattery ? $"{pct}%" : "AC";
             _batSub.Text = subtitle;
             if (_interactive)
             {
-                BatteryIntervalChanged?.Invoke((hasBattery && charging) ? TimeSpan.FromMilliseconds(350) : TimeSpan.FromSeconds(10));
+                BatteryIntervalChanged?.Invoke((hasBattery && charging && !AuraMotion.ShouldReduceMotion) ? TimeSpan.FromMilliseconds(500) : TimeSpan.FromSeconds(10));
             }
         }
 
@@ -2028,8 +2054,8 @@ public sealed class AuraDesktopWidgetWindow : Window
             _timerDisplay.Text = $"{totalSec / 60:00}:{totalSec % 60:00}";
             _timerLabel.Text = _timerMode switch { "Stopwatch" => _timerRunning ? "Running" : "Stopwatch", "Pomodoro" => _timerRunning ? "Deep focus" : "Pomodoro", _ => _timerRunning ? "Counting down" : "Quick timer" };
             _timerToggleBtn.Content = _timerRunning ? "Pause" : "Start";
-            _timerToggleBtn.Background = new SolidColorBrush(_accentColor);
-            _timerToggleBtn.Foreground = new SolidColorBrush(_isDark ? Color.FromRgb(0x0E, 0x12, 0x1A) : Colors.White);
+            _timerToggleBtn.Background = FrozenBrush(_accentColor);
+            _timerToggleBtn.Foreground = _isDark ? DarkBtnInkBrush : Brushes.White;
         }
 
         private double SampleCpuPercent()

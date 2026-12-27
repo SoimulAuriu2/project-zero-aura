@@ -146,6 +146,9 @@ public sealed class OptimizationAndStartMenuTests
         Assert.Contains("SettingsGearPath", src, StringComparison.Ordinal);
         Assert.Contains("AuraSpringAnimator", src, StringComparison.Ordinal);
         Assert.Contains("DismissAnimated", src, StringComparison.Ordinal);
+        Assert.Contains("BitmapCache", src, StringComparison.Ordinal);
+        Assert.Contains("SetWindowPos", src, StringComparison.Ordinal);
+        Assert.Contains("EvictIdleBitmaps", src, StringComparison.Ordinal);
         Assert.DoesNotContain("new ScrollViewer", src, StringComparison.Ordinal);
         Assert.DoesNotContain("FindTagged<", src, StringComparison.Ordinal);
         Assert.DoesNotContain("Customize theme & widgets", src, StringComparison.Ordinal);
@@ -155,6 +158,23 @@ public sealed class OptimizationAndStartMenuTests
         string glassSrc = File.ReadAllText(glassPath);
         Assert.Contains("~WsSysMenu", glassSrc, StringComparison.Ordinal);
         Assert.Contains("SwpFrameChanged", glassSrc, StringComparison.Ordinal);
+        Assert.Contains("AccentEnableAcrylicBlurBehind", glassSrc, StringComparison.Ordinal);
+        Assert.Contains("AccentFlags = 2", glassSrc, StringComparison.Ordinal);
+        Assert.Contains("DwmsbtDisable", glassSrc, StringComparison.Ordinal);
+        Assert.Contains("DwmwcpRound", glassSrc, StringComparison.Ordinal);
+
+        string springPath = Path.Combine(FindRepoRoot(), "src", "ZeroAura.UI.Shared", "Helpers", "AuraSpring.cs");
+        string springSrc = File.ReadAllText(springPath);
+        Assert.Contains("ActiveAnimators", springSrc, StringComparison.Ordinal);
+        Assert.Contains("OnSharedRendering", springSrc, StringComparison.Ordinal);
+
+        string dockPath = Path.Combine(FindRepoRoot(), "src", "ZeroAura.UI.Shared", "Controls", "AuraFloatingDockWindow.cs");
+        string dockSrc = File.ReadAllText(dockPath);
+        int waveStart = dockSrc.IndexOf("private void ApplyWaveMagnification(", StringComparison.Ordinal);
+        Assert.True(waveStart > 0);
+        int waveEnd = dockSrc.IndexOf("private void ResetWaveMagnification()", waveStart, StringComparison.Ordinal);
+        string waveBody = dockSrc.Substring(waveStart, waveEnd - waveStart);
+        Assert.DoesNotContain(".ToList()", waveBody, StringComparison.Ordinal);
     }
 
     [Fact]

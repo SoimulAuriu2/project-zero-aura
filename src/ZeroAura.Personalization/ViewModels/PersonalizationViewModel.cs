@@ -1136,7 +1136,7 @@ public sealed class PersonalizationViewModel : ObservableObject
         get => _startMenuOpacity;
         set
         {
-            double clamped = Math.Max(0.35, Math.Min(1.0, Math.Round(value, 2)));
+            double clamped = Math.Max(0.15, Math.Min(1.0, Math.Round(value, 2)));
             if (SetProperty(ref _startMenuOpacity, clamped))
             {
                 OnPropertyChanged(nameof(StartMenuOpacityPercentText));
@@ -1785,7 +1785,7 @@ public sealed class PersonalizationViewModel : ObservableObject
         _customStartMenuEnabled = state.CustomStartMenuEnabled;
         _startMenuHookWinKey = state.StartMenuHookWinKey ?? true;
         _startMenuLayout = state.StartMenuLayout is "Compact" or "Expanded" ? state.StartMenuLayout : "Balanced";
-        _startMenuOpacity = state.StartMenuOpacity.HasValue ? Math.Max(0.35, Math.Min(1.0, state.StartMenuOpacity.Value)) : 0.88;
+        _startMenuOpacity = state.StartMenuOpacity.HasValue ? Math.Max(0.15, Math.Min(1.0, state.StartMenuOpacity.Value)) : 0.88;
         _startMenuShowQuickFolders = state.StartMenuShowQuickFolders ?? true;
         _startMenuShowAllApps = state.StartMenuShowAllApps ?? true;
         DesktopOcclusionMonitor.Shared.AutoPauseInGames = _autoPauseInGames;
