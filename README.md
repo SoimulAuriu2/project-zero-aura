@@ -22,6 +22,7 @@ A lightweight, reversible Windows 11 personalization suite, Floating Dock, and f
   <a href="#screenshots">Screenshots</a> &nbsp;&middot;&nbsp;
   <a href="#performance">Performance</a> &nbsp;&middot;&nbsp;
   <a href="#security-and-recovery">Security &amp; Recovery</a> &nbsp;&middot;&nbsp;
+  <a href="CHANGELOG.md">Changelog</a> &nbsp;&middot;&nbsp;
   <a href="#building-from-source">Build from source</a> &nbsp;&middot;&nbsp;
   <a href="SECURITY.md">Security Policy</a>
 </p>
@@ -33,6 +34,14 @@ A lightweight, reversible Windows 11 personalization suite, Floating Dock, and f
 Most desktop customization suites inject DLLs into `explorer.exe`, patch protected system files, burn idle CPU polling hardware, or make changes you cannot undo.
 
 ZERO AURA takes a cleaner approach. It runs as a lightweight per-user desktop companion with explicit snapshot-based rollback. It never touches Secure Boot, BitLocker, Windows Hello, Microsoft Defender, Windows Update, or Microsoft Store. You can use it standalone on any Windows 11 PC or alongside [Project Zero](https://github.com/SoimulAuriu2/project-zero) and [Project Zero Control](https://github.com/SoimulAuriu2/project-zero-control).
+
+## Project Zero Ecosystem
+
+| Repository | Role |
+| :--- | :--- |
+| **[Project Zero (Zero Builder)](https://github.com/SoimulAuriu2/project-zero)** | Builds clean, bootable Windows 11 x64 ISOs from official Microsoft media without the ADK, with a native WinPE installer and first-boot setup. |
+| **[Project Zero Control](https://github.com/SoimulAuriu2/project-zero-control)** | Portable post-install companion for SHA-256 in-place updates, update-safe icon syncing/tinting, reversible system tweaks, and Winget starter apps. |
+| **[ZERO AURA](https://github.com/SoimulAuriu2/project-zero-aura)** | Optional, per-user desktop companion with zero `explorer.exe` DLL injection, adding a frosted Floating Dock, optional Custom Start Menu, 9 widgets, and snapshot rollback. |
 
 ---
 
@@ -115,8 +124,10 @@ Measured live on Release `net472` x64 (`ZeroAuraPersonalization.exe`):
 | Active Settings Window | `224.5 MB` | `196.2 MB` | `~1.17%` sampled |
 | Silent Tray Mode (`--tray`) | `149.5 MB` | `124.6 MB` | `0.13%` |
 
+> The ~124.6 MB Private RAM footprint in silent tray mode is the deliberate trade-off for running as an isolated WPF companion with zero `explorer.exe` DLL injection and crash-safe snapshot rollback. ZERO AURA is 100% opt-in.
+
 Optimization techniques used across the suite:
-- Lazy-loaded preview bitmaps for themes, wallpapers, presets, and the 34-icon grid (zero upfront decoding in `--tray` mode).
+- Lazy-loaded preview bitmaps for themes, wallpapers, presets, and the in-app 34-icon preview grid (Zero Builder and Project Zero Control ship the full 46-icon pack; zero upfront decoding in `--tray` mode).
 - Full preview cache unload + finalizer flush + working-set trim when minimizing to tray (drops tray Working Set from `~188 MB` to `149.5 MB` and Private RAM from `~160 MB` to `124.6 MB`).
 - Bounded running-app icon cache in the Floating Dock (no `WM_GETICON` extraction during window enumeration), 5s background timer with 30s fallback pin check, and frozen brushes/shadows with `RenderingBias.Performance`.
 - Cached `CurrentPid` and `WS_CAPTION`-first checks in `DesktopOcclusionMonitor`, skipping unnecessary `Process.GetProcessById` lookups.

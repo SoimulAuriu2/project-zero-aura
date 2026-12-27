@@ -1,10 +1,15 @@
-name: Build and Test
+name: Build and Release ZERO AURA
 
 on:
   push:
     branches: [ main ]
+    tags: [ 'v*' ]
   pull_request:
     branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   build:
@@ -19,7 +24,67 @@ jobs:
           dotnet-version: '10.0.x'
 
       - name: Restore and Build Solution
-        run: dotnet build ZeroAura.sln -c Release
+        run: dotnet build ZeroAura.sln -c Release --nologo
 
       - name: Run Unit Tests
         run: dotnet test tests\ZeroAura.Tests\ZeroAura.Tests.csproj -c Release --no-build --verbosity normal
+
+      - name: Package portable ZIP release and SHA256SUMS.txt
+        shell: pwsh
+        run: |
+          $stage = "artifacts\ZeroAura"
+          New-Item -ItemType Directory -Path $stage -Force | Out-Null
+          Copy-Item "src\ZeroAura.Personalization\bin\Release\net472\*" $stage -Recurse -Force -Exclude "*.pdb"
+          Get-ChildItem -Path $stage -Recurse -Filter "*.pdb" | Remove-Item -Force
+          Copy-Item "src\ZeroAura.FirstRun\bin\Release\net472\ZeroAuraFirstRun.exe" "$stage\ZeroAuraFirstRun.exe" -Force
+          Copy-Item "src\ZeroAura.FirstRun\bin\Release\net472\ZeroAuraFirstRun.exe.config" "$stage\ZeroAuraFirstRun.exe.config" -Force
+          Copy-Item "LICENSE" "$stage\LICENSE" -Force
+          Copy-Item "README.md" "$stage\README.md" -Force
+          Copy-Item "SECURITY.md" "$stage\SECURITY.md" -Force
+          Compress-Archive -Path "$stage\*" -DestinationPath "artifacts\ZeroAura-win-x64.zip" -Force
+          $hash = (Get-FileHash "artifacts\ZeroAura-win-x64.zip" -Algorithm SHA256).Hash.ToLower()
+          [System.IO.File]::WriteAllText("artifacts\SHA256SUMS.txt", "$hash  ZeroAura-win-x64.zip`n", [System.Text.Encoding]::ASCII)
+
+      - name: Upload portable build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ZeroAura-win-x64
+          path: |
+            artifacts/ZeroAura-win-x64.zip
+            artifacts/SHA256SUMS.txt
+          if-no-files-found: error
+
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download built artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: ZeroAura-win-x64
+          path: artifacts
+
+      - name: Build SHA-256 release notes block
+        run: |
+          {
+            echo "## SHA-256"
+            echo ""
+            echo '```text'
+            cat artifacts/SHA256SUMS.txt
+            echo '```'
+            echo ""
+            echo 'Verify on Windows: `Get-FileHash .\ZeroAura-win-x64.zip -Algorithm SHA256`'
+            echo ""
+          } > hash-notes.md
+
+      - name: Publish GitHub Release for version tags
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            artifacts/ZeroAura-win-x64.zip
+            artifacts/SHA256SUMS.txt
+          body_path: hash-notes.md
+          generate_release_notes: true

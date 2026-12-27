@@ -20,7 +20,7 @@ ZERO AURA is built around strict safety guarantees:
 
 Release builds may be unsigned, so Windows SmartScreen can warn on first run. Before running a downloaded archive:
 
-1. Check the public [GitHub Actions workflow](https://github.com/SoimulAuriu2/zero-aura/actions/workflows/build.yml) for the corresponding commit or tag.
+1. Check the public [GitHub Actions workflow](https://github.com/SoimulAuriu2/project-zero-aura/actions/workflows/build.yml) for the corresponding commit or tag.
 2. Compare the download SHA-256 hash against the published `SHA256SUMS.txt`:
 
    ```powershell
