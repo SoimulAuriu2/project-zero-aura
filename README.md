@@ -178,7 +178,7 @@ Requirements:
 # Restore and build all 10 projects in Release mode
 dotnet build "ZeroAura.sln" -c Release
 
-# Run the full xUnit test suite (105 tests)
+# Run the full xUnit test suite (119 tests)
 dotnet test "tests\ZeroAura.Tests\ZeroAura.Tests.csproj" -c Release --no-build
 ```
 
@@ -201,7 +201,7 @@ zero-aura/
 │   ├── ZeroAura.UI.Shared/      # Shared styles, spring physics, Dock, Widgets, SMTC, GPU, Weather, Pin watcher
 │   ├── ZeroAura.Personalization/# .NET 4.7.2 WPF Personalization Center & tray daemon
 │   └── ZeroAura.FirstRun/       # .NET 4.7.2 WPF First-Run Setup Wizard
-├── tests/ZeroAura.Tests/        # xUnit test suite (105 tests)
+├── tests/ZeroAura.Tests/        # xUnit test suite (119 tests)
 ├── tools/ZeroAura.AssetGen/     # Asset generation tooling
 ├── LICENSE                      # GNU General Public License v3.0
 └── SECURITY.md                  # Security design & vulnerability reporting
