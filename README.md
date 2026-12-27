@@ -18,6 +18,7 @@ A lightweight, reversible Windows 11 personalization suite, Floating Dock, and f
 <p>
   <a href="https://github.com/SoimulAuriu2/project-zero">Project Zero</a> &nbsp;&middot;&nbsp;
   <a href="https://github.com/SoimulAuriu2/project-zero-control">Project Zero Control</a> &nbsp;&middot;&nbsp;
+  <a href="https://github.com/SoimulAuriu2/project-zero-aura">ZERO AURA</a> &nbsp;&middot;&nbsp;
   <a href="#features">Features</a> &nbsp;&middot;&nbsp;
   <a href="#screenshots">Screenshots</a> &nbsp;&middot;&nbsp;
   <a href="#performance">Performance</a> &nbsp;&middot;&nbsp;
