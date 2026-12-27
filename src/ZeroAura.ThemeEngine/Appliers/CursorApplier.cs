@@ -9,22 +9,25 @@ public static class CursorApplier
 {
     public const string CursorsKey = @"Control Panel\Cursors";
 
-    private static readonly (string RegName, string FileName)[] CursorRoles =
+    private static readonly (string RegName, string[] Candidates)[] CursorRoles =
     {
-        ("Arrow", "arrow.cur"),
-        ("Hand", "hand.cur"),
-        ("IBeam", "ibeam.cur"),
-        ("Wait", "wait.cur"),
-        ("AppStarting", "appstarting.cur"),
-        ("Crosshair", "cross.cur"),
-        ("SizeNS", "sizens.cur"),
-        ("SizeWE", "sizewe.cur"),
-        ("SizeNWSE", "sizenwse.cur"),
-        ("SizeNESW", "sizenesw.cur"),
-        ("SizeAll", "sizeall.cur"),
-        ("No", "no.cur"),
-        ("Help", "help.cur"),
-        ("UpArrow", "uparrow.cur")
+        ("Arrow", new[] { "arrow.cur" }),
+        ("Hand", new[] { "hand.cur" }),
+        ("IBeam", new[] { "ibeam.cur" }),
+        ("Wait", new[] { "wait.ani", "wait.cur" }),
+        ("AppStarting", new[] { "appstarting.ani", "appstarting.cur" }),
+        ("Crosshair", new[] { "crosshair.cur", "cross.cur" }),
+        ("SizeNS", new[] { "sizens.cur" }),
+        ("SizeWE", new[] { "sizewe.cur" }),
+        ("SizeNWSE", new[] { "sizenwse.cur" }),
+        ("SizeNESW", new[] { "sizenesw.cur" }),
+        ("SizeAll", new[] { "sizeall.cur" }),
+        ("No", new[] { "no.cur" }),
+        ("Help", new[] { "help.cur" }),
+        ("UpArrow", new[] { "uparrow.cur" }),
+        ("NWPen", new[] { "nwpen.cur" }),
+        ("Person", new[] { "person.cur" }),
+        ("Pin", new[] { "pin.cur" })
     };
 
     public static string Apply(
@@ -56,11 +59,7 @@ public static class CursorApplier
             return "WindowsDefault";
         }
 
-        string folderName = scheme.Equals("AuraLight", StringComparison.OrdinalIgnoreCase) || scheme.Equals("Aura Light", StringComparison.OrdinalIgnoreCase)
-            ? "aura-light"
-            : "aura-dark";
-        string displayName = folderName == "aura-light" ? "Aura Light" : "Aura Dark";
-        string canonicalId = folderName == "aura-light" ? "AuraLight" : "AuraDark";
+        var (folderName, displayName, canonicalId) = ResolveScheme(scheme);
 
         string sourceDir = catalog.ResolveAssetPath($"cursors/{folderName}");
         if (string.IsNullOrWhiteSpace(sourceDir) || !fs.DirectoryExists(sourceDir))
@@ -74,10 +73,23 @@ public static class CursorApplier
 
         foreach (var role in CursorRoles)
         {
-            string src = Path.Combine(sourceDir, role.FileName);
-            if (!fs.FileExists(src)) continue;
-            string dest = Path.Combine(targetDir, role.FileName);
-            recorder.StageFile(src, dest);
+            string? matchedFile = null;
+            string? matchedSrc = null;
+            foreach (string candidate in role.Candidates)
+            {
+                string src = Path.Combine(sourceDir, candidate);
+                if (fs.FileExists(src))
+                {
+                    matchedFile = candidate;
+                    matchedSrc = src;
+                    break;
+                }
+            }
+
+            if (matchedFile == null || matchedSrc == null) continue;
+
+            string dest = Path.Combine(targetDir, matchedFile);
+            recorder.StageFile(matchedSrc, dest);
             shell.DeleteZoneIdentifier(dest);
             recorder.WriteRegistry("HKCU", CursorsKey, role.RegName, dest, "String");
         }
@@ -86,5 +98,25 @@ public static class CursorApplier
         recorder.WriteRegistry("HKCU", CursorsKey, "Scheme Source", 1, "DWord");
         shell.RefreshCursors();
         return canonicalId;
+    }
+
+    private static (string FolderName, string DisplayName, string CanonicalId) ResolveScheme(string scheme)
+    {
+        if (scheme.Equals("W11ConceptDark", StringComparison.OrdinalIgnoreCase) ||
+            scheme.Equals("W11 Concept Dark", StringComparison.OrdinalIgnoreCase))
+        {
+            return ("w11-concept-dark", "W11 Concept Dark (Jepri Creations)", "W11ConceptDark");
+        }
+        if (scheme.Equals("W11ConceptLight", StringComparison.OrdinalIgnoreCase) ||
+            scheme.Equals("W11 Concept Light", StringComparison.OrdinalIgnoreCase))
+        {
+            return ("w11-concept-light", "W11 Concept Light (Jepri Creations)", "W11ConceptLight");
+        }
+        if (scheme.Equals("AuraLight", StringComparison.OrdinalIgnoreCase) ||
+            scheme.Equals("Aura Light", StringComparison.OrdinalIgnoreCase))
+        {
+            return ("aura-light", "Aura Light", "AuraLight");
+        }
+        return ("aura-dark", "Aura Dark", "AuraDark");
     }
 }

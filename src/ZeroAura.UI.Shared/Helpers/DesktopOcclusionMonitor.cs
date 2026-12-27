@@ -106,6 +106,7 @@ public sealed class DesktopOcclusionMonitor
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool SetProcessWorkingSetSize(IntPtr hProcess, IntPtr dwMinimumWorkingSetSize, IntPtr dwMaximumWorkingSetSize);
 
+    private static readonly int CurrentPid = Process.GetCurrentProcess().Id;
     public static DesktopOcclusionMonitor Shared { get; } = new();
 
     private readonly object _lock = new();
@@ -335,7 +336,6 @@ public sealed class DesktopOcclusionMonitor
     private static List<NativeRect> CollectOccluderRects(HashSet<IntPtr> ignoreSet)
     {
         var list = new List<NativeRect>(16);
-        int currentPid = Process.GetCurrentProcess().Id;
 
         EnumWindows((hwnd, _) =>
         {
@@ -365,7 +365,7 @@ public sealed class DesktopOcclusionMonitor
 
             // Skip our own invisible transition helper if present
             GetWindowThreadProcessId(hwnd, out uint pid);
-            if (pid == (uint)currentPid && cls.StartsWith("HwndWrapper", StringComparison.Ordinal))
+            if (pid == (uint)CurrentPid && cls.StartsWith("HwndWrapper", StringComparison.Ordinal))
             {
                 // Still count our own main Personalization Center window if it covers a widget!
                 // Zero Aura widget windows are already excluded by ignoreSet.
@@ -465,7 +465,14 @@ public sealed class DesktopOcclusionMonitor
             }
 
             GetWindowThreadProcessId(fg, out uint fgPid);
-            if (fgPid == (uint)Process.GetCurrentProcess().Id) return false;
+            if (fgPid == (uint)CurrentPid) return false;
+
+            // Check WS_CAPTION before expensive Process.GetProcessById lookup (skips 99% of normal windows).
+            long style = GetWindowLongPtr64(fg, GwlStyle).ToInt64();
+            if ((style & WsCaption) == WsCaption)
+            {
+                return false;
+            }
 
             try
             {
@@ -476,12 +483,6 @@ public sealed class DesktopOcclusionMonitor
                 }
             }
             catch { }
-
-            long style = GetWindowLongPtr64(fg, GwlStyle).ToInt64();
-            if ((style & WsCaption) == WsCaption)
-            {
-                return false;
-            }
 
             if (!GetWindowRect(fg, out NativeRect wr) || wr.IsEmpty) return false;
 

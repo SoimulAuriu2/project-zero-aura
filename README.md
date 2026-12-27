@@ -56,12 +56,18 @@ ZERO AURA takes a cleaner approach. It runs as a lightweight per-user desktop co
   <sub>Floating Dock close-up showing the unified Windows 11 logo, grounded wave magnification, native Windows tray button, Quick Settings, and clickable clock.</sub>
 </p>
 
+<p align="center">
+  <img src="docs/screenshots/start-menu.png" alt="Optional Custom Start Menu" width="660" />
+  <br />
+  <sub>Optional frosted-glass Custom Start Menu with live search, pinned apps, virtualized app list, quick folders, and power menu.</sub>
+</p>
+
 <table>
   <tr>
     <td width="50%">
       <img src="docs/screenshots/desktop-recovery.png" alt="Desktop and Recovery" />
       <br />
-      <sub>Synced Taskbar cards, live Windows pinned apps sync, 9-card widget picker, and snapshot recovery.</sub>
+      <sub>Single-home Taskbar, Dock, optional Custom Start Menu, 9-card widget picker, and snapshot recovery.</sub>
     </td>
     <td width="50%">
       <img src="docs/screenshots/themes-light.png" alt="Aura Light theme" />
@@ -89,8 +95,8 @@ ZERO AURA takes a cleaner approach. It runs as a lightweight per-user desktop co
 
 | Area | What it includes |
 | :--- | :--- |
-| **Themes & Appearance** | **Aura Dark**, **Aura Light**, and **Aura Lavender**, light/dark quick toggle, custom accent colors, typography choices, cursor schemes, and reduced-motion / reduced-transparency accessibility controls. |
-| **Floating Dock** | Pure anti-aliased WPF translucent glass capsule replacing the native Windows taskbar cleanly (automatically restored on disable, close, quit, session ending, or crash). Includes unified Windows 11 Start logo, live Windows **Pin to taskbar** sync (`.lnk` + Store/UWP), grouped running apps, ~60ms `SetWinEventHook` app-close refresh, custom frosted tooltips, grounded critically damped wave magnification with horizontal parting, exact native **Windows 11 system tray overflow** integration, Quick Settings (`Win+A`), and Notifications (`Win+N`). |
+| **Themes & Appearance** | **Aura Dark**, **Aura Light**, and **Aura Lavender**, custom accent colors, typography choices, **5 mouse cursor packs** (including **W11 Concept Dark & Light** by Jepri Creations with animated `.ani` roles, Aura Dark/Light, and Windows Default), and reduced-motion / reduced-transparency accessibility controls. |
+| **Floating Dock & Start Menu** | Pure anti-aliased WPF translucent glass capsule replacing the native Windows taskbar cleanly (automatically restored on disable, close, quit, session ending, or crash). Includes unified Windows 11 Start logo, **optional frosted-glass Custom Start Menu** (live search, pinned apps, virtualized app list, quick folders, power menu; native `Win` key stays intact), live Windows **Pin to taskbar** sync (`.lnk` + Store/UWP), grouped running apps with bounded icon caching, ~60ms `SetWinEventHook` refresh, exact native **Windows 11 system tray overflow** integration, Quick Settings (`Win+A`), and Notifications (`Win+N`). |
 | **9 Desktop Widgets** | **Analog Clock**, **Digital Clock** (Serpantinum stacked `HH`/`mm` with bold date pill), **System Stats** (CPU, GPU 3D via native PDH, RAM, sparkline), **Calendar**, **Battery Pill** (smart throttled liquid wave), **Focus Timer** (Timer, Stopwatch, Pomodoro), **Now Playing** (Serpantinum-inspired card with album art, timeline bar, and live Windows 11 Global SMTC via `combase.dll`), **Quick Notes** (local only), and **Weather** (Open-Meteo, no API key, 20-minute cache, right-click city picker). |
 | **0-100% Glass Opacity** | Custom slider and exact keyboard `%` input (`Enter` to apply, `Up`/`Down` arrows `±1%`, `Shift+Up/Down` `±5%`). Setting **`0%`** removes the dark card background, border, and shadow so widgets float cleanly right over your wallpaper. |
 | **Gaming & Daily Driver** | Desktop-only widgets pinned to `HWND_BOTTOM` with zero-idle occlusion sleep/wake. Exclusive and borderless-fullscreen game detection hides the Dock and pauses widgets automatically. Minimizes to system tray on close, supports silent `--tray` startup at login, and saves all preferences immediately. |
@@ -106,15 +112,17 @@ Measured live on Release `net472` x64 (`ZeroAuraPersonalization.exe`):
 
 | Mode | Working Set RAM | Private RAM | Idle CPU |
 | :--- | :--- | :--- | :--- |
-| Active Settings Window | ~224 MB | ~208 MB | `< 1%` (`0.78%` sampled) |
-| Silent Tray Mode (`--tray`) | ~188 MB | ~160 MB | `~0%` (event-driven occlusion sleep) |
+| Active Settings Window | `224.5 MB` | `196.2 MB` | `~1.17%` sampled |
+| Silent Tray Mode (`--tray`) | `149.5 MB` | `124.6 MB` | `0.13%` |
 
 Optimization techniques used across the suite:
-- Strict `idObject == 0 && idChild == 0` WinEvent filtering before marshaling to the UI thread.
-- Hero wallpaper bitmaps unload automatically when hiding to tray and trigger a working-set trim, reloading on restore.
-- Frozen WPF `SolidColorBrush`, `LinearGradientBrush`, and `DropShadowEffect` resources with `RenderingBias.Performance` shadows.
+- Lazy-loaded preview bitmaps for themes, wallpapers, presets, and the 34-icon grid (zero upfront decoding in `--tray` mode).
+- Full preview cache unload + finalizer flush + working-set trim when minimizing to tray (drops tray Working Set from `~188 MB` to `149.5 MB` and Private RAM from `~160 MB` to `124.6 MB`).
+- Bounded running-app icon cache in the Floating Dock (no `WM_GETICON` extraction during window enumeration), 5s background timer with 30s fallback pin check, and frozen brushes/shadows with `RenderingBias.Performance`.
+- Cached `CurrentPid` and `WS_CAPTION`-first checks in `DesktopOcclusionMonitor`, skipping unnecessary `Process.GetProcessById` lookups.
+- Ring geometry caching in `SystemStats`, adaptive 2s/4s polling in `Now Playing`, and throttled idle window-title fallback.
 - Smart Battery widget throttling (10s idle / desktop AC, 350ms only while actively charging a laptop battery).
-- Async off-UI-thread sampling for GPU PDH counters, SMTC media sessions, and Open-Meteo weather queries.
+- Virtualized `ListBox` with lazy icon decoding in the optional Custom Start Menu.
 
 ---
 
@@ -159,7 +167,7 @@ Requirements:
 # Restore and build all 10 projects in Release mode
 dotnet build "ZeroAura.sln" -c Release
 
-# Run the full xUnit test suite (99 tests)
+# Run the full xUnit test suite (105 tests)
 dotnet test "tests\ZeroAura.Tests\ZeroAura.Tests.csproj" -c Release --no-build
 ```
 
@@ -182,7 +190,7 @@ zero-aura/
 │   ├── ZeroAura.UI.Shared/      # Shared styles, spring physics, Dock, Widgets, SMTC, GPU, Weather, Pin watcher
 │   ├── ZeroAura.Personalization/# .NET 4.7.2 WPF Personalization Center & tray daemon
 │   └── ZeroAura.FirstRun/       # .NET 4.7.2 WPF First-Run Setup Wizard
-├── tests/ZeroAura.Tests/        # xUnit test suite (99 tests)
+├── tests/ZeroAura.Tests/        # xUnit test suite (105 tests)
 ├── tools/ZeroAura.AssetGen/     # Asset generation tooling
 ├── LICENSE                      # GNU General Public License v3.0
 └── SECURITY.md                  # Security design & vulnerability reporting
@@ -194,6 +202,7 @@ zero-aura/
 
 - Companion to [Project Zero](https://github.com/SoimulAuriu2/project-zero) and [Project Zero Control](https://github.com/SoimulAuriu2/project-zero-control).
 - Widget aesthetic inspiration includes [ilyamiro/serpantinum](https://github.com/ilyamiro/serpantinum) for stacked Material clock typography and desktop widget clarity.
+- Optional **Windows 11 Cursors Concept (Tailless)** dark and light cursor packs created by [Jepri Creations](https://www.deviantart.com/jepricreations) ([original DeviantArt page](https://www.deviantart.com/jepricreations/art/Windows-11-Cursors-Concept-HD-v2-890672103)), bundled with attribution under the author's redistribution agreement.
 - Optional weather data is provided by [Open-Meteo](https://open-meteo.com/) and approximate IP lookup by [ipwho.is](https://ipwho.is/).
 - Windows, Windows 11, Microsoft Defender, Microsoft Store, and Windows Update are trademarks of Microsoft Corporation. ZERO AURA is an independent open-source project and is not affiliated with Microsoft Corporation.
 - Released under the [GNU General Public License v3.0](LICENSE).

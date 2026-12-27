@@ -356,29 +356,34 @@
                                                     <TextBlock Text="{Binding LiveSystemSummary}" FontSize="12.5" Foreground="#D4DCE8" Margin="0,2,0,0" />
                                                 </StackPanel>
                                                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
-                                                    <Button Style="{StaticResource AuraSecondaryButtonStyle}" Content="Next photo" Command="{Binding NextWallpaperCommand}" Margin="0,0,10,0" Background="#E61E232D" BorderBrush="#4E586B" Foreground="#F6F8FC" />
-                                                    <Button Style="{StaticResource AuraPrimaryButtonStyle}" Content="Apply theme" Command="{Binding ApplySelectedThemeCommand}" />
+                                                    <Button Style="{StaticResource AuraSecondaryButtonStyle}" Content="Next photo" Command="{Binding NextWallpaperCommand}" Background="#E61E232D" BorderBrush="#4E586B" Foreground="#F6F8FC" />
                                                 </StackPanel>
                                             </Grid>
                                         </Border>
                                     </Grid>
                                 </Border>
 
-                                <!-- Grouped Card 1: Desktop -->
-                                <TextBlock Text="Desktop" FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource AuraInkSecondaryBrush}" Margin="4,22,0,8" />
+                                <!-- Active Setup (single source of truth links, zero duplicate toggles) -->
+                                <Grid Margin="4,22,4,8">
+                                    <TextBlock Text="Active setup" FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource AuraInkSecondaryBrush}" VerticalAlignment="Center" />
+                                    <Button HorizontalAlignment="Right" Style="{StaticResource AuraGhostButtonStyle}" Content="Open Zero Control" Command="{Binding OpenProjectZeroControlCommand}" Visibility="{Binding CanLaunchProjectZeroControl, Converter={StaticResource BoolToVis}}" Padding="9,3" FontSize="12" />
+                                </Grid>
                                 <Border Background="{DynamicResource AuraSurfaceBrush}" BorderBrush="{DynamicResource AuraBorderHairlineBrush}" BorderThickness="1" CornerRadius="12">
                                     <StackPanel>
                                         <Grid Margin="18,13">
                                             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                                 <Border Width="32" Height="32" CornerRadius="8" Background="{DynamicResource AuraElevatedBrush}" Margin="0,0,14,0">
-                                                    <Path Data="M12,3 V5 M12,19 V21 M3,12 H5 M19,12 H21 M12,7 A5,5 0 1 0 12,17 A5,5 0 1 0 12,7" Width="15" Height="15" Stretch="Uniform" Stroke="{DynamicResource AuraAccentBrush}" StrokeThickness="1.7" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                                    <Path Data="M12,3 A9,9 0 1 0 21,12 C21,9.5 18.8,9 16.5,9 H15 A3,3 0 0 1 12,6 Z" Width="15" Height="15" Stretch="Uniform" Stroke="{DynamicResource AuraAccentBrush}" StrokeThickness="1.7" HorizontalAlignment="Center" VerticalAlignment="Center" />
                                                 </Border>
                                                 <StackPanel VerticalAlignment="Center">
-                                                    <TextBlock Text="Appearance" FontWeight="SemiBold" FontSize="13.5" />
-                                                    <TextBlock Text="Switch Windows light and dark mode" Style="{StaticResource AuraCaptionTextStyle}" Margin="0,1,0,0" />
+                                                    <TextBlock Text="Theme &amp; mode" FontWeight="SemiBold" FontSize="13.5" />
+                                                    <TextBlock Text="{Binding ActiveThemeTitle}" Style="{StaticResource AuraCaptionTextStyle}" Margin="0,1,0,0" />
                                                 </StackPanel>
                                             </StackPanel>
-                                            <Button HorizontalAlignment="Right" VerticalAlignment="Center" Style="{StaticResource AuraSecondaryButtonStyle}" Content="Light / Dark" Command="{Binding QuickToggleLightDarkCommand}" Padding="13,6" FontSize="12.5" />
+                                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                                                <Button Style="{StaticResource AuraGhostButtonStyle}" Content="Themes" Click="JumpToThemes_Click" Padding="9,5" FontSize="12" Margin="0,0,6,0" />
+                                                <Button Style="{StaticResource AuraSecondaryButtonStyle}" Content="Appearance" Click="JumpToAppearance_Click" Padding="11,5" FontSize="12" />
+                                            </StackPanel>
                                         </Grid>
 
                                         <Border Height="1" Background="{DynamicResource AuraBorderHairlineBrush}" Margin="64,0,18,0" />
@@ -389,14 +394,11 @@
                                                     <Path Data="M3,14 H21 V19 H3 Z M7,16.5 H8 M11.5,16.5 H12.5 M16,16.5 H17" Width="15" Height="15" Stretch="Uniform" Stroke="{DynamicResource AuraAccentBrush}" StrokeThickness="1.7" HorizontalAlignment="Center" VerticalAlignment="Center" />
                                                 </Border>
                                                 <StackPanel VerticalAlignment="Center">
-                                                    <TextBlock Text="Floating Dock" FontWeight="SemiBold" FontSize="13.5" />
-                                                    <TextBlock Text="Replaces Windows taskbar with quick tray and live pins" Style="{StaticResource AuraCaptionTextStyle}" Margin="0,1,0,0" />
+                                                    <TextBlock Text="Taskbar, Dock &amp; Start Menu" FontWeight="SemiBold" FontSize="13.5" />
+                                                    <TextBlock Text="{Binding ActiveDockSummaryText}" Style="{StaticResource AuraCaptionTextStyle}" Margin="0,1,0,0" />
                                                 </StackPanel>
                                             </StackPanel>
-                                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
-                                                <Button Style="{StaticResource AuraGhostButtonStyle}" Content="Customize" Click="JumpToDesktop_Click" Padding="9,5" FontSize="12" Margin="0,0,10,0" />
-                                                <CheckBox Style="{StaticResource AuraToggleSwitchStyle}" IsChecked="{Binding FloatingDockEnabled}" />
-                                            </StackPanel>
+                                            <Button HorizontalAlignment="Right" VerticalAlignment="Center" Style="{StaticResource AuraSecondaryButtonStyle}" Content="Configure" Click="JumpToDesktop_Click" Padding="11,5" FontSize="12" />
                                         </Grid>
 
                                         <Border Height="1" Background="{DynamicResource AuraBorderHairlineBrush}" Margin="64,0,18,0" />
@@ -407,20 +409,38 @@
                                                     <Path Data="M3,3 H11 V11 H3 Z M13,3 H21 V9 H13 Z M13,11 H21 V21 H13 Z M3,13 H11 V21 H3 Z" Width="15" Height="15" Stretch="Uniform" Stroke="{DynamicResource AuraAccentBrush}" StrokeThickness="1.6" HorizontalAlignment="Center" VerticalAlignment="Center" />
                                                 </Border>
                                                 <StackPanel VerticalAlignment="Center">
-                                                    <TextBlock Text="Desktop Widgets" FontWeight="SemiBold" FontSize="13.5" />
+                                                    <TextBlock Text="Desktop widgets" FontWeight="SemiBold" FontSize="13.5" />
                                                     <TextBlock Text="{Binding WidgetStatusText}" Style="{StaticResource AuraCaptionTextStyle}" Margin="0,1,0,0" />
                                                 </StackPanel>
                                             </StackPanel>
                                             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
-                                                <Button Style="{StaticResource AuraGhostButtonStyle}" Content="Manage" Click="JumpToDesktop_Click" Padding="9,5" FontSize="12" Margin="0,0,10,0" />
-                                                <CheckBox Style="{StaticResource AuraToggleSwitchStyle}" IsChecked="{Binding WidgetsEnabled}" />
+                                                <TextBlock Text="{Binding LiveMemoryFootprintText}" FontFamily="{StaticResource AuraMonoFont}" FontSize="11.5" Foreground="{DynamicResource AuraInkMutedBrush}" VerticalAlignment="Center" Margin="0,0,12,0" />
+                                                <Button Style="{StaticResource AuraSecondaryButtonStyle}" Content="Manage" Click="JumpToDesktop_Click" Padding="11,5" FontSize="12" />
+                                            </StackPanel>
+                                        </Grid>
+
+                                        <Border Height="1" Background="{DynamicResource AuraBorderHairlineBrush}" Margin="64,0,18,0" />
+
+                                        <Grid Margin="18,13">
+                                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                                <Border Width="32" Height="32" CornerRadius="8" Background="{DynamicResource AuraElevatedBrush}" Margin="0,0,14,0">
+                                                    <Path Data="M4,6 H20 M4,12 H20 M4,18 H14" Width="15" Height="15" Stretch="Uniform" Stroke="{DynamicResource AuraAccentBrush}" StrokeThickness="1.7" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                                </Border>
+                                                <StackPanel VerticalAlignment="Center">
+                                                    <TextBlock Text="Icons &amp; cursors" FontWeight="SemiBold" FontSize="13.5" />
+                                                    <TextBlock Text="{Binding ActiveCursorAndIconSummaryText}" Style="{StaticResource AuraCaptionTextStyle}" Margin="0,1,0,0" />
+                                                </StackPanel>
+                                            </StackPanel>
+                                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                                                <Button Style="{StaticResource AuraGhostButtonStyle}" Content="Icons" Click="JumpToIcons_Click" Padding="9,5" FontSize="12" Margin="0,0,6,0" />
+                                                <Button Style="{StaticResource AuraSecondaryButtonStyle}" Content="Cursors" Click="JumpToAppearance_Click" Padding="11,5" FontSize="12" />
                                             </StackPanel>
                                         </Grid>
                                     </StackPanel>
                                 </Border>
 
-                                <!-- Grouped Card 2: Daily driver & gaming -->
-                                <TextBlock Text="Daily driver &amp; gaming" FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource AuraInkSecondaryBrush}" Margin="4,20,0,8" />
+                                <!-- Grouped Card 2: App & gaming behavior (unique to Overview) -->
+                                <TextBlock Text="App &amp; gaming" FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource AuraInkSecondaryBrush}" Margin="4,20,0,8" />
                                 <Border Background="{DynamicResource AuraSurfaceBrush}" BorderBrush="{DynamicResource AuraBorderHairlineBrush}" BorderThickness="1" CornerRadius="12">
                                     <StackPanel>
                                         <Grid Margin="18,13">
@@ -465,32 +485,6 @@
                                             </StackPanel>
                                             <CheckBox HorizontalAlignment="Right" VerticalAlignment="Center" Style="{StaticResource AuraToggleSwitchStyle}" IsChecked="{Binding AutoPauseInGames}" />
                                         </Grid>
-
-                                        <Border Height="1" Background="{DynamicResource AuraBorderHairlineBrush}" Margin="64,0,18,0" />
-
-                                        <Grid Margin="18,13">
-                                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                                <Border Width="32" Height="32" CornerRadius="8" Background="{DynamicResource AuraElevatedBrush}" Margin="0,0,14,0">
-                                                    <Path Data="M12,4 A8,8 0 1 1 5,8 M5,4 V8 H9" Width="15" Height="15" Stretch="Uniform" Stroke="{DynamicResource AuraAccentBrush}" StrokeThickness="1.7" HorizontalAlignment="Center" VerticalAlignment="Center" />
-                                                </Border>
-                                                <StackPanel VerticalAlignment="Center">
-                                                    <TextBlock Text="Recovery &amp; backups" FontWeight="SemiBold" FontSize="13.5" />
-                                                    <TextBlock Text="Restore previous snapshot or open Project Zero" Style="{StaticResource AuraCaptionTextStyle}" Margin="0,1,0,0" />
-                                                </StackPanel>
-                                            </StackPanel>
-                                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
-                                                <Button Style="{StaticResource AuraSecondaryButtonStyle}" Content="Zero Control" Command="{Binding OpenProjectZeroControlCommand}" Visibility="{Binding CanLaunchProjectZeroControl, Converter={StaticResource BoolToVis}}" Margin="0,0,8,0" Padding="11,6" FontSize="12" />
-                                                <Button Style="{StaticResource AuraGhostButtonStyle}" Content="Preview plan" Command="{Binding PreviewDryRunCommand}" Margin="0,0,8,0" Padding="9,5" FontSize="12" />
-                                                <Button Style="{StaticResource AuraSecondaryButtonStyle}" Content="Restore previous" Command="{Binding RestoreLatestSnapshotCommand}" Padding="12,6" FontSize="12" />
-                                            </StackPanel>
-                                        </Grid>
-                                    </StackPanel>
-                                </Border>
-
-                                <Border Visibility="{Binding DryRunPreviewText, Converter={StaticResource StringToVis}}" Style="{StaticResource AuraSurfaceCardStyle}" Margin="0,14,0,0">
-                                    <StackPanel>
-                                        <TextBlock Text="Planned changes (dry run)" Style="{StaticResource AuraSectionTitleStyle}" Margin="0,0,0,6" />
-                                        <TextBlock Text="{Binding DryRunPreviewText}" FontFamily="{StaticResource AuraMonoFont}" FontSize="12" Foreground="{DynamicResource AuraInkSecondaryBrush}" TextWrapping="Wrap" />
                                     </StackPanel>
                                 </Border>
                             </StackPanel>
@@ -760,25 +754,38 @@
                                             <Button HorizontalAlignment="Right" VerticalAlignment="Center" Style="{StaticResource AuraSecondaryButtonStyle}" Content="Apply cursors" Command="{Binding ApplyCursorsCommand}" Padding="14,7" />
                                         </Grid>
                                         <UniformGrid Columns="3">
-                                            <RadioButton Style="{StaticResource AuraChoiceCardStyle}" GroupName="CurScheme" IsChecked="{Binding SelectedCursorScheme, Converter={StaticResource EnumEquals}, ConverterParameter=AuraDark}" Tag="AuraDark" Click="CursorScheme_Click" Margin="0,0,8,0">
+                                            <RadioButton Style="{StaticResource AuraChoiceCardStyle}" GroupName="CurScheme" IsChecked="{Binding SelectedCursorScheme, Converter={StaticResource EnumEquals}, ConverterParameter=W11ConceptDark}" Tag="W11ConceptDark" Click="CursorScheme_Click" Margin="0,0,8,8">
+                                                <StackPanel>
+                                                    <TextBlock Text="W11 Concept Dark" FontWeight="SemiBold" />
+                                                    <TextBlock Text="Tailless dark, Jepri Creations" Style="{StaticResource AuraCaptionTextStyle}" />
+                                                </StackPanel>
+                                            </RadioButton>
+                                            <RadioButton Style="{StaticResource AuraChoiceCardStyle}" GroupName="CurScheme" IsChecked="{Binding SelectedCursorScheme, Converter={StaticResource EnumEquals}, ConverterParameter=W11ConceptLight}" Tag="W11ConceptLight" Click="CursorScheme_Click" Margin="4,0,4,8">
+                                                <StackPanel>
+                                                    <TextBlock Text="W11 Concept Light" FontWeight="SemiBold" />
+                                                    <TextBlock Text="Tailless light, Jepri Creations" Style="{StaticResource AuraCaptionTextStyle}" />
+                                                </StackPanel>
+                                            </RadioButton>
+                                            <RadioButton Style="{StaticResource AuraChoiceCardStyle}" GroupName="CurScheme" IsChecked="{Binding SelectedCursorScheme, Converter={StaticResource EnumEquals}, ConverterParameter=AuraDark}" Tag="AuraDark" Click="CursorScheme_Click" Margin="8,0,0,8">
                                                 <StackPanel>
                                                     <TextBlock Text="Aura Dark" FontWeight="SemiBold" />
-                                                    <TextBlock Text="Graphite pointer with pearl outline" Style="{StaticResource AuraCaptionTextStyle}" />
+                                                    <TextBlock Text="Graphite with pearl outline" Style="{StaticResource AuraCaptionTextStyle}" />
                                                 </StackPanel>
                                             </RadioButton>
-                                            <RadioButton Style="{StaticResource AuraChoiceCardStyle}" GroupName="CurScheme" IsChecked="{Binding SelectedCursorScheme, Converter={StaticResource EnumEquals}, ConverterParameter=AuraLight}" Tag="AuraLight" Click="CursorScheme_Click" Margin="4,0,4,0">
+                                            <RadioButton Style="{StaticResource AuraChoiceCardStyle}" GroupName="CurScheme" IsChecked="{Binding SelectedCursorScheme, Converter={StaticResource EnumEquals}, ConverterParameter=AuraLight}" Tag="AuraLight" Click="CursorScheme_Click" Margin="0,0,8,0">
                                                 <StackPanel>
                                                     <TextBlock Text="Aura Light" FontWeight="SemiBold" />
-                                                    <TextBlock Text="Pearl pointer with graphite outline" Style="{StaticResource AuraCaptionTextStyle}" />
+                                                    <TextBlock Text="Pearl with graphite outline" Style="{StaticResource AuraCaptionTextStyle}" />
                                                 </StackPanel>
                                             </RadioButton>
-                                            <RadioButton Style="{StaticResource AuraChoiceCardStyle}" GroupName="CurScheme" IsChecked="{Binding SelectedCursorScheme, Converter={StaticResource EnumEquals}, ConverterParameter=WindowsDefault}" Tag="WindowsDefault" Click="CursorScheme_Click" Margin="8,0,0,0">
+                                            <RadioButton Style="{StaticResource AuraChoiceCardStyle}" GroupName="CurScheme" IsChecked="{Binding SelectedCursorScheme, Converter={StaticResource EnumEquals}, ConverterParameter=WindowsDefault}" Tag="WindowsDefault" Click="CursorScheme_Click" Margin="4,0,4,0">
                                                 <StackPanel>
                                                     <TextBlock Text="Windows Default" FontWeight="SemiBold" />
                                                     <TextBlock Text="Restore stock system cursors" Style="{StaticResource AuraCaptionTextStyle}" />
                                                 </StackPanel>
                                             </RadioButton>
                                         </UniformGrid>
+                                        <TextBlock Text="W11 Concept cursors by Jepri Creations (deviantart.com/jepricreations)." Style="{StaticResource AuraCaptionTextStyle}" Margin="2,10,0,0" />
                                     </StackPanel>
                                 </Border>
 
@@ -1024,7 +1031,7 @@
                                 <Border Style="{StaticResource AuraSurfaceCardStyle}" Margin="0,0,0,14">
                                     <StackPanel>
                                         <Grid Margin="0,0,0,12">
-                                            <TextBlock Text="Taskbar &amp; lock screen" Style="{StaticResource AuraSectionTitleStyle}" VerticalAlignment="Center" />
+                                            <TextBlock Text="Taskbar, Dock &amp; Start Menu" Style="{StaticResource AuraSectionTitleStyle}" VerticalAlignment="Center" />
                                             <Button HorizontalAlignment="Right" Style="{StaticResource AuraPrimaryButtonStyle}" Content="Apply layout" Command="{Binding ApplyTaskbarStyleCommand}" Padding="14,7" />
                                         </Grid>
                                         <UniformGrid Columns="3" Margin="0,0,0,14">
@@ -1053,9 +1060,14 @@
                                             <CheckBox Style="{StaticResource AuraToggleSwitchStyle}" IsChecked="{Binding TaskbarHideWidgets}" Content="Hide Widgets button" Margin="0,0,22,8" />
                                         </WrapPanel>
                                         <Border Height="1" Background="{DynamicResource AuraBorderHairlineBrush}" Margin="0,4,0,12" />
-                                        <WrapPanel Margin="0,0,0,10" Visibility="{Binding FloatingDockEnabled, Converter={StaticResource BoolToVis}}">
-                                            <CheckBox Style="{StaticResource AuraToggleSwitchStyle}" IsChecked="{Binding AutoHideNativeTaskbar}" Content="Hide native Windows taskbar while Floating Dock is active" Margin="0,0,22,8" />
+                                        <WrapPanel Margin="0,0,0,8">
+                                            <CheckBox Style="{StaticResource AuraToggleSwitchStyle}" IsChecked="{Binding FloatingDockEnabled}" Content="Enable frosted Floating Dock" Margin="0,0,22,8" />
+                                            <CheckBox Style="{StaticResource AuraToggleSwitchStyle}" IsChecked="{Binding AutoHideNativeTaskbar}" Visibility="{Binding FloatingDockEnabled, Converter={StaticResource BoolToVis}}" Content="Hide native Windows taskbar while Dock is active" Margin="0,0,22,8" />
                                         </WrapPanel>
+                                        <StackPanel Margin="0,0,0,12">
+                                            <CheckBox Style="{StaticResource AuraToggleSwitchStyle}" IsChecked="{Binding CustomStartMenuEnabled}" Content="Use ZERO AURA custom Start Menu" />
+                                            <TextBlock Text="Opens the frosted launcher from the Dock Start logo. Your keyboard Win key stays intact." Style="{StaticResource AuraCaptionTextStyle}" Margin="46,2,0,0" />
+                                        </StackPanel>
                                         <Border Background="{DynamicResource AuraElevatedBrush}" BorderBrush="{DynamicResource AuraBorderHairlineBrush}" BorderThickness="1" CornerRadius="10" Padding="12,10" Margin="0,0,0,12">
                                             <StackPanel>
                                                 <Grid Margin="0,0,0,8">
@@ -1196,11 +1208,19 @@
                                         <Grid Margin="0,0,0,12">
                                             <TextBlock Text="Restoration snapshots" Style="{StaticResource AuraSectionTitleStyle}" VerticalAlignment="Center" />
                                             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                                                <Button Style="{StaticResource AuraGhostButtonStyle}" Content="Preview plan" Command="{Binding PreviewDryRunCommand}" Margin="0,0,8,0" />
                                                 <Button Style="{StaticResource AuraGhostButtonStyle}" Content="Refresh" Command="{Binding RefreshSnapshotsCommand}" Margin="0,0,8,0" />
                                                 <Button Style="{StaticResource AuraSecondaryButtonStyle}" Content="Restore latest" Command="{Binding RestoreLatestSnapshotCommand}" Margin="0,0,8,0" Padding="12,7" />
                                                 <Button Style="{StaticResource AuraSecondaryButtonStyle}" Content="Reset to stock" Command="{Binding RequestResetConfirmCommand}" Padding="12,7" />
                                             </StackPanel>
                                         </Grid>
+
+                                        <Border Visibility="{Binding DryRunPreviewText, Converter={StaticResource StringToVis}}" Background="{DynamicResource AuraElevatedBrush}" BorderBrush="{DynamicResource AuraBorderHairlineBrush}" BorderThickness="1" CornerRadius="10" Padding="14,10" Margin="0,0,0,12">
+                                            <StackPanel>
+                                                <TextBlock Text="Planned changes (dry run)" FontWeight="SemiBold" FontSize="12.5" Margin="0,0,0,4" />
+                                                <TextBlock Text="{Binding DryRunPreviewText}" FontFamily="{StaticResource AuraMonoFont}" FontSize="11.5" Foreground="{DynamicResource AuraInkSecondaryBrush}" TextWrapping="Wrap" />
+                                            </StackPanel>
+                                        </Border>
 
                                         <Border Visibility="{Binding IsConfirmingReset, Converter={StaticResource BoolToVis}}" Background="{DynamicResource AuraElevatedBrush}" BorderBrush="{DynamicResource AuraWarningBrush}" BorderThickness="1" CornerRadius="10" Padding="16,14" Margin="0,0,0,12">
                                             <Grid>

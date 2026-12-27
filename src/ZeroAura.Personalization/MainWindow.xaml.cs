@@ -23,6 +23,7 @@ public partial class MainWindow : Window
     private int _prevNavIndex;
     private readonly Dictionary<AuraDesktopWidgetWindow.WidgetKind, AuraDesktopWidgetWindow> _widgets = new();
     private AuraFloatingDockWindow? _floatingDock;
+    private AuraStartMenuWindow? _startMenu;
     private AuraSystemTrayHost? _trayHost;
     private bool _backgroundInitialized;
     private bool _explicitQuit;
@@ -57,8 +58,13 @@ public partial class MainWindow : Window
         _vm.FontFamilyChanged += OnFontFamilyChanged;
         _vm.WidgetsChanged += SyncDesktopWidgets;
         _vm.FloatingDockChanged += SyncFloatingDock;
+        _vm.CustomStartMenuChanged += OnCustomStartMenuChanged;
         _vm.AutoPauseInGamesChanged += OnAutoPauseInGamesChanged;
-        _vm.PinnedDockAppsChanged += apps => _floatingDock?.UpdatePinnedApps(apps);
+        _vm.PinnedDockAppsChanged += apps =>
+        {
+            _floatingDock?.UpdatePinnedApps(apps);
+            _startMenu?.UpdatePinnedApps(apps);
+        };
         _vm.LiveAccentPreviewRequested += OnLiveAccentPreview;
         DesktopOcclusionMonitor.Shared.VisibilityStatusChanged += _ => Dispatcher.BeginInvoke(new Action(() => _vm.NotifyWidgetVisibilityChanged()));
         AppDomain.CurrentDomain.ProcessExit += OnProcessExitSafety;
@@ -93,6 +99,7 @@ public partial class MainWindow : Window
             AppDomain.CurrentDomain.ProcessExit -= OnProcessExitSafety;
             _trayHost?.Dispose();
             _trayHost = null;
+            CloseStartMenu();
             CloseAllWidgets();
             CloseFloatingDock();
             ZeroAura.ThemeEngine.Platform.WindowsShellNotifier.RestoreNativeTaskbarStatic();
@@ -140,7 +147,10 @@ public partial class MainWindow : Window
         {
             OverviewWallpaperReveal.SetImageImmediate(null);
             WallpaperPageReveal.SetImageImmediate(null);
+            _vm.ReleaseCachedPreviews();
+            _startMenu?.ReleaseCachedIcons();
             GC.Collect(2, GCCollectionMode.Optimized);
+            GC.WaitForPendingFinalizers();
             using var proc = System.Diagnostics.Process.GetCurrentProcess();
             SetProcessWorkingSetSize(proc.Handle, new IntPtr(-1), new IntPtr(-1));
         }
@@ -154,6 +164,7 @@ public partial class MainWindow : Window
             var bmp = AssetLocator.LoadBitmap(_vm.CurrentHeroWallpaperPath, 1280);
             OverviewWallpaperReveal.SetImageImmediate(bmp);
             WallpaperPageReveal.SetImageImmediate(bmp);
+            _vm.EnsureActiveTabResourcesLoaded();
             Show();
         }
         if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
@@ -229,6 +240,37 @@ public partial class MainWindow : Window
         catch { }
     }
 
+    private void OnCustomStartMenuChanged(bool enabled)
+    {
+        if (_floatingDock != null)
+        {
+            _floatingDock.SetCustomStartAction(enabled ? () => Dispatcher.BeginInvoke(new Action(ToggleCustomStartMenu)) : null);
+        }
+        if (!enabled) CloseStartMenu();
+    }
+
+    private void ToggleCustomStartMenu()
+    {
+        if (_startMenu == null)
+        {
+            _startMenu = new AuraStartMenuWindow(_vm.PinnedDockApps.ToList(), _vm.ReducedTransparency);
+            _startMenu.ApplyThemeStyle(_vm.ReducedTransparency, _vm.SelectedFontFamily);
+        }
+        double anchorBottom = _vm.AutoHideNativeTaskbar
+            ? SystemParameters.PrimaryScreenHeight - 78.0
+            : SystemParameters.WorkArea.Bottom - 74.0;
+        _startMenu.ToggleNearBottomCenter(anchorBottom);
+    }
+
+    private void CloseStartMenu()
+    {
+        if (_startMenu != null)
+        {
+            try { _startMenu.Close(); } catch { }
+            _startMenu = null;
+        }
+    }
+
     private void SyncFloatingDock(bool enabled, bool hideNativeTaskbar)
     {
         var shell = new ZeroAura.ThemeEngine.Platform.WindowsShellNotifier();
@@ -241,6 +283,10 @@ public partial class MainWindow : Window
 
         if (hideNativeTaskbar) shell.SetNativeTaskbarVisible(false);
         else shell.SetNativeTaskbarVisible(true);
+
+        Action? startAction = _vm.CustomStartMenuEnabled
+            ? () => Dispatcher.BeginInvoke(new Action(ToggleCustomStartMenu))
+            : null;
 
         if (_floatingDock == null)
         {
@@ -255,11 +301,13 @@ public partial class MainWindow : Window
                 onPinnedAppsChanged: apps => Dispatcher.BeginInvoke(new Action(() => _vm.UpdatePinnedDockAppsFromDock(apps))),
                 reducedTransparency: _vm.ReducedTransparency,
                 onRequestQuit: () => Dispatcher.BeginInvoke(new Action(RequestExplicitQuit)),
-                autoPauseInGames: _vm.AutoPauseInGames);
+                autoPauseInGames: _vm.AutoPauseInGames,
+                onStartButtonClick: startAction);
             _floatingDock.Show();
         }
         else
         {
+            _floatingDock.SetCustomStartAction(startAction);
             _floatingDock.UpdatePinnedApps(_vm.PinnedDockApps.ToList());
             _floatingDock.ApplyThemeStyle(_vm.ReducedTransparency, hideNativeTaskbar);
         }
@@ -283,6 +331,7 @@ public partial class MainWindow : Window
             kv.Value.ApplyThemeStyle(_vm.SelectedFontFamily, _vm.WidgetConfig.Opacity, reducedTransparency, opacityOverride: ov, hasOverrideArg: true);
         }
         _floatingDock?.ApplyThemeStyle(reducedTransparency);
+        _startMenu?.ApplyThemeStyle(reducedTransparency, _vm.SelectedFontFamily);
     }
 
     private void OnFontFamilyChanged(string family)
@@ -424,8 +473,11 @@ public partial class MainWindow : Window
         }
     }
 
+    private void JumpToThemes_Click(object sender, RoutedEventArgs e) => NavigateTo(1, fromKeyboard: false);
     private void JumpToPresets_Click(object sender, RoutedEventArgs e) => NavigateTo(2, fromKeyboard: false);
+    private void JumpToAppearance_Click(object sender, RoutedEventArgs e) => NavigateTo(3, fromKeyboard: false);
     private void JumpToWallpapers_Click(object sender, RoutedEventArgs e) => NavigateTo(4, fromKeyboard: false);
+    private void JumpToIcons_Click(object sender, RoutedEventArgs e) => NavigateTo(5, fromKeyboard: false);
     private void JumpToDesktop_Click(object sender, RoutedEventArgs e) => NavigateTo(6, fromKeyboard: false);
 
     private void NavigateTo(int index, bool fromKeyboard)
@@ -641,6 +693,13 @@ public partial class MainWindow : Window
                 Color accentColor = TryFindResource("AuraAccentColor") is Color ac ? ac : Color.FromRgb(0x82, 0xAC, 0xD9);
                 AuraFloatingDockWindow.RenderDockCloseup(
                     Path.Combine(outDir, "dock-live-closeup.png"),
+                    isDark: true,
+                    accentColor: accentColor,
+                    wallpaperPath: dark.WallpaperFullPath);
+
+                // 11. Optional Custom Start Menu 1:1 close-up
+                AuraStartMenuWindow.RenderStartMenuCloseup(
+                    Path.Combine(outDir, "start-menu-closeup.png"),
                     isDark: true,
                     accentColor: accentColor,
                     wallpaperPath: dark.WallpaperFullPath);

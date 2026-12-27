@@ -119,4 +119,41 @@ public sealed class IconTintAndCursorTests
             Assert.Equal("", reg.Read("HKCU", CursorApplier.CursorsKey, "Arrow").Value);
         }
     }
+
+    [Theory]
+    [InlineData("W11ConceptDark", "w11-concept-dark")]
+    [InlineData("W11ConceptLight", "w11-concept-light")]
+    public void CursorApplier_StagesAll17JepriConceptCursorsIncludingAni_AndRestores(string scheme, string folder)
+    {
+        var (reg, fs, shell, paths, catalog) = CreateHarness();
+        using (fs)
+        {
+            var manifest = catalog.LoadAllThemes().Themes.Single(t => t.Manifest.Id == "aura-dark").Manifest;
+
+            var rec = new TransactionRecorder(reg, fs, "cur-j1", "aura-dark", "apply jepri cursors");
+            string applied = CursorApplier.Apply(rec, reg, fs, shell, paths, catalog, manifest,
+                new ThemeApplyOptions { ApplyCursors = true, CursorSchemeOverride = scheme });
+
+            Assert.Equal(scheme, applied);
+            string targetDir = Path.Combine(paths.InstalledCursorsDir, folder);
+            int curCount = fs.EnumerateFiles(targetDir, "*.cur").Count;
+            int aniCount = fs.EnumerateFiles(targetDir, "*.ani").Count;
+            Assert.Equal(15, curCount);
+            Assert.Equal(2, aniCount);
+            Assert.EndsWith("wait.ani", reg.Read("HKCU", CursorApplier.CursorsKey, "Wait").Value?.ToString() ?? "");
+            Assert.EndsWith("appstarting.ani", reg.Read("HKCU", CursorApplier.CursorsKey, "AppStarting").Value?.ToString() ?? "");
+            Assert.EndsWith("crosshair.cur", reg.Read("HKCU", CursorApplier.CursorsKey, "Crosshair").Value?.ToString() ?? "");
+            Assert.True(reg.Read("HKCU", CursorApplier.CursorsKey, "NWPen").Exists);
+            Assert.True(reg.Read("HKCU", CursorApplier.CursorsKey, "Person").Exists);
+            Assert.True(reg.Read("HKCU", CursorApplier.CursorsKey, "Pin").Exists);
+
+            var recReset = new TransactionRecorder(reg, fs, "cur-j2", "aura-dark", "reset jepri cursors");
+            string reset = CursorApplier.Apply(recReset, reg, fs, shell, paths, catalog, manifest,
+                new ThemeApplyOptions { ApplyCursors = true, CursorSchemeOverride = "WindowsDefault" });
+
+            Assert.Equal("WindowsDefault", reset);
+            Assert.Equal("", reg.Read("HKCU", CursorApplier.CursorsKey, "Pin").Value);
+            Assert.Equal("", reg.Read("HKCU", CursorApplier.CursorsKey, "Wait").Value);
+        }
+    }
 }

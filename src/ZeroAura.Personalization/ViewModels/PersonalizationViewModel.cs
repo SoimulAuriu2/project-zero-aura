@@ -15,14 +15,15 @@ namespace ZeroAura.Personalization.ViewModels;
 
 public sealed class ThemeCardViewModel : ObservableObject
 {
+    private readonly string _previewPath;
+    private BitmapImage? _previewImage;
     private bool _isSelected;
     private bool _isApplied;
 
     public ThemeCardViewModel(AuraThemeManifest manifest, string assetsRoot)
     {
         Manifest = manifest;
-        string previewPath = Path.Combine(assetsRoot, manifest.Assets.PreviewImage.Replace('/', Path.DirectorySeparatorChar));
-        PreviewImage = AssetLocator.LoadBitmap(previewPath, 560);
+        _previewPath = Path.Combine(assetsRoot, manifest.Assets.PreviewImage.Replace('/', Path.DirectorySeparatorChar));
         WallpaperFullPath = Path.Combine(assetsRoot, manifest.Assets.DesktopWallpaperLaptop.Replace('/', Path.DirectorySeparatorChar));
         Wallpaper4KPath = Path.Combine(assetsRoot, manifest.Assets.DesktopWallpaper4K.Replace('/', Path.DirectorySeparatorChar));
 
@@ -36,7 +37,20 @@ public sealed class ThemeCardViewModel : ObservableObject
     public string Name => Manifest.Name;
     public string Description => Manifest.Description;
     public string AppearanceMode => Manifest.AppearanceMode;
-    public BitmapImage? PreviewImage { get; }
+    public BitmapImage? PreviewImage
+    {
+        get
+        {
+            _previewImage ??= AssetLocator.LoadBitmap(_previewPath, 480);
+            return _previewImage;
+        }
+    }
+    public void UnloadPreview()
+    {
+        if (_previewImage == null) return;
+        _previewImage = null;
+        OnPropertyChanged(nameof(PreviewImage));
+    }
     public string WallpaperFullPath { get; }
     public string Wallpaper4KPath { get; }
     public SolidColorBrush CanvasBrush { get; }
@@ -109,6 +123,7 @@ public sealed class IconTintSwatchViewModel : ObservableObject
 
 public sealed class WallpaperItemViewModel : ObservableObject
 {
+    private BitmapImage? _thumbnail;
     private bool _isSelected;
     public WallpaperItemViewModel(WallpaperEntry entry, string assetsRoot)
     {
@@ -116,7 +131,6 @@ public sealed class WallpaperItemViewModel : ObservableObject
         FullPath4K = Path.Combine(assetsRoot, entry.Path4K.Replace('/', Path.DirectorySeparatorChar));
         FullPathLaptop = Path.Combine(assetsRoot, entry.PathLaptop.Replace('/', Path.DirectorySeparatorChar));
         ThumbnailPath = Path.Combine(assetsRoot, entry.ThumbnailPath.Replace('/', Path.DirectorySeparatorChar));
-        Thumbnail = AssetLocator.LoadBitmap(ThumbnailPath, 420);
     }
     public WallpaperEntry Entry { get; }
     public string Id => Entry.Id;
@@ -127,13 +141,29 @@ public sealed class WallpaperItemViewModel : ObservableObject
     public string FullPath4K { get; }
     public string FullPathLaptop { get; }
     public string ThumbnailPath { get; }
-    public BitmapImage? Thumbnail { get; }
+    public BitmapImage? Thumbnail
+    {
+        get
+        {
+            _thumbnail ??= AssetLocator.LoadBitmap(ThumbnailPath, 360);
+            return _thumbnail;
+        }
+    }
+    public void UnloadThumbnail()
+    {
+        if (_thumbnail == null) return;
+        _thumbnail = null;
+        OnPropertyChanged(nameof(Thumbnail));
+    }
     public bool IsSelected { get => _isSelected; set => SetProperty(ref _isSelected, value); }
 }
 
 public sealed class IconPreviewItemViewModel : ObservableObject
 {
     private BitmapSource? _image;
+    private AuraIconMode _activeMode = AuraIconMode.ZeroAura;
+    private string? _activeTint = "Default";
+    private string? _activePzDir;
 
     public IconPreviewItemViewModel(IconEntry entry, string icoPath)
     {
@@ -142,7 +172,6 @@ public sealed class IconPreviewItemViewModel : ObservableObject
         Description = entry.Description;
         IcoPath = icoPath;
         DisplayLabel = FormatShortIconLabel(entry.Key);
-        _image = IconTintApplier.RenderPreviewBitmap(icoPath, "Default", 64);
     }
 
     public string Key { get; }
@@ -150,27 +179,60 @@ public sealed class IconPreviewItemViewModel : ObservableObject
     public string Category { get; }
     public string Description { get; }
     public string IcoPath { get; }
-    public BitmapSource? Image { get => _image; private set => SetProperty(ref _image, value); }
+    public BitmapSource? Image
+    {
+        get
+        {
+            if (_image == null)
+            {
+                _image = ComputeBitmap(_activeMode, _activeTint, _activePzDir);
+            }
+            return _image;
+        }
+        private set => SetProperty(ref _image, value);
+    }
+
+    public void SetModeParams(AuraIconMode mode, string? tintHex, string? projectZeroIconsDir, bool renderNow)
+    {
+        _activeMode = mode;
+        _activeTint = tintHex;
+        _activePzDir = projectZeroIconsDir;
+        if (renderNow)
+        {
+            Image = ComputeBitmap(mode, tintHex, projectZeroIconsDir);
+        }
+        else
+        {
+            _image = null;
+        }
+    }
+
+    public void UnloadImage()
+    {
+        if (_image == null) return;
+        _image = null;
+        OnPropertyChanged(nameof(Image));
+    }
 
     public void RefreshForMode(AuraIconMode mode, string? tintHex, string? projectZeroIconsDir)
     {
+        SetModeParams(mode, tintHex, projectZeroIconsDir, renderNow: true);
+    }
+
+    private BitmapSource? ComputeBitmap(AuraIconMode mode, string? tintHex, string? projectZeroIconsDir)
+    {
         if (mode == AuraIconMode.WindowsDefault)
         {
-            Image = NativeStockIconExtractor.GetStockIcon(Key) ?? IconTintApplier.RenderPreviewBitmap(IcoPath, "Default", 64);
-            return;
+            return NativeStockIconExtractor.GetStockIcon(Key) ?? IconTintApplier.RenderPreviewBitmap(IcoPath, "Default", 64);
         }
 
         if (mode == AuraIconMode.Mixed)
         {
             if (string.Equals(Category, "File", StringComparison.OrdinalIgnoreCase))
             {
-                Image = NativeStockIconExtractor.GetStockIcon(Key) ?? IconTintApplier.RenderPreviewBitmap(IcoPath, "Default", 64);
+                return NativeStockIconExtractor.GetStockIcon(Key) ?? IconTintApplier.RenderPreviewBitmap(IcoPath, "Default", 64);
             }
-            else
-            {
-                Image = IconTintApplier.RenderPreviewBitmap(IcoPath, tintHex, 64);
-            }
-            return;
+            return IconTintApplier.RenderPreviewBitmap(IcoPath, tintHex, 64);
         }
 
         if (mode == AuraIconMode.ProjectZeroSync)
@@ -181,16 +243,13 @@ public sealed class IconPreviewItemViewModel : ObservableObject
                 string pzPath = Path.Combine(projectZeroIconsDir, fileName);
                 if (File.Exists(pzPath))
                 {
-                    Image = IconTintApplier.RenderPreviewBitmap(pzPath, tintHex, 64);
-                    return;
+                    return IconTintApplier.RenderPreviewBitmap(pzPath, tintHex, 64);
                 }
             }
-            // Honest fallback when Project Zero isn't installed on this PC
-            Image = NativeStockIconExtractor.GetStockIcon(Key) ?? IconTintApplier.RenderPreviewBitmap(IcoPath, "Default", 64);
-            return;
+            return NativeStockIconExtractor.GetStockIcon(Key) ?? IconTintApplier.RenderPreviewBitmap(IcoPath, "Default", 64);
         }
 
-        Image = IconTintApplier.RenderPreviewBitmap(IcoPath, tintHex, 64);
+        return IconTintApplier.RenderPreviewBitmap(IcoPath, tintHex, 64);
     }
 
     public void RefreshTint(string? tintHex) => RefreshForMode(AuraIconMode.ZeroAura, tintHex, null);
@@ -251,12 +310,13 @@ public sealed class SnapshotItemViewModel
     public string CreatedDisplay { get; }
 }
 
-public sealed class PresetCardViewModel
+public sealed class PresetCardViewModel : ObservableObject
 {
+    private BitmapImage? _previewImage;
+
     public PresetCardViewModel(PresetEntry entry)
     {
         Entry = entry;
-        PreviewImage = AssetLocator.LoadBitmapFromBytes(entry.PreviewBytes, 520);
         AccentBrush = Freeze(entry.Manifest.AccentHex);
         string tintLabel = string.Equals(entry.Manifest.IconTintHex, "Default", StringComparison.OrdinalIgnoreCase)
             ? "default tint"
@@ -277,7 +337,20 @@ public sealed class PresetCardViewModel
     public string Description => Manifest.Description;
     public string ArchivePath => Entry.ArchivePath;
     public bool IsPersonal => string.Equals(Manifest.Source, "Personal", StringComparison.OrdinalIgnoreCase);
-    public BitmapImage? PreviewImage { get; }
+    public BitmapImage? PreviewImage
+    {
+        get
+        {
+            _previewImage ??= AssetLocator.LoadBitmapFromBytes(Entry.PreviewBytes, 440);
+            return _previewImage;
+        }
+    }
+    public void UnloadPreview()
+    {
+        if (_previewImage == null) return;
+        _previewImage = null;
+        OnPropertyChanged(nameof(PreviewImage));
+    }
     public SolidColorBrush AccentBrush { get; }
     public string SpecLine { get; }
 
@@ -337,6 +410,7 @@ public sealed class PersonalizationViewModel : ObservableObject
     private bool _launchAtStartup;
     private bool _keepRunningInTray = true;
     private bool _autoPauseInGames = true;
+    private bool _customStartMenuEnabled;
     private bool _isInitializing = true;
     private bool _applyLockScreenBranding;
     private string _widgetOpacityPercentText = "88";
@@ -363,6 +437,7 @@ public sealed class PersonalizationViewModel : ObservableObject
     public event Action<AuraWidgetConfig>? WidgetsChanged;
     public event Action<bool, bool>? FloatingDockChanged;
     public event Action<bool>? AutoPauseInGamesChanged;
+    public event Action<bool>? CustomStartMenuChanged;
     public event Action<IList<AuraDockAppItem>>? PinnedDockAppsChanged;
     public event Action<string>? LiveAccentPreviewRequested;
 
@@ -497,7 +572,38 @@ public sealed class PersonalizationViewModel : ObservableObject
     public RelayCommand OpenLogsFolderCommand { get; }
     public RelayCommand RefreshSnapshotsCommand { get; }
 
-    public int SelectedNavIndex { get => _selectedNavIndex; set => SetProperty(ref _selectedNavIndex, value); }
+    public int SelectedNavIndex
+    {
+        get => _selectedNavIndex;
+        set
+        {
+            if (SetProperty(ref _selectedNavIndex, value))
+            {
+                EnsureActiveTabResourcesLoaded();
+            }
+        }
+    }
+
+    public void EnsureActiveTabResourcesLoaded()
+    {
+        if (_selectedNavIndex == 1) foreach (var t in Themes) _ = t.PreviewImage;
+        else if (_selectedNavIndex == 2)
+        {
+            foreach (var p in CommunityPresets) _ = p.PreviewImage;
+            foreach (var p in PersonalPresets) _ = p.PreviewImage;
+        }
+        else if (_selectedNavIndex == 4) foreach (var w in FilteredWallpapers) _ = w.Thumbnail;
+        else if (_selectedNavIndex == 5) foreach (var ic in IconPreviews) _ = ic.Image;
+    }
+
+    public void ReleaseCachedPreviews()
+    {
+        foreach (var t in Themes) t.UnloadPreview();
+        foreach (var p in CommunityPresets) p.UnloadPreview();
+        foreach (var p in PersonalPresets) p.UnloadPreview();
+        foreach (var w in _allWallpapers) w.UnloadThumbnail();
+        foreach (var ic in IconPreviews) ic.UnloadImage();
+    }
 
     public ProjectZeroHarmonyStatus Harmony
     {
@@ -966,6 +1072,59 @@ public sealed class PersonalizationViewModel : ObservableObject
                 AutoPauseInGamesChanged?.Invoke(value);
                 PersistPrefs();
             }
+        }
+    }
+
+    public bool CustomStartMenuEnabled
+    {
+        get => _customStartMenuEnabled;
+        set
+        {
+            if (SetProperty(ref _customStartMenuEnabled, value))
+            {
+                CustomStartMenuChanged?.Invoke(value);
+                OnPropertyChanged(nameof(ActiveDockSummaryText));
+                PersistPrefs();
+            }
+        }
+    }
+
+    public string ActiveDockSummaryText
+    {
+        get
+        {
+            string tb = SelectedTaskbarStyle switch
+            {
+                AuraTaskbarStyle.FloatingDock => "Floating dock layout",
+                AuraTaskbarStyle.Classic => "Classic Windows taskbar",
+                _ => "Minimal centered taskbar"
+            };
+            string dock = FloatingDockEnabled ? "Dock on" : "Dock off";
+            string start = CustomStartMenuEnabled ? "Custom Start Menu" : "Native Start Menu";
+            return $"{tb}, {dock}, {start}";
+        }
+    }
+
+    public string ActiveCursorAndIconSummaryText
+    {
+        get
+        {
+            string cur = SelectedCursorScheme switch
+            {
+                "W11ConceptDark" => "W11 Concept Dark",
+                "W11ConceptLight" => "W11 Concept Light",
+                "AuraDark" => "Aura Dark",
+                "AuraLight" => "Aura Light",
+                _ => "Windows Default"
+            };
+            string ic = SelectedIconMode switch
+            {
+                AuraIconMode.ZeroAura => "Zero Aura",
+                AuraIconMode.Mixed => "Mixed",
+                AuraIconMode.ProjectZeroSync => "Project Zero",
+                _ => "Windows Default"
+            };
+            return $"{ic} icons, {cur} cursors";
         }
     }
 
@@ -1522,6 +1681,7 @@ public sealed class PersonalizationViewModel : ObservableObject
         _autoHideNativeTaskbar = state.ReplaceNativeTaskbar ?? true;
         _keepRunningInTray = state.KeepRunningInTray ?? true;
         _autoPauseInGames = state.AutoPauseInGames ?? true;
+        _customStartMenuEnabled = state.CustomStartMenuEnabled;
         DesktopOcclusionMonitor.Shared.AutoPauseInGames = _autoPauseInGames;
         _launchAtStartup = IsStartupRegistryEnabled() || state.LaunchAtStartup;
         _enableSounds = !string.Equals(state.ActiveSoundScheme, "Muted", StringComparison.OrdinalIgnoreCase);
@@ -1537,7 +1697,7 @@ public sealed class PersonalizationViewModel : ObservableObject
         foreach (var s in IconTintPresets) s.IsSelected = string.Equals(s.Hex, _selectedIconTintHex, StringComparison.OrdinalIgnoreCase);
 
         RefreshHarmonyAndState();
-        RefreshIconPreviewGrid();
+        RefreshIconPreviewGrid(renderNow: false);
 
         var initialTheme = Themes.FirstOrDefault(t => string.Equals(t.Id, state.ActiveThemeId, StringComparison.OrdinalIgnoreCase))
             ?? Themes.FirstOrDefault(t => t.Id == "aura-dark") ?? Themes.FirstOrDefault();
@@ -1558,16 +1718,16 @@ public sealed class PersonalizationViewModel : ObservableObject
         RefreshLogs();
     }
 
-    private void RefreshIconPreviewTint() => RefreshIconPreviewGrid();
+    private void RefreshIconPreviewTint() => RefreshIconPreviewGrid(renderNow: _selectedNavIndex == 5);
 
-    private void RefreshIconPreviewGrid()
+    private void RefreshIconPreviewGrid(bool renderNow = true)
     {
         string tint = SelectedIconTintHex;
         AuraIconMode mode = SelectedIconMode;
         string? pzDir = Harmony.HasProjectZeroIcons ? _paths.ProjectZeroIconsDir : null;
         foreach (var icon in IconPreviews)
         {
-            icon.RefreshForMode(mode, tint, pzDir);
+            icon.SetModeParams(mode, tint, pzDir, renderNow);
         }
     }
 
@@ -2134,6 +2294,7 @@ public sealed class PersonalizationViewModel : ObservableObject
         st.LaunchAtStartup = _launchAtStartup;
         st.KeepRunningInTray = _keepRunningInTray;
         st.AutoPauseInGames = _autoPauseInGames;
+        st.CustomStartMenuEnabled = _customStartMenuEnabled;
         st.PinnedDockApps = PinnedDockApps.Select(a => a.Clone()).ToList();
         st.Widgets = _widgetConfig;
         _manager.SaveUserState(st);

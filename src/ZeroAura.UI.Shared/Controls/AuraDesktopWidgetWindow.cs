@@ -199,6 +199,10 @@ public sealed class AuraDesktopWidgetWindow : Window
         {
             if (_timer.Interval != interval) _timer.Interval = interval;
         };
+        _face.MediaIntervalChanged += interval =>
+        {
+            if (_timer.Interval != interval) _timer.Interval = interval;
+        };
         _timer.Tick += (_, _) => { if (!_isSleeping) _face.TickUpdate(); };
 
         SourceInitialized += OnSourceInitialized;
@@ -660,6 +664,9 @@ public sealed class AuraDesktopWidgetWindow : Window
         private readonly List<double> _cpuHistory = new();
         private readonly WindowsGpuUsageReader _gpuReader = new();
         private double _lastGpuPct;
+        private int _lastCpuRounded = -1;
+        private int _lastGpuRounded = -1;
+        private uint _lastRamPct = uint.MaxValue;
         private bool _gpuSampleInFlight;
         private ulong _prevIdle, _prevKernel, _prevUser;
 
@@ -672,6 +679,8 @@ public sealed class AuraDesktopWidgetWindow : Window
         private bool _demoWeather;
         public string WeatherCity => _weatherCity;
         public event Action<TimeSpan>? BatteryIntervalChanged;
+        public event Action<TimeSpan>? MediaIntervalChanged;
+        private int _mediaIdleTickCount;
 
         private TextBlock? _calMonth;
         private TextBlock? _calYear;
@@ -934,7 +943,7 @@ public sealed class AuraDesktopWidgetWindow : Window
                 ShadowDepth = 2,
                 Direction = 270,
                 Opacity = 0.28,
-                RenderingBias = RenderingBias.Quality
+                RenderingBias = RenderingBias.Performance
             };
             digitShadow.Freeze();
 
@@ -1748,12 +1757,25 @@ public sealed class AuraDesktopWidgetWindow : Window
                                 _lastMediaTrackKey = snap.TrackKey;
                                 if (snap.ThumbnailFetched) ApplyAlbumArtBytes(snap.ThumbnailBytes);
                             }
+                            if (_interactive)
+                            {
+                                MediaIntervalChanged?.Invoke(snap.IsPlaying ? TimeSpan.FromSeconds(2) : TimeSpan.FromSeconds(4));
+                            }
                         }
                         else
                         {
                             _lastMediaTrackKey = null;
                             _mediaLastDur = TimeSpan.Zero;
-                            ApplyWindowTitleMediaFallback();
+                            _mediaIdleTickCount++;
+                            // Only scan window titles every 3rd idle tick to minimize idle CPU.
+                            if (_mediaIdleTickCount == 1 || _mediaIdleTickCount % 3 == 0)
+                            {
+                                ApplyWindowTitleMediaFallback();
+                            }
+                            if (_interactive)
+                            {
+                                MediaIntervalChanged?.Invoke(TimeSpan.FromSeconds(4));
+                            }
                         }
                     }
                     finally
@@ -1885,13 +1907,27 @@ public sealed class AuraDesktopWidgetWindow : Window
 
         private void UpdateStatsVisuals(double cpu, double gpu, uint ramPct, double usedGb)
         {
-            if (_cpuText != null) _cpuText.Text = $"{cpu:F0}%";
-            if (_gpuText != null) _gpuText.Text = $"{gpu:F0}%";
-            if (_ramText != null) _ramText.Text = $"{ramPct}%";
+            int cpuInt = (int)Math.Round(cpu);
+            int gpuInt = (int)Math.Round(gpu);
+            if (cpuInt != _lastCpuRounded)
+            {
+                _lastCpuRounded = cpuInt;
+                if (_cpuText != null) _cpuText.Text = $"{cpuInt}%";
+                if (_cpuRing != null) _cpuRing.Data = BuildArcGeometry(26, 26, 21, 0, Math.Max(4, cpu * 3.59));
+            }
+            if (gpuInt != _lastGpuRounded)
+            {
+                _lastGpuRounded = gpuInt;
+                if (_gpuText != null) _gpuText.Text = $"{gpuInt}%";
+                if (_gpuRing != null) _gpuRing.Data = BuildArcGeometry(26, 26, 21, 0, Math.Max(4, gpu * 3.59));
+            }
+            if (ramPct != _lastRamPct)
+            {
+                _lastRamPct = ramPct;
+                if (_ramText != null) _ramText.Text = $"{ramPct}%";
+                if (_ramRing != null) _ramRing.Data = BuildArcGeometry(26, 26, 21, 0, Math.Max(4, ramPct * 3.59));
+            }
             if (_ramSubText != null) _ramSubText.Text = $"{usedGb:F1}G";
-            if (_cpuRing != null) _cpuRing.Data = BuildArcGeometry(26, 26, 21, 0, Math.Max(4, cpu * 3.59));
-            if (_gpuRing != null) _gpuRing.Data = BuildArcGeometry(26, 26, 21, 0, Math.Max(4, gpu * 3.59));
-            if (_ramRing != null) _ramRing.Data = BuildArcGeometry(26, 26, 21, 0, Math.Max(4, ramPct * 3.59));
 
             if (_sparkLine != null && _sparkFill != null && _cpuHistory.Count >= 2)
             {

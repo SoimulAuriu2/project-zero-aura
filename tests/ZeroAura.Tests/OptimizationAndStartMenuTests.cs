@@ -1,0 +1,101 @@
+using System.IO;
+using System.Runtime.Serialization.Json;
+using System.Text.RegularExpressions;
+using ZeroAura.ThemeEngine.Models;
+using ZeroAura.UI.Shared.Helpers;
+
+namespace ZeroAura.Tests;
+
+public sealed class OptimizationAndStartMenuTests
+{
+    private static string FindRepoRoot()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir != null)
+        {
+            if (File.Exists(Path.Combine(dir.FullName, "ZeroAura.sln"))) return dir.FullName;
+            dir = dir.Parent;
+        }
+        throw new DirectoryNotFoundException("Could not locate ZeroAura.sln.");
+    }
+
+    [Fact]
+    public void StartMenuAppCatalog_FiltersPrioritizesPrefix_AndIgnoresNoise()
+    {
+        var apps = new List<StartMenuAppEntry>
+        {
+            new() { Name = "My Calculator Helper", ShortcutPath = "a.lnk" },
+            new() { Name = "Calculator", ShortcutPath = "b.lnk" },
+            new() { Name = "Notepad", ShortcutPath = "c.lnk" }
+        };
+
+        Assert.Equal(3, StartMenuAppCatalog.FilterApps(apps, null).Count);
+        Assert.Equal(3, StartMenuAppCatalog.FilterApps(apps, "   ").Count);
+
+        var filtered = StartMenuAppCatalog.FilterApps(apps, "calc");
+        Assert.Equal(2, filtered.Count);
+        Assert.Equal("Calculator", filtered[0].Name);
+        Assert.Equal("My Calculator Helper", filtered[1].Name);
+
+        Assert.True(StartMenuAppCatalog.IsNoiseShortcut("Uninstall App"));
+        Assert.True(StartMenuAppCatalog.IsNoiseShortcut("ReadMe"));
+        Assert.True(StartMenuAppCatalog.IsNoiseShortcut("Online Documentation"));
+        Assert.False(StartMenuAppCatalog.IsNoiseShortcut("Windows Terminal"));
+    }
+
+    [Fact]
+    public void AuraUserState_RoundTrip_PreservesCustomStartMenuEnabled()
+    {
+        var original = new AuraUserState { CustomStartMenuEnabled = true, ActiveCursorScheme = "W11ConceptDark" };
+        var ser = new DataContractJsonSerializer(typeof(AuraUserState));
+        using var ms = new MemoryStream();
+        ser.WriteObject(ms, original);
+        ms.Position = 0;
+        var decoded = (AuraUserState)ser.ReadObject(ms)!;
+
+        Assert.True(decoded.CustomStartMenuEnabled);
+        Assert.Equal("W11ConceptDark", decoded.ActiveCursorScheme);
+    }
+
+    [Fact]
+    public void MainWindowXaml_HasZeroDuplicateCoreControls()
+    {
+        string xamlPath = Path.Combine(FindRepoRoot(), "src", "ZeroAura.Personalization", "MainWindow.xaml");
+        string xaml = File.ReadAllText(xamlPath);
+
+        string[] uniqueBindings =
+        {
+            "IsChecked=\"{Binding WidgetsEnabled}\"",
+            "IsChecked=\"{Binding FloatingDockEnabled}\"",
+            "IsChecked=\"{Binding CustomStartMenuEnabled}\"",
+            "IsChecked=\"{Binding LaunchAtStartup}\"",
+            "IsChecked=\"{Binding KeepRunningInTray}\"",
+            "IsChecked=\"{Binding AutoPauseInGames}\"",
+            "Command=\"{Binding ApplySelectedThemeCommand}\"",
+            "Command=\"{Binding RestoreLatestSnapshotCommand}\"",
+            "Command=\"{Binding PreviewDryRunCommand}\""
+        };
+
+        foreach (string binding in uniqueBindings)
+        {
+            int count = Regex.Matches(xaml, Regex.Escape(binding)).Count;
+            Assert.Equal(1, count);
+        }
+    }
+
+    [Fact]
+    public void FloatingDock_CachesRunningIcons_WithoutExtractingInsideEnumerationLoop()
+    {
+        string dockPath = Path.Combine(FindRepoRoot(), "src", "ZeroAura.UI.Shared", "Controls", "AuraFloatingDockWindow.cs");
+        string src = File.ReadAllText(dockPath);
+
+        Assert.Contains("_runningIconCache", src, StringComparison.Ordinal);
+        Assert.Contains("GetCachedRunningIcon", src, StringComparison.Ordinal);
+
+        int enumStart = src.IndexOf("private List<RunningAppEntry> EnumerateGroupedRunningWindows()", StringComparison.Ordinal);
+        Assert.True(enumStart > 0);
+        int enumEnd = src.IndexOf("private static string GetNormalizedExeKey", enumStart, StringComparison.Ordinal);
+        string enumBody = src.Substring(enumStart, enumEnd - enumStart);
+        Assert.DoesNotContain("TryGetWindowIcon", enumBody, StringComparison.Ordinal);
+    }
+}

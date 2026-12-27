@@ -245,8 +245,52 @@ public sealed class AuraFloatingDockWindow : Window
     private Color _cachedAccentColor;
     private SolidColorBrush? _cachedAccentBrush;
 
+    private static readonly int CurrentPid = Process.GetCurrentProcess().Id;
+    private static readonly SolidColorBrush HoverOverlayBrush = CreateFrozenBrush(Color.FromArgb(0x20, 0xFF, 0xFF, 0xFF));
+    private static readonly SolidColorBrush DarkHoverPillBrush = CreateFrozenBrush(Color.FromArgb(0x1E, 0xFF, 0xFF, 0xFF));
+    private static readonly SolidColorBrush LightHoverPillBrush = CreateFrozenBrush(Color.FromArgb(0x14, 0x0F, 0x17, 0x2A));
+    private static readonly SolidColorBrush DarkDefaultDotBrush = CreateFrozenBrush(Color.FromRgb(0x82, 0xAC, 0xD9));
+    private static readonly SolidColorBrush DarkTooltipBgBrush = CreateFrozenBrush(Color.FromArgb(236, 0x1A, 0x1E, 0x28));
+    private static readonly SolidColorBrush LightTooltipBgBrush = CreateFrozenBrush(Color.FromArgb(242, 0xFF, 0xFF, 0xFF));
+    private static readonly SolidColorBrush DarkTooltipBorderBrush = CreateFrozenBrush(Color.FromArgb(62, 255, 255, 255));
+    private static readonly SolidColorBrush LightTooltipBorderBrush = CreateFrozenBrush(Color.FromArgb(36, 15, 23, 42));
+    private static readonly SolidColorBrush DarkTooltipInkBrush = CreateFrozenBrush(Color.FromRgb(0xF5, 0xF7, 0xFB));
+    private static readonly SolidColorBrush LightTooltipInkBrush = CreateFrozenBrush(Color.FromRgb(0x0F, 0x17, 0x2A));
+    private static readonly DropShadowEffect DarkTooltipShadow = CreateFrozenShadow(Colors.Black, 10, 2, 0.34);
+    private static readonly DropShadowEffect LightTooltipShadow = CreateFrozenShadow(Colors.Black, 10, 2, 0.14);
+
+    private readonly Dictionary<string, BitmapSource> _runningIconCache = new(StringComparer.OrdinalIgnoreCase);
+    private Action? _onStartButtonClick;
+    private int _refreshTickCount;
     private static BitmapSource? _cachedAuraIcon;
     private static bool _auraIconSearched;
+
+    private static SolidColorBrush CreateFrozenBrush(Color c)
+    {
+        var b = new SolidColorBrush(c);
+        b.Freeze();
+        return b;
+    }
+
+    private static DropShadowEffect CreateFrozenShadow(Color c, double blur, double depth, double opacity)
+    {
+        var eff = new DropShadowEffect
+        {
+            Color = c,
+            BlurRadius = blur,
+            ShadowDepth = depth,
+            Direction = 270,
+            Opacity = opacity,
+            RenderingBias = RenderingBias.Performance
+        };
+        eff.Freeze();
+        return eff;
+    }
+
+    public void SetCustomStartAction(Action? onStart)
+    {
+        _onStartButtonClick = onStart;
+    }
 
     public bool AutoPauseInGames
     {
@@ -265,7 +309,8 @@ public sealed class AuraFloatingDockWindow : Window
         Action<List<AuraDockAppItem>>? onPinnedAppsChanged = null,
         bool reducedTransparency = false,
         Action? onRequestQuit = null,
-        bool autoPauseInGames = true)
+        bool autoPauseInGames = true,
+        Action? onStartButtonClick = null)
     {
         _pinnedApps = (pinnedApps != null && pinnedApps.Count > 0 ? pinnedApps : AuraTaskbarConfig.CreateDefaultPinnedApps())
             .Select(a => a.Clone()).ToList();
@@ -275,6 +320,7 @@ public sealed class AuraFloatingDockWindow : Window
         _reducedTransparency = reducedTransparency;
         _onRequestQuit = onRequestQuit;
         _autoPauseInGames = autoPauseInGames;
+        _onStartButtonClick = onStartButtonClick;
 
         Title = "ZERO AURA Floating Dock";
         WindowStyle = WindowStyle.None;
@@ -419,7 +465,7 @@ public sealed class AuraFloatingDockWindow : Window
 
         SizeChanged += (_, _) => RepositionBottomCenter();
 
-        _refreshTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(2500) };
+        _refreshTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(5) };
         _refreshTimer.Tick += (_, _) =>
         {
             _clockText.Text = DateTime.Now.ToString("HH:mm");
@@ -427,7 +473,11 @@ public sealed class AuraFloatingDockWindow : Window
             {
                 EnforceNativeTaskbarHidden();
             }
-            SyncWindowsTaskbarPinDelta();
+            _refreshTickCount++;
+            if (_refreshTickCount % 6 == 0)
+            {
+                SyncWindowsTaskbarPinDelta();
+            }
             RefreshRunningApps();
         };
 
@@ -554,16 +604,17 @@ public sealed class AuraFloatingDockWindow : Window
         _innerBevel.BorderBrush = MakeInnerBevelBrush(_isDark);
         _capsule.Effect = MakeDockShadow(_isDark);
 
-        var divBrush = new SolidColorBrush(Color.FromArgb(
+        var divBrush = CreateFrozenBrush(Color.FromArgb(
             _isDark ? (byte)54 : (byte)42,
             _isDark ? (byte)255 : (byte)15,
             _isDark ? (byte)255 : (byte)23,
             _isDark ? (byte)255 : (byte)42));
+        var inkBrush = CreateFrozenBrush(ink);
         _divider.Background = divBrush;
         _trayDivider.Background = divBrush;
-        _clockText.Foreground = new SolidColorBrush(ink);
-        _trayChevron.Stroke = new SolidColorBrush(ink);
-        _qsGlyph.Stroke = new SolidColorBrush(ink);
+        _clockText.Foreground = inkBrush;
+        _trayChevron.Stroke = inkBrush;
+        _qsGlyph.Stroke = inkBrush;
         _trayButton.ToolTip = MakeCustomToolTip("Show hidden icons (Windows tray)", _isDark);
         _quickSettingsButton.ToolTip = MakeCustomToolTip("Quick settings (Win+A)", _isDark);
         _clockButton.ToolTip = MakeCustomToolTip("Notifications & calendar (Win+N)", _isDark);
@@ -593,7 +644,7 @@ public sealed class AuraFloatingDockWindow : Window
         btn.ToolTip = MakeCustomToolTip(tooltip, isDark);
         ToolTipService.SetInitialShowDelay(btn, 180);
         ToolTipService.SetBetweenShowDelay(btn, 0);
-        btn.MouseEnter += (_, _) => btn.Background = new SolidColorBrush(Color.FromArgb(0x20, 0xFF, 0xFF, 0xFF));
+        btn.MouseEnter += (_, _) => btn.Background = HoverOverlayBrush;
         btn.MouseLeave += (_, _) => btn.Background = Brushes.Transparent;
         return btn;
     }
@@ -827,8 +878,15 @@ public sealed class AuraFloatingDockWindow : Window
             "Start", MakeWindows11StartLogo(), false,
             () =>
             {
-                keybd_event(VkLwin, 0, 0, UIntPtr.Zero);
-                keybd_event(VkLwin, 0, KeyEventFKeyUp, UIntPtr.Zero);
+                if (_onStartButtonClick != null)
+                {
+                    _onStartButtonClick();
+                }
+                else
+                {
+                    keybd_event(VkLwin, 0, 0, UIntPtr.Zero);
+                    keybd_event(VkLwin, 0, KeyEventFKeyUp, UIntPtr.Zero);
+                }
             },
             isDark: _isDark, menu: MakeCustomizeMenu());
         startItem.IsPinnedItem = true;
@@ -1021,7 +1079,8 @@ public sealed class AuraFloatingDockWindow : Window
 
         foreach (var entry in unpinnedRunning.Take(10))
         {
-            var icon = entry.Icon != null ? MakeImageIcon(entry.Icon) : MakeImageIcon(NativeStockIconExtractor.GetStockIcon("explorer"));
+            BitmapSource? resolvedIcon = GetCachedRunningIcon(entry);
+            var icon = resolvedIcon != null ? MakeImageIcon(resolvedIcon) : MakeImageIcon(NativeStockIconExtractor.GetStockIcon("explorer"));
             var hwnd = entry.Hwnd;
 
             var menu = new ContextMenu();
@@ -1106,11 +1165,25 @@ public sealed class AuraFloatingDockWindow : Window
         }
     }
 
+    private BitmapSource? GetCachedRunningIcon(RunningAppEntry entry)
+    {
+        if (!string.IsNullOrEmpty(entry.ExePath) && _runningIconCache.TryGetValue(entry.ExePath, out var cached))
+        {
+            return cached;
+        }
+        var extracted = TryGetWindowIcon(entry.Hwnd);
+        if (extracted != null && !string.IsNullOrEmpty(entry.ExePath))
+        {
+            if (_runningIconCache.Count > 48) _runningIconCache.Clear();
+            _runningIconCache[entry.ExePath] = extracted;
+        }
+        return extracted;
+    }
+
     private List<RunningAppEntry> EnumerateGroupedRunningWindows()
     {
         var raw = new List<RunningAppEntry>();
         IntPtr fg = GetForegroundWindow();
-        int selfPid = Process.GetCurrentProcess().Id;
 
         EnumWindows((hwnd, _) =>
         {
@@ -1131,7 +1204,7 @@ public sealed class AuraFloatingDockWindow : Window
             if (cls is "Progman" or "WorkerW" or "Shell_TrayWnd" or "Shell_SecondaryTrayWnd" or "Windows.UI.Core.CoreWindow") return true;
 
             GetWindowThreadProcessId(hwnd, out uint pid);
-            if (pid == (uint)selfPid) return true;
+            if (pid == (uint)CurrentPid) return true;
 
             string exePath = TryGetProcessExePath(pid);
             string exeKey = GetNormalizedExeKey(exePath);
@@ -1143,7 +1216,7 @@ public sealed class AuraFloatingDockWindow : Window
                 Title = title,
                 ExePath = exePath,
                 ExeKey = exeKey,
-                Icon = TryGetWindowIcon(hwnd),
+                Icon = null,
                 IsActive = hwnd == fg
             });
             return true;
@@ -1519,23 +1592,15 @@ public sealed class AuraFloatingDockWindow : Window
             CornerRadius = new CornerRadius(8),
             Padding = new Thickness(10, 4.5, 10, 5),
             BorderThickness = new Thickness(1),
-            BorderBrush = new SolidColorBrush(isDark ? Color.FromArgb(62, 255, 255, 255) : Color.FromArgb(36, 15, 23, 42)),
-            Background = new SolidColorBrush(isDark ? Color.FromArgb(236, 0x1A, 0x1E, 0x28) : Color.FromArgb(242, 0xFF, 0xFF, 0xFF)),
-            Effect = new DropShadowEffect
-            {
-                Color = Colors.Black,
-                BlurRadius = 10,
-                ShadowDepth = 2,
-                Direction = 270,
-                Opacity = isDark ? 0.34 : 0.14,
-                RenderingBias = RenderingBias.Quality
-            },
+            BorderBrush = isDark ? DarkTooltipBorderBrush : LightTooltipBorderBrush,
+            Background = isDark ? DarkTooltipBgBrush : LightTooltipBgBrush,
+            Effect = isDark ? DarkTooltipShadow : LightTooltipShadow,
             Child = new TextBlock
             {
                 Text = text,
                 FontSize = 11.5,
                 FontWeight = FontWeights.Medium,
-                Foreground = new SolidColorBrush(isDark ? Color.FromRgb(0xF5, 0xF7, 0xFB) : Color.FromRgb(0x0F, 0x17, 0x2A))
+                Foreground = isDark ? DarkTooltipInkBrush : LightTooltipInkBrush
             }
         };
     }
@@ -1569,7 +1634,7 @@ public sealed class AuraFloatingDockWindow : Window
             Width = 40,
             Height = 40,
             CornerRadius = new CornerRadius(10),
-            Background = new SolidColorBrush(isDark ? Color.FromArgb(0x1E, 0xFF, 0xFF, 0xFF) : Color.FromArgb(0x14, 0x0F, 0x17, 0x2A)),
+            Background = isDark ? DarkHoverPillBrush : LightHoverPillBrush,
             Opacity = 0.0,
             IsHitTestVisible = false
         };
@@ -1595,7 +1660,7 @@ public sealed class AuraFloatingDockWindow : Window
             Height = 3,
             Margin = new Thickness(0, 2, 0, 0),
             CornerRadius = new CornerRadius(1.5),
-            Background = new SolidColorBrush(dotColor ?? Color.FromRgb(0x82, 0xAC, 0xD9)),
+            Background = dotColor.HasValue ? CreateFrozenBrush(dotColor.Value) : DarkDefaultDotBrush,
             Opacity = isActive ? 1.0 : 0.0,
             HorizontalAlignment = HorizontalAlignment.Center
         };

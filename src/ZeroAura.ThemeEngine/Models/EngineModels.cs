@@ -176,6 +176,9 @@ public sealed class AuraUserState
 
     [DataMember(Name = "autoPauseInGames", Order = 26)]
     public bool? AutoPauseInGames { get; set; }
+
+    [DataMember(Name = "customStartMenuEnabled", Order = 27)]
+    public bool CustomStartMenuEnabled { get; set; }
 }
 
 public sealed class ThemeDiscoveryItem
