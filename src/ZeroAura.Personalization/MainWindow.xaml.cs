@@ -54,6 +54,7 @@ public partial class MainWindow : Window
 
         _vm.ThemeVisualSwapRequested += OnThemeVisualSwapRequested;
         _vm.PreviewWallpaperRequested += OnPreviewWallpaperRequested;
+        _vm.ReplayWallpaperRequested += OnReplayWallpaperRequested;
         _vm.DesktopWallpaperTransitionRequested += OnDesktopWallpaperTransitionRequested;
         _vm.ToastRequested += OnToastRequested;
         _vm.FontFamilyChanged += OnFontFamilyChanged;
@@ -514,6 +515,19 @@ public partial class MainWindow : Window
         if (bmp == null) return;
         OverviewWallpaperReveal.TransitionTo(bmp, transition, normalizedOrigin);
         WallpaperPageReveal.TransitionTo(bmp, transition, normalizedOrigin);
+    }
+
+    private void OnReplayWallpaperRequested(string underPath, string overPath, AuraWallpaperTransition transition, Point normalizedOrigin)
+    {
+        var underBmp = AssetLocator.LoadBitmap(underPath, 1280);
+        var overBmp = AssetLocator.LoadBitmap(overPath, 1280);
+        if (underBmp == null || overBmp == null)
+        {
+            OnPreviewWallpaperRequested(overPath, transition, normalizedOrigin);
+            return;
+        }
+        OverviewWallpaperReveal.ReplayFrom(underBmp, overBmp, transition, normalizedOrigin);
+        WallpaperPageReveal.ReplayFrom(underBmp, overBmp, transition, normalizedOrigin);
     }
 
     private void OnDesktopWallpaperTransitionRequested(

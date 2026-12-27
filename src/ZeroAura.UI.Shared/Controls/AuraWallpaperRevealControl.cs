@@ -138,6 +138,21 @@ public sealed class AuraWallpaperRevealControl : Grid
         _spring.SetTarget(1.0);
     }
 
+    /// <summary>
+    /// Replays a transition visibly by painting a distinct contrast base image first and
+    /// springing the target image over it (so Replay never animates an image over itself).
+    /// </summary>
+    public void ReplayFrom(
+        ImageSource underImage,
+        ImageSource overImage,
+        AuraWallpaperTransition transition,
+        Point normalizedOrigin)
+    {
+        if (overImage == null) return;
+        SetImageImmediate(underImage ?? overImage);
+        TransitionTo(overImage, transition, normalizedOrigin);
+    }
+
     public void SetPreviewTransitionFrame(
         ImageSource underImage,
         ImageSource overImage,

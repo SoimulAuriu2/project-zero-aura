@@ -101,11 +101,15 @@ public sealed class AuraStartMenuWindow : Window
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool SetForegroundWindow(IntPtr hWnd);
 
+    [DllImport("shell32.dll", EntryPoint = "#261", CharSet = CharSet.Unicode)]
+    private static extern void GetUserTilePath(string? username, uint whatever, System.Text.StringBuilder picpath, int maxLength);
+
     private readonly List<Border> _sideCards = new();
     private readonly List<System.Windows.Shapes.Path> _actionIconPaths = new();
 
     // Left sidebar elements
     private readonly Border _userAvatar;
+    private readonly ImageBrush? _userAvatarBrush;
     private readonly Ellipse _onlineDot;
     private readonly TextBlock _userInitials;
     private readonly TextBlock _greetingText;
@@ -279,6 +283,14 @@ public sealed class AuraStartMenuWindow : Window
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center
         };
+        BitmapSource? accountPic = TryLoadWindowsAccountPicture();
+        if (accountPic != null)
+        {
+            _userAvatarBrush = new ImageBrush(accountPic) { Stretch = Stretch.UniformToFill };
+            _userAvatarBrush.Freeze();
+            _userAvatar.Background = _userAvatarBrush;
+            _userInitials.Visibility = Visibility.Collapsed;
+        }
         _userAvatar.Child = _userInitials;
         avatarWrap.Children.Add(_userAvatar);
         _onlineDot = new Ellipse
@@ -940,7 +952,7 @@ public sealed class AuraStartMenuWindow : Window
         foreach (var sc in _sideCards) { sc.Background = _cardFillBrush; sc.BorderBrush = _cardRimBrush; }
         foreach (var p in _actionIconPaths) p.Stroke = inkBrush;
 
-        _userAvatar.Background = _accentSoftBrush;
+        _userAvatar.Background = _userAvatarBrush ?? _accentSoftBrush;
         _userInitials.Foreground = accentBrush;
         _onlineDot.Stroke = FrozenBrush(_surfaceColor);
         _greetingText.Foreground = inkBrush;
@@ -2007,6 +2019,44 @@ public sealed class AuraStartMenuWindow : Window
         int hr = DateTime.Now.Hour;
         string part = hr < 12 ? "Good morning" : (hr < 18 ? "Good afternoon" : "Good evening");
         return $"{part}, {user}";
+    }
+
+    private static BitmapSource? TryLoadWindowsAccountPicture()
+    {
+        try
+        {
+            var sb = new System.Text.StringBuilder(520);
+            GetUserTilePath(null, 0x80000000u, sb, sb.Capacity);
+            string path = sb.ToString();
+            if (string.IsNullOrWhiteSpace(path) || !File.Exists(path)) return null;
+
+            var fi = new FileInfo(path);
+            if (fi.Length == 0) return null;
+
+            // Skip Windows' generic blank silhouette placeholder so our crisp initials badge shows instead.
+            string defaultBmp = System.IO.Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+                "Microsoft", "User Account Pictures", "user.bmp");
+            if (File.Exists(defaultBmp) && fi.Length == new FileInfo(defaultBmp).Length)
+            {
+                return null;
+            }
+
+            byte[] bytes = File.ReadAllBytes(path);
+            using var ms = new MemoryStream(bytes, writable: false);
+            var bi = new BitmapImage();
+            bi.BeginInit();
+            bi.StreamSource = ms;
+            bi.DecodePixelWidth = 80;
+            bi.CacheOption = BitmapCacheOption.OnLoad;
+            bi.EndInit();
+            bi.Freeze();
+            return bi;
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     private static string GetUserInitials(string userName)

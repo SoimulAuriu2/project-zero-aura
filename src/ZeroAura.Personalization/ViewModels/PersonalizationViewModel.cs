@@ -436,6 +436,7 @@ public sealed class PersonalizationViewModel : ObservableObject
 
     public event Action<string, bool, bool>? ThemeVisualSwapRequested;
     public event Action<string, AuraWallpaperTransition, Point>? PreviewWallpaperRequested;
+    public event Action<string, string, AuraWallpaperTransition, Point>? ReplayWallpaperRequested;
     public event Action<string?, string, AuraWallpaperTransition, Point, Action>? DesktopWallpaperTransitionRequested;
     public event Action<string, bool>? ToastRequested;
     public event Action<string>? FontFamilyChanged;
@@ -2278,8 +2279,26 @@ public sealed class PersonalizationViewModel : ObservableObject
 
     private void ReplayWallpaperTransition()
     {
-        string path = !string.IsNullOrWhiteSpace(CustomWallpaperPath) ? CustomWallpaperPath : (SelectedWallpaper?.FullPathLaptop ?? CurrentHeroWallpaperPath);
-        if (!string.IsNullOrWhiteSpace(path)) PreviewWallpaperRequested?.Invoke(path, SelectedTransition, new Point(0.32, 0.48));
+        string targetPath = !string.IsNullOrWhiteSpace(CustomWallpaperPath)
+            ? CustomWallpaperPath
+            : (SelectedWallpaper?.FullPathLaptop ?? CurrentHeroWallpaperPath);
+        if (string.IsNullOrWhiteSpace(targetPath) || !File.Exists(targetPath)) return;
+
+        // Pick a different contrast wallpaper as the base so Replay is ALWAYS visibly unmistakable.
+        var candidates = _allWallpapers
+            .Where(w => !w.IsLockScreen && File.Exists(w.FullPathLaptop) &&
+                        !string.Equals(w.FullPathLaptop, targetPath, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+        if (candidates.Count > 0)
+        {
+            int curIdx = SelectedWallpaper != null ? _allWallpapers.IndexOf(SelectedWallpaper) : -1;
+            string underPath = candidates[Math.Max(0, curIdx) % candidates.Count].FullPathLaptop;
+            ReplayWallpaperRequested?.Invoke(underPath, targetPath, SelectedTransition, new Point(0.32, 0.48));
+        }
+        else
+        {
+            PreviewWallpaperRequested?.Invoke(targetPath, SelectedTransition, new Point(0.32, 0.48));
+        }
     }
 
     private void LaunchFirstRunWizard()
