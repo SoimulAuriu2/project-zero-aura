@@ -74,17 +74,16 @@ public sealed class NativeTrayAndMediaTests
     }
 
     [Fact]
-    public void NativeTrayHelper_UsesZeroFlashFastPath_AndRestoresLayeredStyleOnColdStart()
+    public void NativeTrayHelper_UsesZeroFlashClipRegion_AndRestoresRegionOnExit()
     {
         string path = Path.Combine(FindRepoRoot(), "src", "ZeroAura.UI.Shared", "Helpers", "NativeWindowsTrayHelper.cs");
         string src = File.ReadAllText(path);
 
-        Assert.Contains("WsExLayered", src, StringComparison.Ordinal);
-        Assert.Contains("SetLayeredWindowAttributes", src, StringComparison.Ordinal);
-        Assert.Contains("SetWindowLongPtr64(shellTray, GwlExStyle, origEx)", src, StringComparison.Ordinal);
-        int fastPathIdx = src.IndexOf("if (existingOv != IntPtr.Zero)", StringComparison.Ordinal);
-        int coldStartIdx = src.IndexOf("IntPtr shellTray = FindWindowW", StringComparison.Ordinal);
-        Assert.True(fastPathIdx > 0 && coldStartIdx > fastPathIdx);
+        Assert.Contains("HideNativeTaskbarClipped", src, StringComparison.Ordinal);
+        Assert.Contains("CreateRectRgn(0, 0, 0, 0)", src, StringComparison.Ordinal);
+        Assert.Contains("SetWindowRgn(primary, IntPtr.Zero, true)", src, StringComparison.Ordinal);
+        Assert.Contains("SendWinBThenEnter()", src, StringComparison.Ordinal);
+        Assert.Contains("SendEscape()", src, StringComparison.Ordinal);
     }
 
     [Fact]

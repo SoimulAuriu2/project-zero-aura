@@ -1066,7 +1066,33 @@
                                         </WrapPanel>
                                         <StackPanel Margin="0,0,0,12">
                                             <CheckBox Style="{StaticResource AuraToggleSwitchStyle}" IsChecked="{Binding CustomStartMenuEnabled}" Content="Use ZERO AURA custom Start Menu" />
-                                            <TextBlock Text="Opens the frosted launcher from the Dock Start logo. Your keyboard Win key stays intact." Style="{StaticResource AuraCaptionTextStyle}" Margin="46,2,0,0" />
+                                            <TextBlock Text="Opens on the Windows key and from the Dock Start logo. All Win+key shortcuts stay native." Style="{StaticResource AuraCaptionTextStyle}" Margin="46,2,0,0" />
+                                            <Border Visibility="{Binding CustomStartMenuEnabled, Converter={StaticResource BoolToVis}}" Background="{DynamicResource AuraElevatedBrush}" BorderBrush="{DynamicResource AuraBorderHairlineBrush}" BorderThickness="1" CornerRadius="10" Padding="14,12" Margin="0,10,0,0">
+                                                <StackPanel>
+                                                    <Grid Margin="0,0,0,10">
+                                                        <CheckBox Style="{StaticResource AuraToggleSwitchStyle}" IsChecked="{Binding StartMenuHookWinKey}" Content="Open when pressing Windows key" VerticalAlignment="Center" />
+                                                        <Button HorizontalAlignment="Right" VerticalAlignment="Center" Style="{StaticResource AuraSecondaryButtonStyle}" Content="Preview Start Menu" Click="PreviewStartMenu_Click" Padding="12,5" FontSize="12" />
+                                                    </Grid>
+                                                    <Grid Margin="0,0,0,10">
+                                                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                                            <TextBlock Text="Size" FontSize="12.5" Foreground="{DynamicResource AuraInkSecondaryBrush}" VerticalAlignment="Center" Margin="0,0,12,0" />
+                                                            <ctrl:AuraSlidingSegmentedControl VisualVariant="Pill"
+                                                                                              OptionLabels="Compact,Balanced,Expanded"
+                                                                                              OptionValues="Compact,Balanced,Expanded"
+                                                                                              SelectedValue="{Binding StartMenuLayout, Mode=TwoWay}" />
+                                                        </StackPanel>
+                                                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                                                            <TextBlock Text="Opacity" FontSize="12.5" Foreground="{DynamicResource AuraInkSecondaryBrush}" VerticalAlignment="Center" Margin="0,0,10,0" />
+                                                            <Slider Style="{StaticResource AuraSliderStyle}" Minimum="0.35" Maximum="1.0" TickFrequency="0.01" IsSnapToTickEnabled="False" Value="{Binding StartMenuOpacity, Mode=TwoWay}" Width="120" VerticalAlignment="Center" />
+                                                            <TextBlock Text="{Binding StartMenuOpacityPercentText}" FontFamily="{StaticResource AuraMonoFont}" FontSize="12" Foreground="{DynamicResource AuraInkMutedBrush}" Width="38" TextAlignment="Right" VerticalAlignment="Center" Margin="8,0,0,0" />
+                                                        </StackPanel>
+                                                    </Grid>
+                                                    <WrapPanel>
+                                                        <CheckBox Style="{StaticResource AuraToggleSwitchStyle}" IsChecked="{Binding StartMenuShowQuickFolders}" Content="Show quick folders" Margin="0,0,22,2" />
+                                                        <CheckBox Style="{StaticResource AuraToggleSwitchStyle}" IsChecked="{Binding StartMenuShowAllApps}" Content="Show all apps list" Margin="0,0,0,2" />
+                                                    </WrapPanel>
+                                                </StackPanel>
+                                            </Border>
                                         </StackPanel>
                                         <Border Background="{DynamicResource AuraElevatedBrush}" BorderBrush="{DynamicResource AuraBorderHairlineBrush}" BorderThickness="1" CornerRadius="10" Padding="12,10" Margin="0,0,0,12">
                                             <StackPanel>

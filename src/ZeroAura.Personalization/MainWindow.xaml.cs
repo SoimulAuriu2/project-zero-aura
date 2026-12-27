@@ -25,6 +25,7 @@ public partial class MainWindow : Window
     private AuraFloatingDockWindow? _floatingDock;
     private AuraStartMenuWindow? _startMenu;
     private AuraSystemTrayHost? _trayHost;
+    private WindowsKeyHook? _winKeyHook;
     private bool _backgroundInitialized;
     private bool _explicitQuit;
 
@@ -59,6 +60,7 @@ public partial class MainWindow : Window
         _vm.WidgetsChanged += SyncDesktopWidgets;
         _vm.FloatingDockChanged += SyncFloatingDock;
         _vm.CustomStartMenuChanged += OnCustomStartMenuChanged;
+        _vm.StartMenuConfigChanged += OnStartMenuConfigChanged;
         _vm.AutoPauseInGamesChanged += OnAutoPauseInGamesChanged;
         _vm.PinnedDockAppsChanged += apps =>
         {
@@ -84,7 +86,7 @@ public partial class MainWindow : Window
 
         Closing += (_, e) =>
         {
-            if (!_explicitQuit && !_isDemoCapture && _vm.KeepRunningInTray && (_vm.FloatingDockEnabled || _vm.WidgetsEnabled))
+            if (!_explicitQuit && !_isDemoCapture && _vm.KeepRunningInTray && (_vm.FloatingDockEnabled || _vm.WidgetsEnabled || _vm.CustomStartMenuEnabled))
             {
                 e.Cancel = true;
                 EnsureTrayHost();
@@ -97,6 +99,7 @@ public partial class MainWindow : Window
         Closed += (_, _) =>
         {
             AppDomain.CurrentDomain.ProcessExit -= OnProcessExitSafety;
+            DisposeWindowsKeyHook();
             _trayHost?.Dispose();
             _trayHost = null;
             CloseStartMenu();
@@ -112,7 +115,11 @@ public partial class MainWindow : Window
 
     public void InitializeBackgroundShell()
     {
-        if (!_isDemoCapture) EnsureTrayHost();
+        if (!_isDemoCapture)
+        {
+            EnsureTrayHost();
+            _vm.EnsureStartupRegistrySynced();
+        }
         if (_backgroundInitialized) return;
         _backgroundInitialized = true;
         DesktopOcclusionMonitor.Shared.AutoPauseInGames = _vm.AutoPauseInGames;
@@ -124,6 +131,7 @@ public partial class MainWindow : Window
         {
             SyncFloatingDock(true, _vm.AutoHideNativeTaskbar);
         }
+        SyncWindowsKeyHook();
     }
 
     private void EnsureTrayHost()
@@ -240,6 +248,14 @@ public partial class MainWindow : Window
         catch { }
     }
 
+    private StartMenuAppearanceOptions BuildStartMenuOptions() => new()
+    {
+        Layout = _vm.StartMenuLayout,
+        GlassOpacity = _vm.StartMenuOpacity,
+        ShowQuickFolders = _vm.StartMenuShowQuickFolders,
+        ShowAllApps = _vm.StartMenuShowAllApps
+    };
+
     private void OnCustomStartMenuChanged(bool enabled)
     {
         if (_floatingDock != null)
@@ -247,18 +263,85 @@ public partial class MainWindow : Window
             _floatingDock.SetCustomStartAction(enabled ? () => Dispatcher.BeginInvoke(new Action(ToggleCustomStartMenu)) : null);
         }
         if (!enabled) CloseStartMenu();
+        SyncWindowsKeyHook();
+    }
+
+    private void OnStartMenuConfigChanged()
+    {
+        _startMenu?.ApplyThemeStyle(_vm.ReducedTransparency, _vm.SelectedFontFamily, BuildStartMenuOptions());
+        SyncWindowsKeyHook();
+    }
+
+    private void SyncWindowsKeyHook()
+    {
+        bool shouldHook = !_isDemoCapture && _vm.CustomStartMenuEnabled && _vm.StartMenuHookWinKey;
+        if (shouldHook)
+        {
+            if (_winKeyHook == null)
+            {
+                _winKeyHook = new WindowsKeyHook(
+                    onWinKeyTap: () => Dispatcher.BeginInvoke(new Action(ToggleCustomStartMenu)),
+                    shouldSkip: () => _vm.AutoPauseInGames && DesktopOcclusionMonitor.IsFullscreenAppOrGameActive());
+            }
+            EnsureStartMenuPrewarmed();
+        }
+        else
+        {
+            DisposeWindowsKeyHook();
+        }
+    }
+
+    private void EnsureStartMenuPrewarmed()
+    {
+        if (_isDemoCapture) return;
+        if (_startMenu == null)
+        {
+            _startMenu = CreateStartMenuWindow();
+        }
+        _startMenu.PrewarmCatalogAsync();
+    }
+
+    private AuraStartMenuWindow CreateStartMenuWindow()
+    {
+        var sm = new AuraStartMenuWindow(
+            _vm.PinnedDockApps.ToList(),
+            _vm.ReducedTransparency,
+            onPinnedAppsChanged: apps => Dispatcher.BeginInvoke(new Action(() => _vm.UpdatePinnedDockAppsFromDock(apps))),
+            options: BuildStartMenuOptions());
+        sm.ApplyThemeStyle(_vm.ReducedTransparency, _vm.SelectedFontFamily, BuildStartMenuOptions());
+        return sm;
+    }
+
+    private void DisposeWindowsKeyHook()
+    {
+        if (_winKeyHook != null)
+        {
+            _winKeyHook.Dispose();
+            _winKeyHook = null;
+        }
+    }
+
+    private void PreviewStartMenu_Click(object sender, RoutedEventArgs e)
+    {
+        ToggleCustomStartMenu();
     }
 
     private void ToggleCustomStartMenu()
     {
         if (_startMenu == null)
         {
-            _startMenu = new AuraStartMenuWindow(_vm.PinnedDockApps.ToList(), _vm.ReducedTransparency);
-            _startMenu.ApplyThemeStyle(_vm.ReducedTransparency, _vm.SelectedFontFamily);
+            _startMenu = CreateStartMenuWindow();
         }
-        double anchorBottom = _vm.AutoHideNativeTaskbar
+        else
+        {
+            _startMenu.ApplyThemeStyle(_vm.ReducedTransparency, _vm.SelectedFontFamily, BuildStartMenuOptions());
+        }
+
+        double anchorBottom = (_vm.FloatingDockEnabled && _vm.AutoHideNativeTaskbar)
             ? SystemParameters.PrimaryScreenHeight - 78.0
-            : SystemParameters.WorkArea.Bottom - 74.0;
+            : (_vm.FloatingDockEnabled
+                ? SystemParameters.WorkArea.Bottom - 74.0
+                : SystemParameters.WorkArea.Bottom - 10.0);
         _startMenu.ToggleNearBottomCenter(anchorBottom);
     }
 
@@ -331,7 +414,7 @@ public partial class MainWindow : Window
             kv.Value.ApplyThemeStyle(_vm.SelectedFontFamily, _vm.WidgetConfig.Opacity, reducedTransparency, opacityOverride: ov, hasOverrideArg: true);
         }
         _floatingDock?.ApplyThemeStyle(reducedTransparency);
-        _startMenu?.ApplyThemeStyle(reducedTransparency, _vm.SelectedFontFamily);
+        _startMenu?.ApplyThemeStyle(reducedTransparency, _vm.SelectedFontFamily, BuildStartMenuOptions());
     }
 
     private void OnFontFamilyChanged(string family)

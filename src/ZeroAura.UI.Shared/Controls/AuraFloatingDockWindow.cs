@@ -645,7 +645,7 @@ public sealed class AuraFloatingDockWindow : Window
 
             if (isNativeTaskbar)
             {
-                ShowWindow(hwnd, SwHide);
+                NativeWindowsTrayHelper.HideNativeTaskbarClipped();
                 return;
             }
         }
@@ -821,18 +821,7 @@ public sealed class AuraFloatingDockWindow : Window
 
     private static void EnforceNativeTaskbarHidden()
     {
-        try
-        {
-            IntPtr primary = FindWindowW("Shell_TrayWnd", null);
-            if (primary != IntPtr.Zero && IsWindowVisible(primary)) ShowWindow(primary, SwHide);
-
-            IntPtr sec = IntPtr.Zero;
-            while ((sec = FindWindowExW(IntPtr.Zero, sec, "Shell_SecondaryTrayWnd", null)) != IntPtr.Zero)
-            {
-                if (IsWindowVisible(sec)) ShowWindow(sec, SwHide);
-            }
-        }
-        catch { }
+        NativeWindowsTrayHelper.HideNativeTaskbarClipped();
     }
 
     private void OnDockMouseMove(object sender, MouseEventArgs e)

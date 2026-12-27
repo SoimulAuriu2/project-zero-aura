@@ -169,7 +169,7 @@ public sealed class AuraUserState
     public List<AuraDockAppItem> PinnedDockApps { get; set; } = new();
 
     [DataMember(Name = "launchAtStartup", Order = 24)]
-    public bool LaunchAtStartup { get; set; }
+    public bool? LaunchAtStartup { get; set; }
 
     [DataMember(Name = "keepRunningInTray", Order = 25)]
     public bool? KeepRunningInTray { get; set; }
@@ -179,6 +179,21 @@ public sealed class AuraUserState
 
     [DataMember(Name = "customStartMenuEnabled", Order = 27)]
     public bool CustomStartMenuEnabled { get; set; }
+
+    [DataMember(Name = "startMenuHookWinKey", Order = 28)]
+    public bool? StartMenuHookWinKey { get; set; }
+
+    [DataMember(Name = "startMenuLayout", Order = 29)]
+    public string? StartMenuLayout { get; set; }
+
+    [DataMember(Name = "startMenuOpacity", Order = 30)]
+    public double? StartMenuOpacity { get; set; }
+
+    [DataMember(Name = "startMenuShowQuickFolders", Order = 31)]
+    public bool? StartMenuShowQuickFolders { get; set; }
+
+    [DataMember(Name = "startMenuShowAllApps", Order = 32)]
+    public bool? StartMenuShowAllApps { get; set; }
 }
 
 public sealed class ThemeDiscoveryItem

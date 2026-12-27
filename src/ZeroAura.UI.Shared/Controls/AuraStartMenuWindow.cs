@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
@@ -16,14 +17,24 @@ using ZeroAura.UI.Shared.Helpers;
 namespace ZeroAura.UI.Shared.Controls;
 
 /// <summary>
+/// Customization options for the optional frosted-glass ZERO AURA Start Menu.
+/// </summary>
+public sealed class StartMenuAppearanceOptions
+{
+    public string Layout { get; set; } = "Balanced";
+    public double GlassOpacity { get; set; } = 0.88;
+    public bool ShowQuickFolders { get; set; } = true;
+    public bool ShowAllApps { get; set; } = true;
+}
+
+/// <summary>
 /// Optional frosted-glass Start Menu launcher matching ZERO AURA's Floating Dock material.
-/// Never intercepts or replaces the native Windows keyboard Win key; opens cleanly from the Dock Start logo.
-/// Features: live app search, pinned apps grid, virtualized all-apps list, quick folders, and power menu.
+/// Scans installed apps asynchronously so pressing the Windows key opens in under 15 ms.
+/// Features: live search with clear button, Compact/Balanced/Expanded sizing, live glass opacity,
+/// toggleable quick folders and all-apps list, right-click Pin/Unpin synced to dock, user badge, and power menu.
 /// </summary>
 public sealed class AuraStartMenuWindow : Window
 {
-    private const double MenuWidth = 540.0;
-    private const double MenuHeight = 520.0;
     private const double CornerRadiusPx = 22.0;
     private const double ShadowPad = 20.0;
 
@@ -39,27 +50,43 @@ public sealed class AuraStartMenuWindow : Window
     private readonly Border _innerBevel;
     private readonly TextBox _searchBox;
     private readonly TextBlock _searchPlaceholder;
+    private readonly TextBlock _searchClearBtn;
     private readonly StackPanel _pinnedSection;
     private readonly UniformGrid _pinnedGrid;
     private readonly TextBlock _appsHeading;
+    private readonly TextBlock _loadingHint;
     private readonly ListBox _appsList;
     private readonly StackPanel _footerFolders;
+    private readonly StackPanel _userBadge;
+    private readonly TextBlock _userInitials;
+    private readonly TextBlock _userNameText;
+    private readonly Border _userAvatar;
     private readonly Border _powerButton;
     private readonly TranslateTransform _openShift = new(0, 12);
     private readonly Grid _outerHost;
+    private readonly Action<List<AuraDockAppItem>>? _onPinnedAppsChanged;
 
     private List<AuraDockAppItem> _pinnedApps = new();
     private List<StartMenuAppEntry> _allApps = new();
     private bool _appsLoaded;
+    private bool _appsLoading;
     private bool _isDark = true;
     private bool _reducedTransparency;
+    private StartMenuAppearanceOptions _options = new();
     private Color _accentColor = Color.FromRgb(0x82, 0xAC, 0xD9);
     private Color _inkPrimary = Color.FromRgb(0xF5, 0xF7, 0xFB);
     private Color _inkSecondary = Color.FromRgb(0xB4, 0xBE, 0xCE);
     private Brush _hoverBrush = Brushes.Transparent;
     private DateTime _lastDeactivatedUtc = DateTime.MinValue;
+    private double _menuWidth = 556.0;
+    private double _menuHeight = 530.0;
+    private int _pinnedColumns = 4;
 
-    public AuraStartMenuWindow(IList<AuraDockAppItem>? pinnedApps = null, bool reducedTransparency = false)
+    public AuraStartMenuWindow(
+        IList<AuraDockAppItem>? pinnedApps = null,
+        bool reducedTransparency = false,
+        Action<List<AuraDockAppItem>>? onPinnedAppsChanged = null,
+        StartMenuAppearanceOptions? options = null)
     {
         Title = "ZERO AURA Start Menu";
         WindowStyle = WindowStyle.None;
@@ -68,10 +95,14 @@ public sealed class AuraStartMenuWindow : Window
         Background = Brushes.Transparent;
         ShowInTaskbar = false;
         Topmost = true;
-        Width = MenuWidth + ShadowPad * 2;
-        Height = MenuHeight + ShadowPad * 2;
 
         _reducedTransparency = reducedTransparency;
+        _onPinnedAppsChanged = onPinnedAppsChanged;
+        if (options != null) _options = options;
+        ApplyLayoutDimensions(_options.Layout);
+        Width = _menuWidth + ShadowPad * 2;
+        Height = _menuHeight + ShadowPad * 2;
+
         _pinnedApps = (pinnedApps != null && pinnedApps.Count > 0 ? pinnedApps : AuraTaskbarConfig.CreateDefaultPinnedApps())
             .Select(a => a.Clone()).ToList();
 
@@ -80,18 +111,19 @@ public sealed class AuraStartMenuWindow : Window
         rootLayout.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         rootLayout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
-        // Top Search Pill
+        // Top Search Pill with inline clear button
         var searchHost = new Border
         {
             CornerRadius = new CornerRadius(12),
             BorderThickness = new Thickness(1),
-            Padding = new Thickness(12, 8, 12, 8),
+            Padding = new Thickness(12, 8, 10, 8),
             Margin = new Thickness(0, 0, 0, 14)
         };
         searchHost.Name = "SearchHost";
         var searchGrid = new Grid();
         searchGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         searchGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        searchGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
         var searchIcon = new System.Windows.Shapes.Path
         {
@@ -123,14 +155,38 @@ public sealed class AuraStartMenuWindow : Window
             FontSize = 13.5,
             VerticalContentAlignment = VerticalAlignment.Center
         };
+        _searchClearBtn = new TextBlock
+        {
+            Text = "×",
+            FontSize = 16,
+            FontWeight = FontWeights.Medium,
+            Padding = new Thickness(6, 0, 4, 1),
+            VerticalAlignment = VerticalAlignment.Center,
+            Cursor = Cursors.Hand,
+            Visibility = Visibility.Collapsed,
+            ToolTip = "Clear search",
+            Tag = "MutedLabel"
+        };
         _searchBox.TextChanged += (_, _) =>
         {
-            _searchPlaceholder.Visibility = string.IsNullOrEmpty(_searchBox.Text) ? Visibility.Visible : Visibility.Collapsed;
+            bool hasText = !string.IsNullOrEmpty(_searchBox.Text);
+            _searchPlaceholder.Visibility = hasText ? Visibility.Collapsed : Visibility.Visible;
+            _searchClearBtn.Visibility = hasText ? Visibility.Visible : Visibility.Collapsed;
             ApplyFilter();
         };
         tbLayer.Children.Add(_searchPlaceholder);
         tbLayer.Children.Add(_searchBox);
         searchGrid.Children.Add(tbLayer);
+
+        _searchClearBtn.MouseLeftButtonUp += (_, e) =>
+        {
+            _searchBox.Text = string.Empty;
+            _searchBox.Focus();
+            e.Handled = true;
+        };
+        Grid.SetColumn(_searchClearBtn, 2);
+        searchGrid.Children.Add(_searchClearBtn);
+
         searchHost.Child = searchGrid;
         rootLayout.Children.Add(searchHost);
 
@@ -142,7 +198,7 @@ public sealed class AuraStartMenuWindow : Window
 
         _pinnedSection = new StackPanel { Margin = new Thickness(0, 0, 0, 14) };
         _pinnedSection.Children.Add(new TextBlock { Text = "Pinned", FontSize = 11.5, FontWeight = FontWeights.SemiBold, Margin = new Thickness(4, 0, 0, 8), Tag = "MutedLabel" });
-        _pinnedGrid = new UniformGrid { Columns = 4 };
+        _pinnedGrid = new UniformGrid { Columns = _pinnedColumns };
         _pinnedSection.Children.Add(_pinnedGrid);
         midGrid.Children.Add(_pinnedSection);
 
@@ -150,6 +206,16 @@ public sealed class AuraStartMenuWindow : Window
         Grid.SetRow(_appsHeading, 1);
         midGrid.Children.Add(_appsHeading);
 
+        var appsLayer = new Grid();
+        _loadingHint = new TextBlock
+        {
+            Text = "Loading apps...",
+            FontSize = 12,
+            Margin = new Thickness(8, 6, 0, 0),
+            VerticalAlignment = VerticalAlignment.Top,
+            Visibility = Visibility.Collapsed,
+            Tag = "MutedLabel"
+        };
         _appsList = new ListBox
         {
             Background = Brushes.Transparent,
@@ -162,13 +228,16 @@ public sealed class AuraStartMenuWindow : Window
         ScrollViewer.SetHorizontalScrollBarVisibility(_appsList, ScrollBarVisibility.Disabled);
         _appsList.ItemContainerStyle = BuildListItemStyle();
         _appsList.MouseLeftButtonUp += (_, _) => LaunchSelectedApp();
-        Grid.SetRow(_appsList, 2);
-        midGrid.Children.Add(_appsList);
+        _appsList.ContextMenuOpening += OnAppsListContextMenuOpening;
+        appsLayer.Children.Add(_appsList);
+        appsLayer.Children.Add(_loadingHint);
+        Grid.SetRow(appsLayer, 2);
+        midGrid.Children.Add(appsLayer);
 
         Grid.SetRow(midGrid, 1);
         rootLayout.Children.Add(midGrid);
 
-        // Footer: Quick folders + Power button
+        // Footer: User badge + Quick folders + Power button
         var footer = new Border
         {
             BorderThickness = new Thickness(0, 1, 0, 0),
@@ -176,8 +245,45 @@ public sealed class AuraStartMenuWindow : Window
             Margin = new Thickness(0, 10, 0, 0)
         };
         var footerGrid = new Grid();
+        footerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        footerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var leftFooter = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        _userAvatar = new Border
+        {
+            Width = 22,
+            Height = 22,
+            CornerRadius = new CornerRadius(11),
+            Margin = new Thickness(2, 0, 7, 0),
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        string rawUser = string.IsNullOrWhiteSpace(Environment.UserName) ? "User" : Environment.UserName.Trim();
+        _userInitials = new TextBlock
+        {
+            Text = GetUserInitials(rawUser),
+            FontSize = 10,
+            FontWeight = FontWeights.SemiBold,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        _userAvatar.Child = _userInitials;
+        _userNameText = new TextBlock
+        {
+            Text = rawUser,
+            FontSize = 11.5,
+            FontWeight = FontWeights.Medium,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 10, 0),
+            Tag = "InkLabel"
+        };
+        _userBadge = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        _userBadge.Children.Add(_userAvatar);
+        _userBadge.Children.Add(_userNameText);
+        leftFooter.Children.Add(_userBadge);
+
         _footerFolders = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        footerGrid.Children.Add(_footerFolders);
+        leftFooter.Children.Add(_footerFolders);
+        footerGrid.Children.Add(leftFooter);
 
         _powerButton = new Border
         {
@@ -212,6 +318,7 @@ public sealed class AuraStartMenuWindow : Window
             menu.Placement = PlacementMode.Top;
             menu.IsOpen = true;
         };
+        Grid.SetColumn(_powerButton, 1);
         footerGrid.Children.Add(_powerButton);
         footer.Child = footerGrid;
         Grid.SetRow(footer, 2);
@@ -231,8 +338,8 @@ public sealed class AuraStartMenuWindow : Window
 
         _card = new Border
         {
-            Width = MenuWidth,
-            Height = MenuHeight,
+            Width = _menuWidth,
+            Height = _menuHeight,
             CornerRadius = new CornerRadius(CornerRadiusPx),
             BorderThickness = new Thickness(1),
             Child = cardLayer
@@ -255,7 +362,22 @@ public sealed class AuraStartMenuWindow : Window
             if (IsVisible) Hide();
         };
 
-        ApplyThemeStyle(_reducedTransparency);
+        ApplyThemeStyle(_reducedTransparency, options: _options);
+    }
+
+    public static (double Width, double Height, int Columns) GetLayoutMetrics(string? layout) => (layout ?? "Balanced").ToLowerInvariant() switch
+    {
+        "compact" => (468.0, 460.0, 3),
+        "expanded" => (656.0, 576.0, 5),
+        _ => (556.0, 530.0, 4)
+    };
+
+    private void ApplyLayoutDimensions(string? layout)
+    {
+        var (w, h, cols) = GetLayoutMetrics(layout);
+        _menuWidth = w;
+        _menuHeight = h;
+        _pinnedColumns = cols;
     }
 
     public void UpdatePinnedApps(IList<AuraDockAppItem> apps)
@@ -265,9 +387,18 @@ public sealed class AuraStartMenuWindow : Window
         RebuildPinnedGrid();
     }
 
-    public void ApplyThemeStyle(bool reducedTransparency, string? fontFamily = null)
+    public void ApplyThemeStyle(bool reducedTransparency, string? fontFamily = null, StartMenuAppearanceOptions? options = null)
     {
         _reducedTransparency = reducedTransparency;
+        if (options != null) _options = options;
+
+        ApplyLayoutDimensions(_options.Layout);
+        Width = _menuWidth + ShadowPad * 2;
+        Height = _menuHeight + ShadowPad * 2;
+        _card.Width = _menuWidth;
+        _card.Height = _menuHeight;
+        _pinnedGrid.Columns = _pinnedColumns;
+
         Color surface = TryFindResource("AuraSurfaceColor") is Color c ? c : Color.FromRgb(0x16, 0x1A, 0x24);
         _accentColor = TryFindResource("AuraAccentColor") is Color ac ? ac : Color.FromRgb(0x82, 0xAC, 0xD9);
         _inkPrimary = TryFindResource("AuraInkPrimaryColor") is Color ik ? ik : Color.FromRgb(0xF5, 0xF7, 0xFB);
@@ -276,7 +407,8 @@ public sealed class AuraStartMenuWindow : Window
 
         if (!string.IsNullOrWhiteSpace(fontFamily)) FontFamily = new FontFamily(fontFamily);
 
-        _card.Background = MakeGlassFill(_isDark, surface, reducedTransparency);
+        double glassOpacity = Math.Max(0.35, Math.Min(1.0, _options.GlassOpacity));
+        _card.Background = MakeGlassFill(_isDark, surface, reducedTransparency, glassOpacity);
         _card.BorderBrush = MakeGlassRim(_isDark);
         _innerBevel.BorderBrush = FrozenBrush(Color.FromArgb(_isDark ? (byte)36 : (byte)155, 255, 255, 255));
         _card.Effect = MakeShadow(_isDark);
@@ -289,6 +421,8 @@ public sealed class AuraStartMenuWindow : Window
         _searchBox.Foreground = inkBrush;
         _searchBox.CaretBrush = FrozenBrush(_accentColor);
         _searchPlaceholder.Foreground = mutedBrush;
+        _userAvatar.Background = FrozenBrush(Color.FromArgb(46, _accentColor.R, _accentColor.G, _accentColor.B));
+        _userInitials.Foreground = FrozenBrush(_accentColor);
 
         if (_card.Child is Grid cardLayer && cardLayer.Children.Count > 1 &&
             cardLayer.Children[1] is Border pad && pad.Child is Grid rootLayout)
@@ -309,8 +443,38 @@ public sealed class AuraStartMenuWindow : Window
         _hoverBrush = FrozenBrush(Color.FromArgb(_isDark ? (byte)28 : (byte)18, _isDark ? (byte)255 : (byte)15, _isDark ? (byte)255 : (byte)23, _isDark ? (byte)255 : (byte)42));
         _appsList.ItemContainerStyle = BuildListItemStyle();
 
+        // Hide quick folders on Compact if desired; always show user badge cleanly when folders are hidden.
+        bool showFolders = _options.ShowQuickFolders;
+        _footerFolders.Visibility = showFolders ? Visibility.Visible : Visibility.Collapsed;
+        _userBadge.Visibility = (!showFolders || _menuWidth >= 600) ? Visibility.Visible : Visibility.Collapsed;
+
         RebuildPinnedGrid();
         RebuildFooterFolders();
+        ApplyFilter();
+    }
+
+    /// <summary>
+    /// Pre-warms the installed apps catalog off the UI thread so the very first Windows-key tap is instant.
+    /// </summary>
+    public void PrewarmCatalogAsync()
+    {
+        if (_appsLoaded || _appsLoading) return;
+        _appsLoading = true;
+        Task.Run(() =>
+        {
+            List<StartMenuAppEntry> scanned;
+            try { scanned = StartMenuAppCatalog.ScanInstalledApps(); }
+            catch { scanned = new List<StartMenuAppEntry>(); }
+
+            Dispatcher.BeginInvoke(new Action(() =>
+            {
+                _allApps = scanned;
+                _appsLoaded = true;
+                _appsLoading = false;
+                _loadingHint.Visibility = Visibility.Collapsed;
+                if (IsVisible) ApplyFilter();
+            }));
+        });
     }
 
     public void ToggleNearBottomCenter(double anchorBottomDip)
@@ -325,7 +489,13 @@ public sealed class AuraStartMenuWindow : Window
             return;
         }
 
-        EnsureAppsLoaded();
+        // Open immediately (<15ms); kick off async scan if catalog is not yet warmed.
+        if (!_appsLoaded)
+        {
+            _loadingHint.Visibility = _options.ShowAllApps ? Visibility.Visible : Visibility.Collapsed;
+            PrewarmCatalogAsync();
+        }
+
         _searchBox.Text = string.Empty;
         ApplyFilter();
 
@@ -345,8 +515,8 @@ public sealed class AuraStartMenuWindow : Window
         else
         {
             var ease = new QuarticEase { EasingMode = EasingMode.EaseOut };
-            _openShift.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(12.0, 0.0, TimeSpan.FromMilliseconds(180)) { EasingFunction = ease });
-            _outerHost.BeginAnimation(OpacityProperty, new DoubleAnimation(0.0, 1.0, TimeSpan.FromMilliseconds(150)) { EasingFunction = ease });
+            _openShift.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(12.0, 0.0, TimeSpan.FromMilliseconds(170)) { EasingFunction = ease });
+            _outerHost.BeginAnimation(OpacityProperty, new DoubleAnimation(0.0, 1.0, TimeSpan.FromMilliseconds(140)) { EasingFunction = ease });
         }
     }
 
@@ -355,13 +525,7 @@ public sealed class AuraStartMenuWindow : Window
         foreach (var app in _allApps) app.UnloadIcon();
         _appsList.ItemsSource = null;
         _appsLoaded = false;
-    }
-
-    private void EnsureAppsLoaded()
-    {
-        if (_appsLoaded) return;
-        _appsLoaded = true;
-        _allApps = StartMenuAppCatalog.ScanInstalledApps();
+        _appsLoading = false;
     }
 
     private void ApplyFilter()
@@ -369,11 +533,22 @@ public sealed class AuraStartMenuWindow : Window
         string q = _searchBox.Text ?? string.Empty;
         bool searching = !string.IsNullOrWhiteSpace(q);
         _pinnedSection.Visibility = searching ? Visibility.Collapsed : Visibility.Visible;
+
+        bool showApps = searching || _options.ShowAllApps;
+        _appsHeading.Visibility = showApps ? Visibility.Visible : Visibility.Collapsed;
+        _appsList.Visibility = showApps ? Visibility.Visible : Visibility.Collapsed;
+        if (!showApps)
+        {
+            _loadingHint.Visibility = Visibility.Collapsed;
+            return;
+        }
+
         _appsHeading.Text = searching ? "Results" : "All apps";
 
         var filtered = StartMenuAppCatalog.FilterApps(_allApps, q);
         _appsList.ItemsSource = filtered;
         if (filtered.Count > 0) _appsList.SelectedIndex = 0;
+        if (_appsLoaded) _loadingHint.Visibility = Visibility.Collapsed;
     }
 
     private void RebuildPinnedGrid()
@@ -381,8 +556,9 @@ public sealed class AuraStartMenuWindow : Window
         _pinnedGrid.Children.Clear();
         var inkBrush = FrozenBrush(_inkPrimary);
         var hoverBg = FrozenBrush(Color.FromArgb(_isDark ? (byte)28 : (byte)18, _isDark ? (byte)255 : (byte)15, _isDark ? (byte)255 : (byte)23, _isDark ? (byte)255 : (byte)42));
+        int maxPinned = _pinnedColumns * 2;
 
-        foreach (var app in _pinnedApps.Take(8))
+        foreach (var app in _pinnedApps.Take(maxPinned))
         {
             var captured = app;
             var tile = new Border
@@ -419,8 +595,63 @@ public sealed class AuraStartMenuWindow : Window
                 Hide();
                 LaunchTarget(captured.TargetPath, captured.Arguments);
             };
+
+            var ctx = new ContextMenu();
+            var unpinItem = new MenuItem { Header = $"Unpin {captured.Name} from Start & Dock" };
+            unpinItem.Click += (_, _) =>
+            {
+                _pinnedApps.RemoveAll(p => string.Equals(p.TargetPath, captured.TargetPath, StringComparison.OrdinalIgnoreCase) &&
+                                           string.Equals(p.Name, captured.Name, StringComparison.OrdinalIgnoreCase));
+                RebuildPinnedGrid();
+                _onPinnedAppsChanged?.Invoke(_pinnedApps.Select(a => a.Clone()).ToList());
+            };
+            ctx.Items.Add(unpinItem);
+            tile.ContextMenu = ctx;
+
             _pinnedGrid.Children.Add(tile);
         }
+    }
+
+    private void OnAppsListContextMenuOpening(object sender, ContextMenuEventArgs e)
+    {
+        if (_appsList.SelectedItem is not StartMenuAppEntry entry)
+        {
+            e.Handled = true;
+            return;
+        }
+
+        string target = entry.ShortcutPath ?? string.Empty;
+        bool alreadyPinned = _pinnedApps.Any(p => string.Equals(p.Name, entry.Name, StringComparison.OrdinalIgnoreCase));
+
+        var menu = new ContextMenu();
+        var pinItem = new MenuItem { Header = alreadyPinned ? $"Unpin {entry.Name} from Start & Dock" : $"Pin {entry.Name} to Start & Dock" };
+        pinItem.Click += (_, _) =>
+        {
+            if (alreadyPinned)
+            {
+                _pinnedApps.RemoveAll(p => string.Equals(p.Name, entry.Name, StringComparison.OrdinalIgnoreCase));
+            }
+            else if (!string.IsNullOrWhiteSpace(target))
+            {
+                _pinnedApps.Add(new AuraDockAppItem { Name = entry.Name, TargetPath = target });
+            }
+            RebuildPinnedGrid();
+            _onPinnedAppsChanged?.Invoke(_pinnedApps.Select(a => a.Clone()).ToList());
+        };
+        menu.Items.Add(pinItem);
+
+        if (!string.IsNullOrWhiteSpace(target) && File.Exists(target))
+        {
+            var openLoc = new MenuItem { Header = "Open file location" };
+            openLoc.Click += (_, _) =>
+            {
+                Hide();
+                try { Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{target}\"") { UseShellExecute = true }); } catch { }
+            };
+            menu.Items.Add(openLoc);
+        }
+
+        _appsList.ContextMenu = menu;
     }
 
     private void RebuildFooterFolders()
@@ -478,6 +709,13 @@ public sealed class AuraStartMenuWindow : Window
         m.Items.Add(restartItem);
         m.Items.Add(shutdownItem);
         return m;
+    }
+
+    private static string GetUserInitials(string userName)
+    {
+        var parts = userName.Split(new[] { ' ', '.', '_', '-' }, StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length >= 2) return (char.ToUpperInvariant(parts[0][0]).ToString() + char.ToUpperInvariant(parts[1][0]));
+        return userName.Length >= 1 ? char.ToUpperInvariant(userName[0]).ToString() : "U";
     }
 
     private static void RunPowerCommand(string args)
@@ -631,19 +869,21 @@ public sealed class AuraStartMenuWindow : Window
         return b;
     }
 
-    private static Brush MakeGlassFill(bool isDark, Color surface, bool reducedTransparency)
+    private static Brush MakeGlassFill(bool isDark, Color surface, bool reducedTransparency, double opacity = 0.88)
     {
         if (reducedTransparency) return FrozenBrush(Color.FromArgb(246, surface.R, surface.G, surface.B));
+        byte topAlpha = (byte)Math.Max(72, Math.Min(250, Math.Round(opacity * 255.0)));
+        byte botAlpha = (byte)Math.Max(64, Math.Min(245, Math.Round(opacity * 242.0)));
         var b = new LinearGradientBrush { StartPoint = new Point(0, 0), EndPoint = new Point(0, 1) };
         if (isDark)
         {
-            b.GradientStops.Add(new GradientStop(Color.FromArgb(228, (byte)Math.Min(255, surface.R + 10), (byte)Math.Min(255, surface.G + 12), (byte)Math.Min(255, surface.B + 16)), 0.0));
-            b.GradientStops.Add(new GradientStop(Color.FromArgb(218, (byte)Math.Max(0, surface.R - 4), (byte)Math.Max(0, surface.G - 4), (byte)Math.Max(0, surface.B - 4)), 1.0));
+            b.GradientStops.Add(new GradientStop(Color.FromArgb(topAlpha, (byte)Math.Min(255, surface.R + 10), (byte)Math.Min(255, surface.G + 12), (byte)Math.Min(255, surface.B + 16)), 0.0));
+            b.GradientStops.Add(new GradientStop(Color.FromArgb(botAlpha, (byte)Math.Max(0, surface.R - 4), (byte)Math.Max(0, surface.G - 4), (byte)Math.Max(0, surface.B - 4)), 1.0));
         }
         else
         {
-            b.GradientStops.Add(new GradientStop(Color.FromArgb(236, 255, 255, 255), 0.0));
-            b.GradientStops.Add(new GradientStop(Color.FromArgb(226, 240, 244, 250), 1.0));
+            b.GradientStops.Add(new GradientStop(Color.FromArgb(topAlpha, 255, 255, 255), 0.0));
+            b.GradientStops.Add(new GradientStop(Color.FromArgb(botAlpha, 240, 244, 250), 1.0));
         }
         b.Freeze();
         return b;
@@ -686,6 +926,8 @@ public sealed class AuraStartMenuWindow : Window
     {
         const int width = 760;
         const int height = 620;
+        const double previewW = 556.0;
+        const double previewH = 502.0;
         var surface = isDark ? Color.FromRgb(0x16, 0x1A, 0x24) : Color.FromRgb(0xF6, 0xF8, 0xFC);
         var ink = isDark ? Color.FromRgb(0xF5, 0xF7, 0xFB) : Color.FromRgb(0x0F, 0x17, 0x2A);
         var muted = isDark ? Color.FromRgb(0xA6, 0xB2, 0xC6) : Color.FromRgb(0x47, 0x55, 0x69);
@@ -704,15 +946,14 @@ public sealed class AuraStartMenuWindow : Window
             root.Children.Add(new Rectangle { Width = width, Height = height, Fill = FrozenBrush(Color.FromArgb(isDark ? (byte)64 : (byte)32, 8, 12, 20)) });
         }
 
-        // Frosted Start Menu mock card matching live layout 1:1
         var card = new Border
         {
-            Width = MenuWidth,
-            Height = MenuHeight - 20,
+            Width = previewW,
+            Height = previewH,
             CornerRadius = new CornerRadius(CornerRadiusPx),
             BorderThickness = new Thickness(1),
             BorderBrush = MakeGlassRim(isDark),
-            Background = MakeGlassFill(isDark, surface, false),
+            Background = MakeGlassFill(isDark, surface, false, 0.88),
             Effect = MakeShadow(isDark),
             Padding = new Thickness(20, 18, 20, 14)
         };
@@ -767,10 +1008,20 @@ public sealed class AuraStartMenuWindow : Window
             Padding = new Thickness(0, 10, 0, 0)
         };
         var fg = new Grid();
-        var leftFolders = new StackPanel { Orientation = Orientation.Horizontal };
+        var leftFolders = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        var avatar = new Border
+        {
+            Width = 22,
+            Height = 22,
+            CornerRadius = new CornerRadius(11),
+            Background = FrozenBrush(Color.FromArgb(46, accentColor.R, accentColor.G, accentColor.B)),
+            Margin = new Thickness(0, 0, 8, 0),
+            Child = new TextBlock { Text = "A", FontSize = 10, FontWeight = FontWeights.SemiBold, Foreground = FrozenBrush(accentColor), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center }
+        };
+        leftFolders.Children.Add(avatar);
         foreach (string f in new[] { "Home", "Documents", "Downloads", "Pictures", "Settings" })
         {
-            leftFolders.Children.Add(new TextBlock { Text = f, FontSize = 11.5, Foreground = FrozenBrush(ink), Margin = new Thickness(0, 0, 14, 0), VerticalAlignment = VerticalAlignment.Center });
+            leftFolders.Children.Add(new TextBlock { Text = f, FontSize = 11.5, Foreground = FrozenBrush(ink), Margin = new Thickness(0, 0, 12, 0), VerticalAlignment = VerticalAlignment.Center });
         }
         fg.Children.Add(leftFolders);
         fg.Children.Add(new TextBlock { Text = "Power", FontSize = 12, FontWeight = FontWeights.Medium, Foreground = FrozenBrush(accentColor), HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center });
@@ -779,8 +1030,8 @@ public sealed class AuraStartMenuWindow : Window
         layout.Children.Add(footer);
 
         card.Child = layout;
-        Canvas.SetLeft(card, (width - MenuWidth) * 0.5);
-        Canvas.SetTop(card, 24);
+        Canvas.SetLeft(card, (width - previewW) * 0.5);
+        Canvas.SetTop(card, 22);
         root.Children.Add(card);
 
         var dock = AuraFloatingDockWindow.BuildShowcasePreview(isDark, accentColor);

@@ -3,25 +3,25 @@ using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Interop;
 using System.Windows.Media;
-using System.Windows.Media.Animation;
 using System.Windows.Media.Imaging;
+using System.Windows.Threading;
+using Microsoft.Win32;
 using ZeroAura.Core.Models;
 using ZeroAura.UI.Shared.Helpers;
 
 namespace ZeroAura.UI.Shared.Controls;
 
 /// <summary>
-/// Transient, click-through, non-activating overlay positioned directly behind desktop icons
-/// (SHELLDLL_DefView inside Progman on Windows 11 24H2/25H2, or sibling WorkerW on earlier builds)
-/// to play Hyprland swww-style wallpaper transitions underneath icons with zero persistent daemon.
-/// Always detaches from the desktop shell before closing.
+/// Transient, click-through, non-activating opaque child window positioned directly behind desktop
+/// icons (SHELLDLL_DefView inside Progman on Windows 11 24H2/25H2/26300, or sibling WorkerW on
+/// earlier builds) to play Hyprland swww-style wallpaper transitions underneath icons with zero
+/// persistent daemon. Always detaches from the desktop shell before closing.
 /// </summary>
 public sealed class DesktopWallpaperTransitionWindow : Window
 {
     private const int GwlExStyle = -20;
     private const int GwlStyle = -16;
     private const int WsExTransparent = 0x00000020;
-    private const int WsExLayered = 0x00080000;
     private const int WsExToolWindow = 0x00000080;
     private const int WsExNoActivate = 0x08000000;
     private const long WsPopup = 0x80000000L;
@@ -107,8 +107,10 @@ public sealed class DesktopWallpaperTransitionWindow : Window
         Title = "Zero Aura Wallpaper Transition";
         WindowStyle = WindowStyle.None;
         ResizeMode = ResizeMode.NoResize;
-        AllowsTransparency = true;
-        Background = Brushes.Transparent;
+        // Opaque hardware-accelerated surface is required because DWM on Windows 11 24H2/25H2/26300
+        // does not composite WS_EX_LAYERED child windows inside Progman.
+        AllowsTransparency = false;
+        Background = Brushes.Black;
         ShowInTaskbar = false;
         ShowActivated = false;
         Topmost = false;
@@ -134,7 +136,7 @@ public sealed class DesktopWallpaperTransitionWindow : Window
             if (hwnd == IntPtr.Zero) return;
 
             long exStyle = GetWindowLongPtr64(hwnd, GwlExStyle).ToInt64();
-            exStyle |= WsExTransparent | WsExLayered | WsExToolWindow | WsExNoActivate;
+            exStyle |= WsExTransparent | WsExToolWindow | WsExNoActivate;
             SetWindowLongPtr64(hwnd, GwlExStyle, new IntPtr(exStyle));
 
             if (TryAttachBehindDesktopIcons(hwnd))
@@ -179,7 +181,7 @@ public sealed class DesktopWallpaperTransitionWindow : Window
             return false;
         }
 
-        // Path A: Windows 11 24H2/25H2 — SHELLDLL_DefView is a direct child of Progman.
+        // Path A: Windows 11 24H2/25H2/26300 where SHELLDLL_DefView is a direct child of Progman.
         IntPtr defView = FindWindowExW(progman, IntPtr.Zero, "SHELLDLL_DefView", null);
         if (defView != IntPtr.Zero)
         {
@@ -189,6 +191,10 @@ public sealed class DesktopWallpaperTransitionWindow : Window
             {
                 SendMessageTimeoutW(progman, WmSpawnWorker, IntPtr.Zero, IntPtr.Zero, SmtoNormal, 500, out _);
             }
+
+            long style = GetWindowLongPtr64(hwnd, GwlStyle).ToInt64();
+            style = (style & ~WsPopup) | WsChild;
+            SetWindowLongPtr64(hwnd, GwlStyle, new IntPtr(style));
 
             if (SetParent(hwnd, progman) == IntPtr.Zero && Marshal.GetLastWin32Error() != 0)
             {
@@ -204,7 +210,7 @@ public sealed class DesktopWallpaperTransitionWindow : Window
             }
 
             // Place directly AFTER (behind) SHELLDLL_DefView so icons stay crisply above the transition.
-            bool ok = SetWindowPos(hwnd, defView, x, y, vw, vh, SwpNoActivate | SwpShowWindow);
+            bool ok = SetWindowPos(hwnd, defView, x, y, vw, vh, SwpNoActivate | SwpShowWindow | SwpFrameChanged);
             if (!ok)
             {
                 SetParent(hwnd, IntPtr.Zero);
@@ -215,7 +221,7 @@ public sealed class DesktopWallpaperTransitionWindow : Window
             return true;
         }
 
-        // Path B: Pre-24H2 Windows 10/11 — SHELLDLL_DefView lives inside a top-level WorkerW.
+        // Path B: Pre-24H2 Windows 10/11 where SHELLDLL_DefView lives inside a top-level WorkerW.
         SendMessageTimeoutW(progman, WmSpawnWorker, IntPtr.Zero, IntPtr.Zero, SmtoNormal, 500, out _);
         IntPtr holderWorker = IntPtr.Zero;
         IntPtr foundDefView = IntPtr.Zero;
@@ -243,9 +249,9 @@ public sealed class DesktopWallpaperTransitionWindow : Window
         }
 
         _shellDefView = foundDefView;
-        long style = GetWindowLongPtr64(hwnd, GwlStyle).ToInt64();
-        style = (style & ~WsPopup) | WsChild;
-        SetWindowLongPtr64(hwnd, GwlStyle, new IntPtr(style));
+        long preStyle = GetWindowLongPtr64(hwnd, GwlStyle).ToInt64();
+        preStyle = (preStyle & ~WsPopup) | WsChild;
+        SetWindowLongPtr64(hwnd, GwlStyle, new IntPtr(preStyle));
 
         if (SetParent(hwnd, targetWorker) == IntPtr.Zero && Marshal.GetLastWin32Error() != 0)
         {
@@ -288,6 +294,38 @@ public sealed class DesktopWallpaperTransitionWindow : Window
         {
             // Non-fatal cleanup
         }
+    }
+
+    /// <summary>
+    /// Reads the live active Windows wallpaper path straight from HKCU\Control Panel\Desktop\WallPaper,
+    /// falling back to TranscodedWallpaper and finally the provided cached path.
+    /// </summary>
+    public static string? ResolveLiveWallpaperPath(string? fallbackPath)
+    {
+        try
+        {
+            using var key = Registry.CurrentUser.OpenSubKey(@"Control Panel\Desktop", writable: false);
+            if (key?.GetValue("WallPaper") is string regPath &&
+                !string.IsNullOrWhiteSpace(regPath) &&
+                File.Exists(regPath))
+            {
+                return regPath;
+            }
+        }
+        catch { }
+
+        try
+        {
+            string appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+            string transcoded = Path.Combine(appData, "Microsoft", "Windows", "Themes", "TranscodedWallpaper");
+            if (File.Exists(transcoded))
+            {
+                return transcoded;
+            }
+        }
+        catch { }
+
+        return !string.IsNullOrWhiteSpace(fallbackPath) && File.Exists(fallbackPath) ? fallbackPath : null;
     }
 
     public static void PlayTransition(
@@ -341,9 +379,11 @@ public sealed class DesktopWallpaperTransitionWindow : Window
                 onCompleted: () =>
                 {
                     EnsureApplied();
-                    var fadeOut = new DoubleAnimation(1.0, 0.0, TimeSpan.FromMilliseconds(70));
-                    fadeOut.Completed += (_, _) =>
+                    // Hold the opaque final frame briefly while SystemParametersInfoW updates the desktop behind us.
+                    var hold = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(220) };
+                    hold.Tick += (_, _) =>
                     {
+                        hold.Stop();
                         try
                         {
                             overlay.DetachFromDesktopShell();
@@ -352,7 +392,7 @@ public sealed class DesktopWallpaperTransitionWindow : Window
                         catch { }
                         onFinished?.Invoke();
                     };
-                    overlay.BeginAnimation(OpacityProperty, fadeOut);
+                    hold.Start();
                 });
         }
         catch
@@ -371,9 +411,13 @@ public sealed class DesktopWallpaperTransitionWindow : Window
 
         try
         {
+            byte[] bytes = File.ReadAllBytes(path!);
+            if (bytes.Length == 0) return null;
+
+            using var ms = new MemoryStream(bytes, writable: false);
             var bmp = new BitmapImage();
             bmp.BeginInit();
-            bmp.UriSource = new Uri(path!, UriKind.Absolute);
+            bmp.StreamSource = ms;
             bmp.DecodePixelWidth = decodeWidth;
             bmp.CacheOption = BitmapCacheOption.OnLoad;
             bmp.EndInit();

@@ -91,6 +91,16 @@ public sealed class WindowsShellNotifier : IShellNotifier
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int x, int y, int cx, int cy, uint uFlags);
 
+    [DllImport("user32.dll")]
+    private static extern int SetWindowRgn(IntPtr hWnd, IntPtr hRgn, [MarshalAs(UnmanagedType.Bool)] bool bRedraw);
+
+    [DllImport("gdi32.dll")]
+    private static extern IntPtr CreateRectRgn(int nLeftRect, int nTopRect, int nRightRect, int nBottomRect);
+
+    [DllImport("gdi32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool DeleteObject(IntPtr hObject);
+
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool SendNotifyMessageW(IntPtr hWnd, uint msg, UIntPtr wParam, string lParam);
@@ -205,6 +215,18 @@ public sealed class WindowsShellNotifier : IShellNotifier
         }
     }
 
+    private static void ClipWindowToEmptyRegion(IntPtr hwnd)
+    {
+        if (hwnd == IntPtr.Zero) return;
+        IntPtr rgn = CreateRectRgn(0, 0, 0, 0);
+        if (rgn == IntPtr.Zero) return;
+        // On success the OS takes ownership of the region handle; delete only on failure.
+        if (SetWindowRgn(hwnd, rgn, true) == 0)
+        {
+            DeleteObject(rgn);
+        }
+    }
+
     public void SetNativeTaskbarVisible(bool visible)
     {
         if (visible)
@@ -216,16 +238,24 @@ public sealed class WindowsShellNotifier : IShellNotifier
         try
         {
             const int SwHide = 0;
+            const int SwShowNoActivate = 4;
 
             // Release reserved 48px work area FIRST so maximized apps and desktop icons reclaim the full screen.
             SetTaskbarAutoHide(true);
 
             IntPtr primary = FindWindowW("Shell_TrayWnd", null);
-            if (primary != IntPtr.Zero) ShowWindow(primary, SwHide);
+            if (primary != IntPtr.Zero)
+            {
+                // Keep Shell_TrayWnd clipped to a 0x0 region and alive (SW_SHOWNOACTIVATE) so Win+B wakes
+                // the real Windows 11 tray overflow flyout with ZERO white taskbar flash.
+                ClipWindowToEmptyRegion(primary);
+                ShowWindow(primary, SwShowNoActivate);
+            }
 
             IntPtr sec = IntPtr.Zero;
             while ((sec = FindWindowExW(IntPtr.Zero, sec, "Shell_SecondaryTrayWnd", null)) != IntPtr.Zero)
             {
+                ClipWindowToEmptyRegion(sec);
                 ShowWindow(sec, SwHide);
             }
         }
@@ -237,7 +267,7 @@ public sealed class WindowsShellNotifier : IShellNotifier
 
     /// <summary>
     /// Allocation-minimal, exception-safe restoration of the native Windows taskbar(s).
-    /// Safe to invoke from exit handlers, unhandled exception handlers, and session ending hooks.
+    /// Always clears any 0x0 clip region FIRST before restoring ABS_ALWAYSONTOP and visibility.
     /// </summary>
     public static void RestoreNativeTaskbarStatic()
     {
@@ -254,6 +284,11 @@ public sealed class WindowsShellNotifier : IShellNotifier
             IntPtr hwndTopmost = new(-1);
 
             IntPtr primary = FindWindowW("Shell_TrayWnd", null);
+            if (primary != IntPtr.Zero)
+            {
+                SetWindowRgn(primary, IntPtr.Zero, true);
+            }
+
             var abd = new AppBarData
             {
                 cbSize = Marshal.SizeOf<AppBarData>(),
@@ -272,6 +307,7 @@ public sealed class WindowsShellNotifier : IShellNotifier
             IntPtr sec = IntPtr.Zero;
             while ((sec = FindWindowExW(IntPtr.Zero, sec, "Shell_SecondaryTrayWnd", null)) != IntPtr.Zero)
             {
+                SetWindowRgn(sec, IntPtr.Zero, true);
                 ShowWindow(sec, SwShowNoActivate);
                 ShowWindow(sec, SwShow);
                 SetWindowPos(sec, hwndTopmost, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpShowWindow | SwpNoActivate);

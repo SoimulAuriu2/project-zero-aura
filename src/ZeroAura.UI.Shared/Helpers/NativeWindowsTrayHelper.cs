@@ -8,19 +8,15 @@ using System.Windows.Automation;
 namespace ZeroAura.UI.Shared.Helpers;
 
 /// <summary>
-/// Opens and positions the exact native Windows 11 system tray overflow window
-/// (TopLevelWindowForOverflowXamlIsland) right above the Floating Dock chevron.
-/// Fast path shows the existing overflow directly without EVER touching Shell_TrayWnd
-/// (eliminating the white taskbar flash). Cold-start bootstrap makes Shell_TrayWnd
-/// temporarily layered/transparent (alpha=0) and always restores its original style in finally.
+/// Opens and positions the real, populated native Windows 11 system tray overflow flyout
+/// (TopLevelWindowForOverflowXamlIsland) right above the Floating Dock chevron with ZERO
+/// white taskbar flash. Keeps Shell_TrayWnd clipped to a 0x0 region via SetWindowRgn so
+/// Explorer never paints pixels of the native taskbar while Win+B + Enter wakes the real flyout.
 /// </summary>
 public static class NativeWindowsTrayHelper
 {
     private const string OverflowClassWin11 = "TopLevelWindowForOverflowXamlIsland";
     private const string OverflowClassLegacy = "NotifyIconOverflowWindow";
-    private const int GwlExStyle = -20;
-    private const long WsExLayered = 0x00080000L;
-    private const uint LwaAlpha = 0x02;
     private const int SwHide = 0;
     private const int SwShowNoActivate = 4;
     private const int SwShow = 5;
@@ -34,6 +30,7 @@ public static class NativeWindowsTrayHelper
     private const ushort VkLwin = 0x5B;
     private const ushort VkB = 0x42;
     private const ushort VkReturn = 0x0D;
+    private const ushort VkEscape = 0x1B;
     private const uint InputKeyboard = 1;
     private const uint KeyEventFKeyUp = 0x0002;
 
@@ -136,15 +133,15 @@ public static class NativeWindowsTrayHelper
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool GetWindowRect(IntPtr hWnd, out NativeRect lpRect);
 
-    [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")]
-    private static extern IntPtr GetWindowLongPtr64(IntPtr hWnd, int nIndex);
-
-    [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")]
-    private static extern IntPtr SetWindowLongPtr64(IntPtr hWnd, int nIndex, IntPtr dwNewLong);
-
     [DllImport("user32.dll")]
+    private static extern int SetWindowRgn(IntPtr hWnd, IntPtr hRgn, [MarshalAs(UnmanagedType.Bool)] bool bRedraw);
+
+    [DllImport("gdi32.dll")]
+    private static extern IntPtr CreateRectRgn(int nLeftRect, int nTopRect, int nRightRect, int nBottomRect);
+
+    [DllImport("gdi32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool SetLayeredWindowAttributes(IntPtr hWnd, uint crKey, byte bAlpha, uint dwFlags);
+    private static extern bool DeleteObject(IntPtr hObject);
 
     [DllImport("user32.dll")]
     private static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint dwFlags);
@@ -164,14 +161,57 @@ public static class NativeWindowsTrayHelper
     private static extern UIntPtr SHAppBarMessage(uint dwMessage, ref AppBarData pData);
 
     /// <summary>
+    /// Clips Shell_TrayWnd to a 0x0 region and keeps it alive with SW_SHOWNOACTIVATE so
+    /// Explorer never flashes a single white pixel while Win+B + Enter wakes the real flyout.
+    /// Secondary taskbars are clipped and hidden.
+    /// </summary>
+    public static void HideNativeTaskbarClipped()
+    {
+        try
+        {
+            IntPtr primary = FindWindowW("Shell_TrayWnd", null);
+            if (primary != IntPtr.Zero)
+            {
+                ClipWindowToEmptyRegion(primary);
+                ShowWindow(primary, SwShowNoActivate);
+            }
+
+            IntPtr sec = IntPtr.Zero;
+            while ((sec = FindWindowExW(IntPtr.Zero, sec, "Shell_SecondaryTrayWnd", null)) != IntPtr.Zero)
+            {
+                ClipWindowToEmptyRegion(sec);
+                ShowWindow(sec, SwHide);
+            }
+        }
+        catch { }
+    }
+
+    private static void ClipWindowToEmptyRegion(IntPtr hwnd)
+    {
+        if (hwnd == IntPtr.Zero) return;
+        IntPtr rgn = CreateRectRgn(0, 0, 0, 0);
+        if (rgn == IntPtr.Zero) return;
+        // On success the OS owns the region handle; delete only when SetWindowRgn fails.
+        if (SetWindowRgn(hwnd, rgn, true) == 0)
+        {
+            DeleteObject(rgn);
+        }
+    }
+
+    /// <summary>
     /// Restores the native Windows primary and secondary taskbars immediately.
-    /// Allocation-free and safe to call during shutdown or crash recovery.
+    /// Always clears any 0x0 clip region FIRST before restoring ABS_ALWAYSONTOP and visibility.
     /// </summary>
     public static void RestoreNativeTaskbar()
     {
         try
         {
             IntPtr primary = FindWindowW("Shell_TrayWnd", null);
+            if (primary != IntPtr.Zero)
+            {
+                SetWindowRgn(primary, IntPtr.Zero, true);
+            }
+
             var abd = new AppBarData
             {
                 cbSize = Marshal.SizeOf<AppBarData>(),
@@ -190,6 +230,7 @@ public static class NativeWindowsTrayHelper
             IntPtr sec = IntPtr.Zero;
             while ((sec = FindWindowExW(IntPtr.Zero, sec, "Shell_SecondaryTrayWnd", null)) != IntPtr.Zero)
             {
+                SetWindowRgn(sec, IntPtr.Zero, true);
                 ShowWindow(sec, SwShowNoActivate);
                 ShowWindow(sec, SwShow);
                 SetWindowPos(sec, HwndTopmost, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpShowWindow | SwpNoActivate);
@@ -232,10 +273,10 @@ public static class NativeWindowsTrayHelper
     }
 
     /// <summary>
-    /// Toggles the real Windows 11 system tray overflow flyout off the UI thread.
-    /// Zero-flash fast path shows existing TopLevelWindowForOverflowXamlIsland directly
-    /// without ever showing Shell_TrayWnd. Cold-start bootstrap keeps Shell_TrayWnd
-    /// layered at alpha=0 and always restores its original extended style in finally.
+    /// Toggles the real, populated Windows 11 system tray overflow flyout off the UI thread.
+    /// Closing sends VK_ESCAPE so Explorer cleanly collapses its internal XAML flyout state.
+    /// Opening keeps Shell_TrayWnd clipped to 0x0 pixels (zero white flash), tries UIA first
+    /// (instant when taskbar is not auto-hidden), and uses Win+B + Enter to wake the real flyout.
     /// </summary>
     public static Task ToggleOverflowAsync(
         Point chevronCenterPx,
@@ -257,64 +298,53 @@ public static class NativeWindowsTrayHelper
                 IntPtr existingOv = FindOverflowWindow();
                 if (wasAlreadyOpen || (existingOv != IntPtr.Zero && IsWindowVisible(existingOv)))
                 {
-                    if (existingOv != IntPtr.Zero) ShowWindow(existingOv, SwHide);
+                    SendEscape();
+                    Thread.Sleep(40);
+                    IntPtr stillOv = FindOverflowWindow();
+                    if (stillOv != IntPtr.Zero && IsWindowVisible(stillOv))
+                    {
+                        ShowWindow(stillOv, SwHide);
+                    }
                     onStateChanged(false);
                     return;
                 }
 
-                // FAST PATH (99.9% of clicks): Show existing overflow directly — ZERO touch on Shell_TrayWnd, ZERO white flash!
-                if (existingOv != IntPtr.Zero)
-                {
-                    PositionOverflowAboveChevron(existingOv, chevronCenterPx, dockTopPx);
-                    ShowWindow(existingOv, SwShow);
-                    SetWindowPos(existingOv, HwndTopmost, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpShowWindow);
-                    SetForegroundWindow(existingOv);
-                    if (IsWindowVisible(existingOv))
-                    {
-                        onStateChanged(true);
-                        return;
-                    }
-                }
-
-                // COLD-START PATH: Only on very first click after boot before Explorer creates the overflow XAML island.
-                IntPtr shellTray = FindWindowW("Shell_TrayWnd", null);
-                bool wasHidden = shellTray != IntPtr.Zero && !IsWindowVisible(shellTray);
-                IntPtr origEx = IntPtr.Zero;
-                bool madeLayered = false;
-
-                if (wasHidden)
-                {
-                    setTaskbarGuard(true);
-                    origEx = GetWindowLongPtr64(shellTray, GwlExStyle);
-                    long exVal = origEx.ToInt64();
-                    if ((exVal & WsExLayered) == 0)
-                    {
-                        SetWindowLongPtr64(shellTray, GwlExStyle, new IntPtr(exVal | WsExLayered));
-                        madeLayered = true;
-                    }
-                    SetLayeredWindowAttributes(shellTray, 0, 0, LwaAlpha);
-                    ShowWindow(shellTray, SwShowNoActivate);
-                    Thread.Sleep(35);
-                }
-
+                setTaskbarGuard(true);
                 try
                 {
-                    bool invoked = TryInvokeTrayChevronUia(shellTray);
-                    if (!invoked)
+                    if (dockHidesNativeTaskbar)
                     {
-                        SendWinBThenEnter();
+                        HideNativeTaskbarClipped();
                     }
 
+                    IntPtr shellTray = FindWindowW("Shell_TrayWnd", null);
+                    bool invoked = TryInvokeTrayChevronUia(shellTray);
+
                     IntPtr ov = IntPtr.Zero;
-                    for (int i = 0; i < 16; i++)
+                    if (invoked)
                     {
-                        Thread.Sleep(25);
-                        ov = FindOverflowWindow();
-                        if (ov != IntPtr.Zero && IsWindowVisible(ov)) break;
+                        for (int i = 0; i < 4; i++)
+                        {
+                            Thread.Sleep(30);
+                            ov = FindOverflowWindow();
+                            if (ov != IntPtr.Zero && IsWindowVisible(ov)) break;
+                        }
+                    }
+
+                    if (ov == IntPtr.Zero || !IsWindowVisible(ov))
+                    {
+                        SendWinBThenEnter();
+                        for (int i = 0; i < 18; i++)
+                        {
+                            Thread.Sleep(25);
+                            ov = FindOverflowWindow();
+                            if (ov != IntPtr.Zero && IsWindowVisible(ov)) break;
+                        }
                     }
 
                     if (ov != IntPtr.Zero && IsWindowVisible(ov))
                     {
+                        Thread.Sleep(25);
                         PositionOverflowAboveChevron(ov, chevronCenterPx, dockTopPx);
                         SetForegroundWindow(ov);
                         onStateChanged(true);
@@ -326,15 +356,11 @@ public static class NativeWindowsTrayHelper
                 }
                 finally
                 {
-                    if (wasHidden)
+                    if (dockHidesNativeTaskbar)
                     {
-                        if (dockHidesNativeTaskbar) HideShellTrayOnly();
-                        if (madeLayered)
-                        {
-                            SetWindowLongPtr64(shellTray, GwlExStyle, origEx);
-                        }
-                        setTaskbarGuard(false);
+                        HideNativeTaskbarClipped();
                     }
+                    setTaskbarGuard(false);
                 }
             }
             catch
@@ -347,21 +373,6 @@ public static class NativeWindowsTrayHelper
                 Interlocked.Exchange(ref _toggleInFlight, 0);
             }
         });
-    }
-
-    private static void HideShellTrayOnly()
-    {
-        try
-        {
-            IntPtr primary = FindWindowW("Shell_TrayWnd", null);
-            if (primary != IntPtr.Zero) ShowWindow(primary, SwHide);
-            IntPtr sec = IntPtr.Zero;
-            while ((sec = FindWindowExW(IntPtr.Zero, sec, "Shell_SecondaryTrayWnd", null)) != IntPtr.Zero)
-            {
-                ShowWindow(sec, SwHide);
-            }
-        }
-        catch { }
     }
 
     private static bool TryInvokeTrayChevronUia(IntPtr shellTray)
@@ -419,13 +430,27 @@ public static class NativeWindowsTrayHelper
                 MakeKey(VkLwin, up: true)
             };
             SendInput((uint)chord.Length, chord, Marshal.SizeOf<Input>());
-            Thread.Sleep(70);
+            Thread.Sleep(130);
             var enter = new[]
             {
                 MakeKey(VkReturn, up: false),
                 MakeKey(VkReturn, up: true)
             };
             SendInput((uint)enter.Length, enter, Marshal.SizeOf<Input>());
+        }
+        catch { }
+    }
+
+    private static void SendEscape()
+    {
+        try
+        {
+            var esc = new[]
+            {
+                MakeKey(VkEscape, up: false),
+                MakeKey(VkEscape, up: true)
+            };
+            SendInput((uint)esc.Length, esc, Marshal.SizeOf<Input>());
         }
         catch { }
     }

@@ -98,4 +98,88 @@ public sealed class OptimizationAndStartMenuTests
         string enumBody = src.Substring(enumStart, enumEnd - enumStart);
         Assert.DoesNotContain("TryGetWindowIcon", enumBody, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void TrayHelper_UsesZeroPixelClipRegionAndClearsRegionOnRestore()
+    {
+        string root = FindRepoRoot();
+        string helper = File.ReadAllText(Path.Combine(root, "src", "ZeroAura.UI.Shared", "Helpers", "NativeWindowsTrayHelper.cs"));
+        string notifier = File.ReadAllText(Path.Combine(root, "src", "ZeroAura.ThemeEngine", "Platform", "WindowsShellNotifier.cs"));
+
+        foreach (string src in new[] { helper, notifier })
+        {
+            Assert.Contains("CreateRectRgn(0, 0, 0, 0)", src, StringComparison.Ordinal);
+            Assert.Contains("SetWindowRgn(", src, StringComparison.Ordinal);
+            Assert.Contains("SetWindowRgn(primary, IntPtr.Zero, true)", src, StringComparison.Ordinal);
+            Assert.Contains("SetWindowRgn(sec, IntPtr.Zero, true)", src, StringComparison.Ordinal);
+        }
+
+        Assert.Contains("SendWinBThenEnter()", helper, StringComparison.Ordinal);
+        Assert.Contains("SendEscape()", helper, StringComparison.Ordinal);
+        Assert.DoesNotContain("ShowWindow(existingOv, SwShow)", helper, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void DesktopWallpaperTransition_UsesOpaqueChildWindowAndLiveResolver()
+    {
+        string path = Path.Combine(FindRepoRoot(), "src", "ZeroAura.UI.Shared", "Controls", "DesktopWallpaperTransitionWindow.cs");
+        string src = File.ReadAllText(path);
+
+        Assert.Contains("AllowsTransparency = false;", src, StringComparison.Ordinal);
+        Assert.DoesNotContain("WsExLayered", src, StringComparison.Ordinal);
+        Assert.Contains("public static string? ResolveLiveWallpaperPath(", src, StringComparison.Ordinal);
+        Assert.Contains("WsChild", src, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void WindowsKeyHook_IgnoresInjectedKeysAndPreservesCombos()
+    {
+        string path = Path.Combine(FindRepoRoot(), "src", "ZeroAura.UI.Shared", "Helpers", "WindowsKeyHook.cs");
+        string src = File.ReadAllText(path);
+
+        Assert.Contains("LlkhfInjected", src, StringComparison.Ordinal);
+        Assert.Contains("VkMaskUnassigned", src, StringComparison.Ordinal);
+        Assert.Contains("_comboUsed = true;", src, StringComparison.Ordinal);
+        Assert.Contains("UnhookWindowsHookEx", src, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void UserState_DefaultsLaunchAtStartupAndStartMenuCustomizations()
+    {
+        var ser = new DataContractJsonSerializer(typeof(AuraUserState));
+
+        using (var legacyMs = new MemoryStream(System.Text.Encoding.UTF8.GetBytes("{}")))
+        {
+            var legacy = (AuraUserState)ser.ReadObject(legacyMs)!;
+            Assert.Null(legacy.LaunchAtStartup);
+            Assert.Null(legacy.StartMenuHookWinKey);
+            Assert.Null(legacy.StartMenuLayout);
+            Assert.Null(legacy.StartMenuOpacity);
+            Assert.Null(legacy.StartMenuShowQuickFolders);
+            Assert.Null(legacy.StartMenuShowAllApps);
+        }
+
+        var original = new AuraUserState
+        {
+            LaunchAtStartup = false,
+            CustomStartMenuEnabled = true,
+            StartMenuHookWinKey = true,
+            StartMenuLayout = "Expanded",
+            StartMenuOpacity = 0.78,
+            StartMenuShowQuickFolders = false,
+            StartMenuShowAllApps = true
+        };
+        using var ms = new MemoryStream();
+        ser.WriteObject(ms, original);
+        ms.Position = 0;
+        var decoded = (AuraUserState)ser.ReadObject(ms)!;
+
+        Assert.False(decoded.LaunchAtStartup);
+        Assert.True(decoded.CustomStartMenuEnabled);
+        Assert.True(decoded.StartMenuHookWinKey);
+        Assert.Equal("Expanded", decoded.StartMenuLayout);
+        Assert.Equal(0.78, decoded.StartMenuOpacity);
+        Assert.False(decoded.StartMenuShowQuickFolders);
+        Assert.True(decoded.StartMenuShowAllApps);
+    }
 }

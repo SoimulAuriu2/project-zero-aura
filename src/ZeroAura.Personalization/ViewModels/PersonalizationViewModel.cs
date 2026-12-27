@@ -407,10 +407,15 @@ public sealed class PersonalizationViewModel : ObservableObject
     private bool _taskbarHideWidgets = true;
     private bool _floatingDockEnabled;
     private bool _autoHideNativeTaskbar = true;
-    private bool _launchAtStartup;
+    private bool _launchAtStartup = true;
     private bool _keepRunningInTray = true;
     private bool _autoPauseInGames = true;
     private bool _customStartMenuEnabled;
+    private bool _startMenuHookWinKey = true;
+    private string _startMenuLayout = "Balanced";
+    private double _startMenuOpacity = 0.88;
+    private bool _startMenuShowQuickFolders = true;
+    private bool _startMenuShowAllApps = true;
     private bool _isInitializing = true;
     private bool _applyLockScreenBranding;
     private string _widgetOpacityPercentText = "88";
@@ -438,6 +443,7 @@ public sealed class PersonalizationViewModel : ObservableObject
     public event Action<bool, bool>? FloatingDockChanged;
     public event Action<bool>? AutoPauseInGamesChanged;
     public event Action<bool>? CustomStartMenuChanged;
+    public event Action? StartMenuConfigChanged;
     public event Action<IList<AuraDockAppItem>>? PinnedDockAppsChanged;
     public event Action<string>? LiveAccentPreviewRequested;
 
@@ -1087,10 +1093,90 @@ public sealed class PersonalizationViewModel : ObservableObject
             if (SetProperty(ref _customStartMenuEnabled, value))
             {
                 CustomStartMenuChanged?.Invoke(value);
+                StartMenuConfigChanged?.Invoke();
                 OnPropertyChanged(nameof(ActiveDockSummaryText));
                 PersistPrefs();
             }
         }
+    }
+
+    public bool StartMenuHookWinKey
+    {
+        get => _startMenuHookWinKey;
+        set
+        {
+            if (SetProperty(ref _startMenuHookWinKey, value))
+            {
+                StartMenuConfigChanged?.Invoke();
+                PersistPrefs();
+            }
+        }
+    }
+
+    public string StartMenuLayout
+    {
+        get => _startMenuLayout;
+        set
+        {
+            string normalized = value switch
+            {
+                "Compact" or "Expanded" => value,
+                _ => "Balanced"
+            };
+            if (SetProperty(ref _startMenuLayout, normalized))
+            {
+                StartMenuConfigChanged?.Invoke();
+                PersistPrefs();
+            }
+        }
+    }
+
+    public double StartMenuOpacity
+    {
+        get => _startMenuOpacity;
+        set
+        {
+            double clamped = Math.Max(0.35, Math.Min(1.0, Math.Round(value, 2)));
+            if (SetProperty(ref _startMenuOpacity, clamped))
+            {
+                OnPropertyChanged(nameof(StartMenuOpacityPercentText));
+                StartMenuConfigChanged?.Invoke();
+                PersistPrefs();
+            }
+        }
+    }
+
+    public string StartMenuOpacityPercentText => $"{Math.Round(_startMenuOpacity * 100)}%";
+
+    public bool StartMenuShowQuickFolders
+    {
+        get => _startMenuShowQuickFolders;
+        set
+        {
+            if (SetProperty(ref _startMenuShowQuickFolders, value))
+            {
+                StartMenuConfigChanged?.Invoke();
+                PersistPrefs();
+            }
+        }
+    }
+
+    public bool StartMenuShowAllApps
+    {
+        get => _startMenuShowAllApps;
+        set
+        {
+            if (SetProperty(ref _startMenuShowAllApps, value))
+            {
+                StartMenuConfigChanged?.Invoke();
+                PersistPrefs();
+            }
+        }
+    }
+
+    public void EnsureStartupRegistrySynced()
+    {
+        ApplyStartupRegistry(_launchAtStartup);
     }
 
     public string ActiveDockSummaryText
@@ -1628,8 +1714,10 @@ public sealed class PersonalizationViewModel : ObservableObject
             ApplyLockScreen = ApplyLockScreenBranding, ApplyIcons = false, ApplySounds = false, ApplyTaskbarPreferences = false
         };
 
-        string previousPath = Harmony.CurrentWallpaperPath;
-        if (AnimateDesktopOnWallpaperSwitch && !ReducedMotion && !string.IsNullOrWhiteSpace(previousPath) && File.Exists(previousPath))
+        string? previousPath = ZeroAura.UI.Shared.Controls.DesktopWallpaperTransitionWindow.ResolveLiveWallpaperPath(Harmony.CurrentWallpaperPath);
+        if (AnimateDesktopOnWallpaperSwitch && !ReducedMotion &&
+            !string.IsNullOrWhiteSpace(previousPath) &&
+            !string.Equals(previousPath, targetPath, StringComparison.OrdinalIgnoreCase))
         {
             DesktopWallpaperTransitionRequested?.Invoke(previousPath, targetPath, SelectedTransition, normalizedOrigin,
                 () => RunTransactionAsync(theme, opts, "Wallpaper updated"));
@@ -1686,8 +1774,13 @@ public sealed class PersonalizationViewModel : ObservableObject
         _keepRunningInTray = state.KeepRunningInTray ?? true;
         _autoPauseInGames = state.AutoPauseInGames ?? true;
         _customStartMenuEnabled = state.CustomStartMenuEnabled;
+        _startMenuHookWinKey = state.StartMenuHookWinKey ?? true;
+        _startMenuLayout = state.StartMenuLayout is "Compact" or "Expanded" ? state.StartMenuLayout : "Balanced";
+        _startMenuOpacity = state.StartMenuOpacity.HasValue ? Math.Max(0.35, Math.Min(1.0, state.StartMenuOpacity.Value)) : 0.88;
+        _startMenuShowQuickFolders = state.StartMenuShowQuickFolders ?? true;
+        _startMenuShowAllApps = state.StartMenuShowAllApps ?? true;
         DesktopOcclusionMonitor.Shared.AutoPauseInGames = _autoPauseInGames;
-        _launchAtStartup = IsStartupRegistryEnabled() || state.LaunchAtStartup;
+        _launchAtStartup = state.LaunchAtStartup ?? true;
         _enableSounds = !string.Equals(state.ActiveSoundScheme, "Muted", StringComparison.OrdinalIgnoreCase);
         PinnedDockApps.Clear();
         var savedApps = (state.PinnedDockApps != null && state.PinnedDockApps.Count > 0)
@@ -1829,7 +1922,22 @@ public sealed class PersonalizationViewModel : ObservableObject
             ApplyCursors = !string.Equals(SelectedCursorScheme, "WindowsDefault", StringComparison.OrdinalIgnoreCase),
             CursorSchemeOverride = SelectedCursorScheme, FontFamilyOverride = SelectedFontFamily
         };
-        RunTransactionAsync(themeCard.Manifest, opts, $"{themeCard.Name} applied");
+        string? previousPath = ZeroAura.UI.Shared.Controls.DesktopWallpaperTransitionWindow.ResolveLiveWallpaperPath(Harmony.CurrentWallpaperPath);
+        if (AnimateDesktopOnWallpaperSwitch && !ReducedMotion &&
+            !string.IsNullOrWhiteSpace(previousPath) &&
+            File.Exists(themeCard.Wallpaper4KPath))
+        {
+            DesktopWallpaperTransitionRequested?.Invoke(
+                previousPath,
+                themeCard.Wallpaper4KPath,
+                SelectedTransition,
+                new Point(0.5, 0.5),
+                () => RunTransactionAsync(themeCard.Manifest, opts, $"{themeCard.Name} applied"));
+        }
+        else
+        {
+            RunTransactionAsync(themeCard.Manifest, opts, $"{themeCard.Name} applied");
+        }
     }
 
     private void ApplyAppearanceOnly()
@@ -2299,6 +2407,11 @@ public sealed class PersonalizationViewModel : ObservableObject
         st.KeepRunningInTray = _keepRunningInTray;
         st.AutoPauseInGames = _autoPauseInGames;
         st.CustomStartMenuEnabled = _customStartMenuEnabled;
+        st.StartMenuHookWinKey = _startMenuHookWinKey;
+        st.StartMenuLayout = _startMenuLayout;
+        st.StartMenuOpacity = _startMenuOpacity;
+        st.StartMenuShowQuickFolders = _startMenuShowQuickFolders;
+        st.StartMenuShowAllApps = _startMenuShowAllApps;
         st.PinnedDockApps = PinnedDockApps.Select(a => a.Clone()).ToList();
         st.Widgets = _widgetConfig;
         _manager.SaveUserState(st);
