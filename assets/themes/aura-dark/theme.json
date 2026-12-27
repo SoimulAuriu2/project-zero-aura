@@ -1,0 +1,49 @@
+{
+  "schemaVersion": "1.0",
+  "id": "aura-dark",
+  "name": "Aura Dark",
+  "version": "1.0.0",
+  "author": "Zero Aura Design Team",
+  "description": "Deep graphite canvas, dark slate translucent surfaces, balanced contrast, and muted ice-blue accents. The flagship theme.",
+  "tagline": "A refined Windows experience, designed around you.",
+  "appearanceMode": "Dark",
+  "supportedWindowsMinBuild": 22000,
+  "palette": {
+    "canvas": "#121418",
+    "surface": "#1A1D24",
+    "elevated": "#222630",
+    "sidebar": "#15181E",
+    "borderHairline": "#2B303C",
+    "borderStrong": "#3C4354",
+    "inkPrimary": "#F2F4F8",
+    "inkSecondary": "#9EA6B8",
+    "inkMuted": "#8A92A6",
+    "accentPrimary": "#82ACD9",
+    "accentHover": "#97BCE3",
+    "accentSoft": "#1E2938",
+    "accentHighlight": "#6A96C4",
+    "onAccentInk": "#0F1217",
+    "success": "#4CC38A",
+    "warning": "#E5B454",
+    "danger": "#E57382",
+    "translucentSurface": "#CC1A1D24"
+  },
+  "assets": {
+    "desktopWallpaper4K": "wallpapers\/4k\/aura-dark-obsidian-veil.png",
+    "desktopWallpaperLaptop": "wallpapers\/laptop\/aura-dark-obsidian-veil.png",
+    "lockScreenWallpaper": "wallpapers\/lockscreen\/lockscreen-aura-dark.png",
+    "previewImage": "themes\/aura-dark\/preview.png",
+    "userAvatar": "brand\/user-avatar-dark.png",
+    "iconPackDirectory": "icons\/aura-default",
+    "soundPackManifest": "sounds\/soundpack.json",
+    "cursorScheme": "Windows Default"
+  },
+  "preferences": {
+    "defaultTaskbarStyle": "MinimalTranslucent",
+    "enableTransparency": true,
+    "cornerRadius": 12,
+    "enableSounds": true,
+    "iconMode": "ZeroAura"
+  },
+  "requiredOptionalComponents": [ ]
+}

@@ -1,0 +1,49 @@
+{
+  "schemaVersion": "1.0",
+  "id": "aura-lavender",
+  "name": "Aura Lavender",
+  "version": "1.0.0",
+  "author": "Zero Aura Design Team",
+  "description": "Soft pearl and white surfaces paired with silver details, subtle purple atmospheric light, and muted lavender accents.",
+  "tagline": "A refined Windows experience, designed around you.",
+  "appearanceMode": "Light",
+  "supportedWindowsMinBuild": 22000,
+  "palette": {
+    "canvas": "#F6F4FA",
+    "surface": "#FCFBFD",
+    "elevated": "#FFFFFF",
+    "sidebar": "#EFEBF6",
+    "borderHairline": "#E2DCEB",
+    "borderStrong": "#C9C1D9",
+    "inkPrimary": "#1F1B29",
+    "inkSecondary": "#564F68",
+    "inkMuted": "#645B78",
+    "accentPrimary": "#6E5E9C",
+    "accentHover": "#5C4D87",
+    "accentSoft": "#EEE9F8",
+    "accentHighlight": "#9B8CC4",
+    "onAccentInk": "#FFFFFF",
+    "success": "#2E7D5B",
+    "warning": "#9A6712",
+    "danger": "#B83B4B",
+    "translucentSurface": "#D9FCFBFD"
+  },
+  "assets": {
+    "desktopWallpaper4K": "wallpapers\/4k\/aura-lavender-silk.png",
+    "desktopWallpaperLaptop": "wallpapers\/laptop\/aura-lavender-silk.png",
+    "lockScreenWallpaper": "wallpapers\/lockscreen\/lockscreen-aura-lavender.png",
+    "previewImage": "themes\/aura-lavender\/preview.png",
+    "userAvatar": "brand\/user-avatar-lavender.png",
+    "iconPackDirectory": "icons\/aura-default",
+    "soundPackManifest": "sounds\/soundpack.json",
+    "cursorScheme": "Windows Default"
+  },
+  "preferences": {
+    "defaultTaskbarStyle": "MinimalTranslucent",
+    "enableTransparency": true,
+    "cornerRadius": 12,
+    "enableSounds": true,
+    "iconMode": "ZeroAura"
+  },
+  "requiredOptionalComponents": [ ]
+}

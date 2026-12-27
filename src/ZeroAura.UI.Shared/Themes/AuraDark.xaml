@@ -1,0 +1,50 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:po="http://schemas.microsoft.com/winfx/2006/xaml/presentation/options"
+                    xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+                    mc:Ignorable="po">
+    <!-- Aura Dark (Flagship): Deep Graphite, Dark Slate, Muted Ice Blue -->
+    <Color x:Key="AuraCanvasColor">#121418</Color>
+    <Color x:Key="AuraSurfaceColor">#1A1D24</Color>
+    <Color x:Key="AuraElevatedColor">#222630</Color>
+    <Color x:Key="AuraSidebarColor">#15181E</Color>
+    <Color x:Key="AuraBorderHairlineColor">#2B303C</Color>
+    <Color x:Key="AuraBorderStrongColor">#3C4354</Color>
+    <Color x:Key="AuraInkPrimaryColor">#F2F4F8</Color>
+    <Color x:Key="AuraInkSecondaryColor">#9EA6B8</Color>
+    <Color x:Key="AuraInkMutedColor">#8A92A6</Color>
+    <Color x:Key="AuraAccentColor">#82ACD9</Color>
+    <Color x:Key="AuraAccentHoverColor">#97BCE3</Color>
+    <Color x:Key="AuraAccentSoftColor">#1E2938</Color>
+    <Color x:Key="AuraAccentHighlightColor">#6A96C4</Color>
+    <Color x:Key="AuraOnAccentInkColor">#0F1217</Color>
+    <Color x:Key="AuraSuccessColor">#4CC38A</Color>
+    <Color x:Key="AuraWarningColor">#E5B454</Color>
+    <Color x:Key="AuraDangerColor">#E57382</Color>
+    <Color x:Key="AuraTranslucentSurfaceColor">#CC1A1D24</Color>
+    <Color x:Key="AuraControlHoverColor">#282D3A</Color>
+    <Color x:Key="AuraScrollThumbColor">#353C4D</Color>
+    <Color x:Key="AuraScrollThumbHoverColor">#4E576E</Color>
+
+    <SolidColorBrush x:Key="AuraCanvasBrush" po:Freeze="True" Color="{StaticResource AuraCanvasColor}" />
+    <SolidColorBrush x:Key="AuraSurfaceBrush" po:Freeze="True" Color="{StaticResource AuraSurfaceColor}" />
+    <SolidColorBrush x:Key="AuraElevatedBrush" po:Freeze="True" Color="{StaticResource AuraElevatedColor}" />
+    <SolidColorBrush x:Key="AuraSidebarBrush" po:Freeze="True" Color="{StaticResource AuraSidebarColor}" />
+    <SolidColorBrush x:Key="AuraBorderHairlineBrush" po:Freeze="True" Color="{StaticResource AuraBorderHairlineColor}" />
+    <SolidColorBrush x:Key="AuraBorderStrongBrush" po:Freeze="True" Color="{StaticResource AuraBorderStrongColor}" />
+    <SolidColorBrush x:Key="AuraInkPrimaryBrush" po:Freeze="True" Color="{StaticResource AuraInkPrimaryColor}" />
+    <SolidColorBrush x:Key="AuraInkSecondaryBrush" po:Freeze="True" Color="{StaticResource AuraInkSecondaryColor}" />
+    <SolidColorBrush x:Key="AuraInkMutedBrush" po:Freeze="True" Color="{StaticResource AuraInkMutedColor}" />
+    <SolidColorBrush x:Key="AuraAccentBrush" po:Freeze="True" Color="{StaticResource AuraAccentColor}" />
+    <SolidColorBrush x:Key="AuraAccentHoverBrush" po:Freeze="True" Color="{StaticResource AuraAccentHoverColor}" />
+    <SolidColorBrush x:Key="AuraAccentSoftBrush" po:Freeze="True" Color="{StaticResource AuraAccentSoftColor}" />
+    <SolidColorBrush x:Key="AuraAccentHighlightBrush" po:Freeze="True" Color="{StaticResource AuraAccentHighlightColor}" />
+    <SolidColorBrush x:Key="AuraOnAccentInkBrush" po:Freeze="True" Color="{StaticResource AuraOnAccentInkColor}" />
+    <SolidColorBrush x:Key="AuraSuccessBrush" po:Freeze="True" Color="{StaticResource AuraSuccessColor}" />
+    <SolidColorBrush x:Key="AuraWarningBrush" po:Freeze="True" Color="{StaticResource AuraWarningColor}" />
+    <SolidColorBrush x:Key="AuraDangerBrush" po:Freeze="True" Color="{StaticResource AuraDangerColor}" />
+    <SolidColorBrush x:Key="AuraTranslucentSurfaceBrush" po:Freeze="True" Color="{StaticResource AuraTranslucentSurfaceColor}" />
+    <SolidColorBrush x:Key="AuraControlHoverBrush" po:Freeze="True" Color="{StaticResource AuraControlHoverColor}" />
+    <SolidColorBrush x:Key="AuraScrollThumbBrush" po:Freeze="True" Color="{StaticResource AuraScrollThumbColor}" />
+    <SolidColorBrush x:Key="AuraScrollThumbHoverBrush" po:Freeze="True" Color="{StaticResource AuraScrollThumbHoverColor}" />
+</ResourceDictionary>

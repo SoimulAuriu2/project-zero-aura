@@ -1,0 +1,47 @@
+{
+  "schemaVersion": "2.0",
+  "schemeName": "ZeroAura",
+  "displayName": "Zero Aura",
+  "version": "2.0.0",
+  "sampleRateHz": 44100,
+  "bitDepth": 16,
+  "channels": 2,
+  "events": [
+    {
+      "windowsEvent": "WindowsLogon",
+      "displayName": "Aura Welcome",
+      "fileName": "aura-welcome.wav",
+      "durationMs": 850
+    },
+    {
+      "windowsEvent": "Notification.Default",
+      "displayName": "Notification",
+      "fileName": "aura-notify.wav",
+      "durationMs": 380
+    },
+    {
+      "windowsEvent": "SystemHand",
+      "displayName": "Error Alert",
+      "fileName": "aura-error.wav",
+      "durationMs": 320
+    },
+    {
+      "windowsEvent": "Notification.Reminder",
+      "displayName": "Reminder",
+      "fileName": "aura-reminder.wav",
+      "durationMs": 480
+    },
+    {
+      "windowsEvent": "DeviceConnect",
+      "displayName": "Device Connected",
+      "fileName": "aura-device-connect.wav",
+      "durationMs": 320
+    },
+    {
+      "windowsEvent": "DeviceDisconnect",
+      "displayName": "Device Disconnected",
+      "fileName": "aura-device-disconnect.wav",
+      "durationMs": 320
+    }
+  ]
+}

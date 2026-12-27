@@ -1,0 +1,7 @@
+{
+  "schemaVersion": "1.0",
+  "schemes": [
+    { "id": "AuraDark", "name": "Aura Dark", "folder": "cursors/aura-dark" },
+    { "id": "AuraLight", "name": "Aura Light", "folder": "cursors/aura-light" }
+  ]
+}

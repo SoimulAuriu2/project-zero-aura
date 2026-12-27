@@ -1,0 +1,2144 @@
+using System.Collections.ObjectModel;
+using System.Diagnostics;
+using System.Windows;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using Microsoft.Win32;
+using ZeroAura.Core.Design;
+using ZeroAura.Core.Models;
+using ZeroAura.Personalization.Helpers;
+using ZeroAura.ThemeEngine.Models;
+using ZeroAura.ThemeEngine.Services;
+using ZeroAura.UI.Shared.Helpers;
+
+namespace ZeroAura.Personalization.ViewModels;
+
+public sealed class ThemeCardViewModel : ObservableObject
+{
+    private bool _isSelected;
+    private bool _isApplied;
+
+    public ThemeCardViewModel(AuraThemeManifest manifest, string assetsRoot)
+    {
+        Manifest = manifest;
+        string previewPath = Path.Combine(assetsRoot, manifest.Assets.PreviewImage.Replace('/', Path.DirectorySeparatorChar));
+        PreviewImage = AssetLocator.LoadBitmap(previewPath, 560);
+        WallpaperFullPath = Path.Combine(assetsRoot, manifest.Assets.DesktopWallpaperLaptop.Replace('/', Path.DirectorySeparatorChar));
+        Wallpaper4KPath = Path.Combine(assetsRoot, manifest.Assets.DesktopWallpaper4K.Replace('/', Path.DirectorySeparatorChar));
+
+        CanvasBrush = FreezeBrush(manifest.Palette.Canvas);
+        SurfaceBrush = FreezeBrush(manifest.Palette.Surface);
+        AccentBrush = FreezeBrush(manifest.Palette.AccentPrimary);
+    }
+
+    public AuraThemeManifest Manifest { get; }
+    public string Id => Manifest.Id;
+    public string Name => Manifest.Name;
+    public string Description => Manifest.Description;
+    public string AppearanceMode => Manifest.AppearanceMode;
+    public BitmapImage? PreviewImage { get; }
+    public string WallpaperFullPath { get; }
+    public string Wallpaper4KPath { get; }
+    public SolidColorBrush CanvasBrush { get; }
+    public SolidColorBrush SurfaceBrush { get; }
+    public SolidColorBrush AccentBrush { get; }
+    public bool IsSelected { get => _isSelected; set => SetProperty(ref _isSelected, value); }
+    public bool IsApplied { get => _isApplied; set => SetProperty(ref _isApplied, value); }
+
+    private static SolidColorBrush FreezeBrush(string hex)
+    {
+        var obj = ColorConverter.ConvertFromString(hex);
+        var b = new SolidColorBrush(obj is Color c ? c : Colors.Gray);
+        b.Freeze();
+        return b;
+    }
+}
+
+public sealed class AccentSwatchViewModel : ObservableObject
+{
+    private bool _isSelected;
+    public AccentSwatchViewModel(string id, string name, string lightHex, string darkHex)
+    {
+        Id = id; Name = name; LightHex = lightHex; DarkHex = darkHex;
+        LightBrush = Freeze(lightHex); DarkBrush = Freeze(darkHex);
+    }
+    public string Id { get; }
+    public string Name { get; }
+    public string LightHex { get; }
+    public string DarkHex { get; }
+    public SolidColorBrush LightBrush { get; }
+    public SolidColorBrush DarkBrush { get; }
+    public bool IsSelected { get => _isSelected; set => SetProperty(ref _isSelected, value); }
+    private static SolidColorBrush Freeze(string hex)
+    {
+        var obj = ColorConverter.ConvertFromString(hex);
+        var b = new SolidColorBrush(obj is Color c ? c : Colors.SteelBlue);
+        b.Freeze(); return b;
+    }
+}
+
+public sealed class IconTintSwatchViewModel : ObservableObject
+{
+    private bool _isSelected;
+    public IconTintSwatchViewModel(string id, string name, string hex)
+    {
+        Id = id; Name = name; Hex = hex;
+        SwatchBrush = string.Equals(hex, "Default", StringComparison.OrdinalIgnoreCase)
+            ? FreezeLinear()
+            : FreezeSolid(hex);
+    }
+    public string Id { get; }
+    public string Name { get; }
+    public string Hex { get; }
+    public Brush SwatchBrush { get; }
+    public bool IsSelected { get => _isSelected; set => SetProperty(ref _isSelected, value); }
+
+    private static Brush FreezeSolid(string hex)
+    {
+        var obj = ColorConverter.ConvertFromString(hex);
+        var b = new SolidColorBrush(obj is Color c ? c : Colors.SteelBlue);
+        b.Freeze(); return b;
+    }
+
+    private static Brush FreezeLinear()
+    {
+        var b = new LinearGradientBrush(Color.FromRgb(0x66, 0x90, 0xBE), Color.FromRgb(0x31, 0x4E, 0x70), 45);
+        b.Freeze(); return b;
+    }
+}
+
+public sealed class WallpaperItemViewModel : ObservableObject
+{
+    private bool _isSelected;
+    public WallpaperItemViewModel(WallpaperEntry entry, string assetsRoot)
+    {
+        Entry = entry;
+        FullPath4K = Path.Combine(assetsRoot, entry.Path4K.Replace('/', Path.DirectorySeparatorChar));
+        FullPathLaptop = Path.Combine(assetsRoot, entry.PathLaptop.Replace('/', Path.DirectorySeparatorChar));
+        ThumbnailPath = Path.Combine(assetsRoot, entry.ThumbnailPath.Replace('/', Path.DirectorySeparatorChar));
+        Thumbnail = AssetLocator.LoadBitmap(ThumbnailPath, 420);
+    }
+    public WallpaperEntry Entry { get; }
+    public string Id => Entry.Id;
+    public string Name => Entry.Name;
+    public string Category => Entry.Category;
+    public string Description => Entry.Description;
+    public bool IsLockScreen => Entry.IsLockScreen;
+    public string FullPath4K { get; }
+    public string FullPathLaptop { get; }
+    public string ThumbnailPath { get; }
+    public BitmapImage? Thumbnail { get; }
+    public bool IsSelected { get => _isSelected; set => SetProperty(ref _isSelected, value); }
+}
+
+public sealed class IconPreviewItemViewModel : ObservableObject
+{
+    private BitmapSource? _image;
+
+    public IconPreviewItemViewModel(IconEntry entry, string icoPath)
+    {
+        Key = entry.Key;
+        Category = entry.Category;
+        Description = entry.Description;
+        IcoPath = icoPath;
+        DisplayLabel = FormatShortIconLabel(entry.Key);
+        _image = IconTintApplier.RenderPreviewBitmap(icoPath, "Default", 64);
+    }
+
+    public string Key { get; }
+    public string DisplayLabel { get; }
+    public string Category { get; }
+    public string Description { get; }
+    public string IcoPath { get; }
+    public BitmapSource? Image { get => _image; private set => SetProperty(ref _image, value); }
+
+    public void RefreshForMode(AuraIconMode mode, string? tintHex, string? projectZeroIconsDir)
+    {
+        if (mode == AuraIconMode.WindowsDefault)
+        {
+            Image = NativeStockIconExtractor.GetStockIcon(Key) ?? IconTintApplier.RenderPreviewBitmap(IcoPath, "Default", 64);
+            return;
+        }
+
+        if (mode == AuraIconMode.Mixed)
+        {
+            if (string.Equals(Category, "File", StringComparison.OrdinalIgnoreCase))
+            {
+                Image = NativeStockIconExtractor.GetStockIcon(Key) ?? IconTintApplier.RenderPreviewBitmap(IcoPath, "Default", 64);
+            }
+            else
+            {
+                Image = IconTintApplier.RenderPreviewBitmap(IcoPath, tintHex, 64);
+            }
+            return;
+        }
+
+        if (mode == AuraIconMode.ProjectZeroSync)
+        {
+            if (!string.IsNullOrWhiteSpace(projectZeroIconsDir) && Directory.Exists(projectZeroIconsDir))
+            {
+                string fileName = Path.GetFileName(IcoPath);
+                string pzPath = Path.Combine(projectZeroIconsDir, fileName);
+                if (File.Exists(pzPath))
+                {
+                    Image = IconTintApplier.RenderPreviewBitmap(pzPath, tintHex, 64);
+                    return;
+                }
+            }
+            // Honest fallback when Project Zero isn't installed on this PC
+            Image = NativeStockIconExtractor.GetStockIcon(Key) ?? IconTintApplier.RenderPreviewBitmap(IcoPath, "Default", 64);
+            return;
+        }
+
+        Image = IconTintApplier.RenderPreviewBitmap(IcoPath, tintHex, 64);
+    }
+
+    public void RefreshTint(string? tintHex) => RefreshForMode(AuraIconMode.ZeroAura, tintHex, null);
+
+    private static string FormatShortIconLabel(string key) => key switch
+    {
+        "recycle-empty" => "bin empty",
+        "recycle-full" => "bin full",
+        "control-panel" => "control",
+        "shortcut-overlay" => "shortcut",
+        "uac-shield" => "uac shield",
+        "folder-desktop" => "desktop",
+        "folder-documents" => "documents",
+        "folder-downloads" => "downloads",
+        "folder-pictures" => "pictures",
+        "folder-music" => "music",
+        "folder-videos" => "videos",
+        "folder-favorites" => "favorites",
+        "drive-network" => "net drive",
+        "drive-fixed" => "fixed disk",
+        "drive-os" => "os drive",
+        "drive-usb" => "usb drive",
+        _ => key.Replace("file-", "").Replace('-', ' ')
+    };
+}
+
+public sealed class SoundEventViewModel
+{
+    public SoundEventViewModel(SoundEventEntry entry, string fullWavPath)
+    {
+        WindowsEvent = entry.WindowsEvent;
+        DisplayName = entry.DisplayName;
+        DurationLabel = $"{entry.DurationMs} ms";
+        FullWavPath = fullWavPath;
+    }
+    public string WindowsEvent { get; }
+    public string DisplayName { get; }
+    public string DurationLabel { get; }
+    public string FullWavPath { get; }
+}
+
+public sealed class SnapshotItemViewModel
+{
+    public SnapshotItemViewModel(RestorationSnapshot snapshot)
+    {
+        SnapshotId = snapshot.SnapshotId;
+        ThemeId = snapshot.ThemeId;
+        Description = snapshot.Description;
+        Summary = $"{snapshot.RegistryBackups.Count} settings, {snapshot.InstalledFiles.Count} files";
+        CreatedDisplay = DateTimeOffset.TryParse(snapshot.CreatedUtc, out var dt)
+            ? dt.ToLocalTime().ToString("MMM d, HH:mm:ss")
+            : snapshot.CreatedUtc;
+    }
+    public string SnapshotId { get; }
+    public string ThemeId { get; }
+    public string Description { get; }
+    public string Summary { get; }
+    public string CreatedDisplay { get; }
+}
+
+public sealed class PresetCardViewModel
+{
+    public PresetCardViewModel(PresetEntry entry)
+    {
+        Entry = entry;
+        PreviewImage = AssetLocator.LoadBitmapFromBytes(entry.PreviewBytes, 520);
+        AccentBrush = Freeze(entry.Manifest.AccentHex);
+        string tintLabel = string.Equals(entry.Manifest.IconTintHex, "Default", StringComparison.OrdinalIgnoreCase)
+            ? "default tint"
+            : $"{entry.Manifest.IconTintHex} tint";
+        string tbLabel = entry.Manifest.Taskbar?.Style switch
+        {
+            nameof(AuraTaskbarStyle.FloatingDock) => "Floating dock",
+            nameof(AuraTaskbarStyle.Classic) => "Classic taskbar",
+            _ => "Centered taskbar"
+        };
+        SpecLine = $"{entry.Manifest.AppearanceMode}, {tintLabel}, {entry.Manifest.CursorScheme} cursor, {tbLabel}";
+    }
+
+    public PresetEntry Entry { get; }
+    public AuraPresetManifest Manifest => Entry.Manifest;
+    public string Name => Manifest.Name;
+    public string Author => string.IsNullOrWhiteSpace(Manifest.Author) ? "Community" : Manifest.Author;
+    public string Description => Manifest.Description;
+    public string ArchivePath => Entry.ArchivePath;
+    public bool IsPersonal => string.Equals(Manifest.Source, "Personal", StringComparison.OrdinalIgnoreCase);
+    public BitmapImage? PreviewImage { get; }
+    public SolidColorBrush AccentBrush { get; }
+    public string SpecLine { get; }
+
+    private static SolidColorBrush Freeze(string hex)
+    {
+        try
+        {
+            var obj = ColorConverter.ConvertFromString(hex);
+            var b = new SolidColorBrush(obj is Color c ? c : Colors.SteelBlue);
+            b.Freeze(); return b;
+        }
+        catch { return Brushes.SteelBlue; }
+    }
+}
+
+public sealed class PersonalizationViewModel : ObservableObject
+{
+    private readonly ThemeTransactionManager _manager;
+    private readonly ThemeCatalogService _catalog;
+    private readonly ProjectZeroSyncService _sync;
+    private readonly SnapshotRepository _snapshots;
+    private readonly AuraDiagnosticsLogger _logger;
+    private readonly AuraPaths _paths;
+    private readonly PresetService _presets;
+
+    private readonly List<WallpaperItemViewModel> _allWallpapers = new();
+
+    private int _selectedNavIndex;
+    private ProjectZeroHarmonyStatus _harmony = new();
+    private ThemeCardViewModel? _selectedTheme;
+    private string _appliedThemeId = "aura-dark";
+    private AuraAppearanceMode _selectedAppearanceMode = AuraAppearanceMode.Dark;
+    private bool _enableWindowsTransparency = true;
+    private AuraBackdropMode _selectedBackdropMode = AuraBackdropMode.Mica;
+    private string _selectedAccentHex = "#82ACD9";
+    private string _customAccentHex = "#82ACD9";
+    private bool _reducedMotion;
+    private bool _reducedTransparency;
+    private string _selectedWallpaperCategory = "All";
+    private WallpaperItemViewModel? _selectedWallpaper;
+    private string _customWallpaperPath = string.Empty;
+    private AuraWallpaperTransition _selectedTransition = AuraWallpaperTransition.Grow;
+    private bool _animateDesktopOnWallpaperSwitch = true;
+    private AuraIconMode _selectedIconMode = AuraIconMode.ZeroAura;
+    private string _selectedIconTintHex = "Default";
+    private string _customIconTintHex = "Default";
+    private bool _restartExplorerForIcons = true;
+    private string _selectedCursorScheme = "WindowsDefault";
+    private string _selectedFontFamily = "Segoe UI Variable Display, Segoe UI";
+    private bool _enableSounds = true;
+    private AuraTaskbarStyle _selectedTaskbarStyle = AuraTaskbarStyle.MinimalTranslucent;
+    private bool _taskbarHideSearch = true;
+    private bool _taskbarHideTaskView = true;
+    private bool _taskbarHideWidgets = true;
+    private bool _floatingDockEnabled;
+    private bool _autoHideNativeTaskbar = true;
+    private bool _launchAtStartup;
+    private bool _keepRunningInTray = true;
+    private bool _autoPauseInGames = true;
+    private bool _isInitializing = true;
+    private bool _applyLockScreenBranding;
+    private string _widgetOpacityPercentText = "88";
+    private AuraWidgetConfig _widgetConfig = new();
+    private string _selectedPresetTab = "Community";
+    private string _newPresetName = string.Empty;
+    private string _newPresetAuthor = Environment.UserName;
+    private string _newPresetDescription = string.Empty;
+    private bool _isBusy;
+    private int _progressPercent;
+    private string _progressLabel = string.Empty;
+    private string _dryRunPreviewText = string.Empty;
+    private bool _isConfirmingReset;
+    private string _toastMessage = string.Empty;
+    private bool _toastIsError;
+    private bool _isToastVisible;
+    private string _currentHeroWallpaperPath = string.Empty;
+
+    public event Action<string, bool, bool>? ThemeVisualSwapRequested;
+    public event Action<string, AuraWallpaperTransition, Point>? PreviewWallpaperRequested;
+    public event Action<string?, string, AuraWallpaperTransition, Point, Action>? DesktopWallpaperTransitionRequested;
+    public event Action<string, bool>? ToastRequested;
+    public event Action<string>? FontFamilyChanged;
+    public event Action<AuraWidgetConfig>? WidgetsChanged;
+    public event Action<bool, bool>? FloatingDockChanged;
+    public event Action<bool>? AutoPauseInGamesChanged;
+    public event Action<IList<AuraDockAppItem>>? PinnedDockAppsChanged;
+    public event Action<string>? LiveAccentPreviewRequested;
+
+    public PersonalizationViewModel(
+        ThemeTransactionManager manager,
+        ThemeCatalogService catalog,
+        ProjectZeroSyncService sync,
+        SnapshotRepository snapshots,
+        AuraDiagnosticsLogger logger,
+        AuraPaths paths,
+        PresetService presets)
+    {
+        _manager = manager;
+        _catalog = catalog;
+        _sync = sync;
+        _snapshots = snapshots;
+        _logger = logger;
+        _paths = paths;
+        _presets = presets;
+
+        SyncLiveStateCommand = new RelayCommand(RefreshHarmonyAndState);
+        OpenProjectZeroControlCommand = new RelayCommand(LaunchProjectZeroControl, () => CanLaunchProjectZeroControl);
+        PreviewThemeCommand = new RelayCommand<ThemeCardViewModel>(t => { if (t != null) SelectAndPreviewTheme(t, new Point(0.5, 0.5)); });
+        ApplySelectedThemeCommand = new RelayCommand(() => ApplyFullTheme(SelectedTheme), () => !IsBusy && SelectedTheme != null);
+        QuickToggleLightDarkCommand = new RelayCommand(QuickToggleLightDark, () => !IsBusy);
+        NextWallpaperCommand = new RelayCommand(CycleNextWallpaper, () => !IsBusy && _allWallpapers.Count > 1);
+        SelectAccentCommand = new RelayCommand<AccentSwatchViewModel>(SelectAccentPreset);
+        ApplyAppearanceCommand = new RelayCommand(ApplyAppearanceOnly, () => !IsBusy);
+        ApplyCursorsCommand = new RelayCommand(ApplyCursorsOnly, () => !IsBusy);
+        BrowseCustomWallpaperCommand = new RelayCommand(BrowseCustomWallpaper);
+        SelectWallpaperCommand = new RelayCommand<WallpaperItemViewModel>(w => { if (w != null) SelectAndPreviewWallpaper(w, new Point(0.5, 0.5)); });
+        ApplySelectedWallpaperCommand = new RelayCommand(() => ApplyWallpaperOnly(new Point(0.5, 0.5)), () => !IsBusy);
+        SelectTransitionCommand = new RelayCommand<string>(SelectTransitionByName);
+        ReplayWallpaperTransitionCommand = new RelayCommand(ReplayWallpaperTransition);
+        LaunchFirstRunWizardCommand = new RelayCommand(LaunchFirstRunWizard);
+        SelectIconModeCommand = new RelayCommand<string>(SelectIconModeByName);
+        SelectIconTintCommand = new RelayCommand<IconTintSwatchViewModel>(SelectIconTintPreset);
+        MatchAccentToIconTintCommand = new RelayCommand(() => SelectedIconTintHex = SelectedAccentHex);
+        ApplyIconModeCommand = new RelayCommand(ApplyIconsOnly, () => !IsBusy);
+        RestartAsAdminCommand = new RelayCommand(RestartAsAdministrator);
+        AuditionSoundCommand = new RelayCommand<SoundEventViewModel>(s => { if (s != null) AssetLocator.PlaySoundWav(s.FullWavPath); });
+        ApplySoundSettingsCommand = new RelayCommand(ApplySoundsOnly, () => !IsBusy);
+        SelectTaskbarStyleCommand = new RelayCommand<string>(SelectTaskbarStyleByName);
+        ApplyTaskbarStyleCommand = new RelayCommand(ApplyTaskbarOnly, () => !IsBusy);
+        ResetWidgetPositionsCommand = new RelayCommand(ResetWidgetPositions);
+        ToggleWidgetByKeyCommand = new RelayCommand<string>(ToggleWidgetByKey);
+        AddDockAppCommand = new RelayCommand(AddDockAppFromDialog);
+        RemoveDockAppCommand = new RelayCommand<AuraDockAppItem>(RemoveDockApp);
+        ResetDockAppsCommand = new RelayCommand(ResetDockAppsToDefaults);
+        SyncWindowsDockAppsCommand = new RelayCommand(SyncWindowsDockApps);
+        SavePersonalPresetCommand = new RelayCommand(SaveCurrentAsPersonalPreset, () => !string.IsNullOrWhiteSpace(NewPresetName));
+        ImportPresetCommand = new RelayCommand(ImportPresetFromFile);
+        ApplyPresetCommand = new RelayCommand<PresetCardViewModel>(ApplyPresetCard, p => p != null && !IsBusy);
+        ExportPresetCommand = new RelayCommand<PresetCardViewModel>(ExportPresetCard);
+        ClonePresetToPersonalCommand = new RelayCommand<PresetCardViewModel>(CloneCommunityPreset);
+        DeletePresetCommand = new RelayCommand<PresetCardViewModel>(DeletePersonalPreset);
+        PreviewDryRunCommand = new RelayCommand(RunDryRunPreview, () => SelectedTheme != null);
+        RestoreLatestSnapshotCommand = new RelayCommand(RestoreLatest, () => !IsBusy && Snapshots.Count > 0);
+        RestoreSnapshotCommand = new RelayCommand<SnapshotItemViewModel>(s => { if (s != null) RestoreSpecific(s.SnapshotId); });
+        RequestResetConfirmCommand = new RelayCommand(() => IsConfirmingReset = true);
+        CancelResetConfirmCommand = new RelayCommand(() => IsConfirmingReset = false);
+        ConfirmResetDefaultsCommand = new RelayCommand(ResetToDefaults, () => !IsBusy);
+        OpenLogsFolderCommand = new RelayCommand(OpenLogsFolder);
+        RefreshSnapshotsCommand = new RelayCommand(RefreshSnapshots);
+
+        LoadCatalogsAndState();
+    }
+
+    public ObservableCollection<ThemeCardViewModel> Themes { get; } = new();
+    public ObservableCollection<AccentSwatchViewModel> AccentPresets { get; } = new();
+    public ObservableCollection<IconTintSwatchViewModel> IconTintPresets { get; } = new();
+    public ObservableCollection<WallpaperItemViewModel> FilteredWallpapers { get; } = new();
+    public ObservableCollection<IconPreviewItemViewModel> IconPreviews { get; } = new();
+    public ObservableCollection<SoundEventViewModel> SoundEvents { get; } = new();
+    public ObservableCollection<SnapshotItemViewModel> Snapshots { get; } = new();
+    public ObservableCollection<PresetCardViewModel> PersonalPresets { get; } = new();
+    public ObservableCollection<PresetCardViewModel> CommunityPresets { get; } = new();
+    public ObservableCollection<AuraDockAppItem> PinnedDockApps { get; } = new();
+    public ObservableCollection<string> DiagnosticsLogLines { get; } = new();
+
+    public IReadOnlyList<string> FontChoices { get; } =
+    [
+        "Segoe UI Variable Display, Segoe UI",
+        "Segoe UI Variable Text, Segoe UI",
+        "Segoe UI",
+        "Bahnschrift",
+        "Cascadia Mono, Consolas"
+    ];
+
+    public RelayCommand SyncLiveStateCommand { get; }
+    public RelayCommand OpenProjectZeroControlCommand { get; }
+    public RelayCommand<ThemeCardViewModel> PreviewThemeCommand { get; }
+    public RelayCommand ApplySelectedThemeCommand { get; }
+    public RelayCommand QuickToggleLightDarkCommand { get; }
+    public RelayCommand NextWallpaperCommand { get; }
+    public RelayCommand<AccentSwatchViewModel> SelectAccentCommand { get; }
+    public RelayCommand ApplyAppearanceCommand { get; }
+    public RelayCommand ApplyCursorsCommand { get; }
+    public RelayCommand BrowseCustomWallpaperCommand { get; }
+    public RelayCommand<WallpaperItemViewModel> SelectWallpaperCommand { get; }
+    public RelayCommand ApplySelectedWallpaperCommand { get; }
+    public RelayCommand<string> SelectTransitionCommand { get; }
+    public RelayCommand ReplayWallpaperTransitionCommand { get; }
+    public RelayCommand LaunchFirstRunWizardCommand { get; }
+    public RelayCommand<string> SelectIconModeCommand { get; }
+    public RelayCommand<IconTintSwatchViewModel> SelectIconTintCommand { get; }
+    public RelayCommand MatchAccentToIconTintCommand { get; }
+    public RelayCommand ApplyIconModeCommand { get; }
+    public RelayCommand RestartAsAdminCommand { get; }
+    public RelayCommand<SoundEventViewModel> AuditionSoundCommand { get; }
+    public RelayCommand ApplySoundSettingsCommand { get; }
+    public RelayCommand<string> SelectTaskbarStyleCommand { get; }
+    public RelayCommand ApplyTaskbarStyleCommand { get; }
+    public RelayCommand ResetWidgetPositionsCommand { get; }
+    public RelayCommand<string> ToggleWidgetByKeyCommand { get; }
+    public RelayCommand AddDockAppCommand { get; }
+    public RelayCommand<AuraDockAppItem> RemoveDockAppCommand { get; }
+    public RelayCommand ResetDockAppsCommand { get; }
+    public RelayCommand SyncWindowsDockAppsCommand { get; }
+    public RelayCommand SavePersonalPresetCommand { get; }
+    public RelayCommand ImportPresetCommand { get; }
+    public RelayCommand<PresetCardViewModel> ApplyPresetCommand { get; }
+    public RelayCommand<PresetCardViewModel> ExportPresetCommand { get; }
+    public RelayCommand<PresetCardViewModel> ClonePresetToPersonalCommand { get; }
+    public RelayCommand<PresetCardViewModel> DeletePresetCommand { get; }
+    public RelayCommand PreviewDryRunCommand { get; }
+    public RelayCommand RestoreLatestSnapshotCommand { get; }
+    public RelayCommand<SnapshotItemViewModel> RestoreSnapshotCommand { get; }
+    public RelayCommand RequestResetConfirmCommand { get; }
+    public RelayCommand CancelResetConfirmCommand { get; }
+    public RelayCommand ConfirmResetDefaultsCommand { get; }
+    public RelayCommand OpenLogsFolderCommand { get; }
+    public RelayCommand RefreshSnapshotsCommand { get; }
+
+    public int SelectedNavIndex { get => _selectedNavIndex; set => SetProperty(ref _selectedNavIndex, value); }
+
+    public ProjectZeroHarmonyStatus Harmony
+    {
+        get => _harmony;
+        private set
+        {
+            if (SetProperty(ref _harmony, value))
+            {
+                OnPropertyChanged(nameof(IsProjectZeroInstalled));
+                OnPropertyChanged(nameof(CanLaunchProjectZeroControl));
+                OnPropertyChanged(nameof(ProjectZeroBadgeText));
+                OnPropertyChanged(nameof(ProjectZeroDetailText));
+                OnPropertyChanged(nameof(WindowsVersionText));
+                OnPropertyChanged(nameof(LiveSystemSummary));
+                OnPropertyChanged(nameof(IsNotElevated));
+                OpenProjectZeroControlCommand.RaiseCanExecuteChanged();
+            }
+        }
+    }
+
+    public bool IsProjectZeroInstalled => Harmony.IsProjectZeroInstalled;
+    public bool IsNotElevated => !Harmony.IsElevated;
+    public bool CanLaunchProjectZeroControl => Harmony.IsProjectZeroInstalled && File.Exists(Harmony.ProjectZeroControlExePath);
+    public string ProjectZeroBadgeText => IsProjectZeroInstalled ? $"Project Zero v{Harmony.ProjectZeroVersion}" : "Standalone Windows 11";
+    public string ProjectZeroDetailText => IsProjectZeroInstalled
+        ? (Harmony.HasProjectZeroIcons ? $"Control detected, {Harmony.ActiveIconOwner} icons active" : "Control detected, ready to sync")
+        : "Per-user personalization mode.";
+    public string WindowsVersionText => $"Windows 11 {Harmony.WindowsEdition}, build {Harmony.WindowsBuild}";
+    public string LiveSystemSummary
+    {
+        get
+        {
+            string icons = Harmony.ActiveIconOwner switch
+            {
+                "WindowsDefault" => "Windows default",
+                "ProjectZero" => "Project Zero",
+                "ZeroAura" => "Zero Aura",
+                _ => Harmony.ActiveIconOwner
+            };
+            string tb = string.IsNullOrWhiteSpace(Harmony.TaskbarAlignment) ? "centered" : Harmony.TaskbarAlignment.ToLowerInvariant();
+            return $"System {(Harmony.IsDarkMode ? "dark" : "light")} mode, {icons} icons, {tb} taskbar";
+        }
+    }
+
+    public ThemeCardViewModel? SelectedTheme
+    {
+        get => _selectedTheme;
+        private set
+        {
+            if (SetProperty(ref _selectedTheme, value))
+            {
+                OnPropertyChanged(nameof(ActiveThemeTitle));
+                OnPropertyChanged(nameof(ActiveThemeDescription));
+                ApplySelectedThemeCommand.RaiseCanExecuteChanged();
+                PreviewDryRunCommand.RaiseCanExecuteChanged();
+            }
+        }
+    }
+
+    public string AppliedThemeId
+    {
+        get => _appliedThemeId;
+        private set
+        {
+            if (SetProperty(ref _appliedThemeId, value))
+            {
+                foreach (var t in Themes) t.IsApplied = string.Equals(t.Id, value, StringComparison.OrdinalIgnoreCase);
+            }
+        }
+    }
+
+    public string ActiveThemeTitle => SelectedTheme?.Name ?? "Aura Dark";
+    public string ActiveThemeDescription => SelectedTheme?.Description ?? "Deep graphite canvas with muted ice-blue accents.";
+    public string CurrentHeroWallpaperPath => _currentHeroWallpaperPath;
+
+    public AuraAppearanceMode SelectedAppearanceMode
+    {
+        get => _selectedAppearanceMode;
+        set
+        {
+            if (SetProperty(ref _selectedAppearanceMode, value))
+            {
+                OnPropertyChanged(nameof(AccentContrastReadout));
+            }
+        }
+    }
+
+    public bool EnableWindowsTransparency { get => _enableWindowsTransparency; set => SetProperty(ref _enableWindowsTransparency, value); }
+    public AuraBackdropMode SelectedBackdropMode { get => _selectedBackdropMode; set => SetProperty(ref _selectedBackdropMode, value); }
+
+    public string SelectedAccentHex
+    {
+        get => _selectedAccentHex;
+        set
+        {
+            if (SetProperty(ref _selectedAccentHex, value))
+            {
+                _customAccentHex = value;
+                OnPropertyChanged(nameof(CustomAccentHex));
+                OnPropertyChanged(nameof(SelectedAccentBrush));
+                OnPropertyChanged(nameof(AccentContrastReadout));
+                LiveAccentPreviewRequested?.Invoke(value);
+            }
+        }
+    }
+
+    public string CustomAccentHex
+    {
+        get => _customAccentHex;
+        set
+        {
+            if (SetProperty(ref _customAccentHex, value))
+            {
+                string trimmed = (value ?? string.Empty).Trim();
+                if (AuraIconTintEngine.TryParseTintHex(trimmed, out _, out _, out _, out _, out _))
+                {
+                    _selectedAccentHex = trimmed.StartsWith("#") ? trimmed.ToUpperInvariant() : "#" + trimmed.ToUpperInvariant();
+                    OnPropertyChanged(nameof(SelectedAccentHex));
+                    OnPropertyChanged(nameof(SelectedAccentBrush));
+                    OnPropertyChanged(nameof(AccentContrastReadout));
+                }
+            }
+        }
+    }
+
+    public SolidColorBrush SelectedAccentBrush
+    {
+        get
+        {
+            if (AuraIconTintEngine.TryParseTintHex(SelectedAccentHex, out _, out _, out byte r, out byte g, out byte b))
+            {
+                var br = new SolidColorBrush(Color.FromRgb(r, g, b));
+                br.Freeze(); return br;
+            }
+            return Brushes.SteelBlue;
+        }
+    }
+
+    public string AccentContrastReadout
+    {
+        get
+        {
+            bool isLight = SelectedAppearanceMode == AuraAppearanceMode.Light;
+            string ink = isLight ? "#FFFFFF" : "#0F1217";
+            double ratio = ContrastMath.ContrastRatio(ink, SelectedAccentHex);
+            return $"{ratio:F1}:1 contrast on {(isLight ? "light" : "dark")} CTA";
+        }
+    }
+
+    public bool ReducedMotion
+    {
+        get => _reducedMotion;
+        set
+        {
+            if (SetProperty(ref _reducedMotion, value))
+            {
+                AuraMotion.ReducedMotionEnabled = value;
+                ThemeVisualSwapRequested?.Invoke(SelectedTheme?.Id ?? "aura-dark", ReducedTransparency, value);
+                PersistPrefs();
+            }
+        }
+    }
+
+    public bool ReducedTransparency
+    {
+        get => _reducedTransparency;
+        set
+        {
+            if (SetProperty(ref _reducedTransparency, value))
+            {
+                ThemeVisualSwapRequested?.Invoke(SelectedTheme?.Id ?? "aura-dark", value, ReducedMotion);
+                PersistPrefs();
+            }
+        }
+    }
+
+    public string SelectedWallpaperCategory
+    {
+        get => _selectedWallpaperCategory;
+        set { if (SetProperty(ref _selectedWallpaperCategory, value)) ApplyWallpaperFilter(); }
+    }
+
+    public WallpaperItemViewModel? SelectedWallpaper
+    {
+        get => _selectedWallpaper;
+        private set
+        {
+            if (SetProperty(ref _selectedWallpaper, value))
+            {
+                OnPropertyChanged(nameof(SelectedWallpaperName));
+                OnPropertyChanged(nameof(SelectedWallpaperDetail));
+            }
+        }
+    }
+
+    public string SelectedWallpaperName => !string.IsNullOrWhiteSpace(CustomWallpaperPath)
+        ? Path.GetFileName(CustomWallpaperPath) : (SelectedWallpaper?.Name ?? "Obsidian Veil");
+    public string SelectedWallpaperDetail => !string.IsNullOrWhiteSpace(CustomWallpaperPath)
+        ? "Custom image file" : (SelectedWallpaper?.Description ?? "Deep slate atmosphere.");
+
+    public string CustomWallpaperPath
+    {
+        get => _customWallpaperPath;
+        set
+        {
+            if (SetProperty(ref _customWallpaperPath, value))
+            {
+                OnPropertyChanged(nameof(SelectedWallpaperName));
+                OnPropertyChanged(nameof(SelectedWallpaperDetail));
+            }
+        }
+    }
+
+    public AuraWallpaperTransition SelectedTransition
+    {
+        get => _selectedTransition;
+        set
+        {
+            if (SetProperty(ref _selectedTransition, value))
+            {
+                OnPropertyChanged(nameof(SelectedTransitionName));
+                PersistPrefs();
+            }
+        }
+    }
+
+    public string SelectedTransitionName
+    {
+        get => SelectedTransition.ToString();
+        set
+        {
+            if (Enum.TryParse<AuraWallpaperTransition>(value, true, out var tr) && tr != _selectedTransition)
+            {
+                SelectedTransition = tr;
+                if (SelectedWallpaper != null) PreviewWallpaperRequested?.Invoke(SelectedWallpaper.FullPathLaptop, tr, new Point(0.5, 0.5));
+            }
+        }
+    }
+    public bool AnimateDesktopOnWallpaperSwitch { get => _animateDesktopOnWallpaperSwitch; set => SetProperty(ref _animateDesktopOnWallpaperSwitch, value); }
+    public AuraIconMode SelectedIconMode
+    {
+        get => _selectedIconMode;
+        set
+        {
+            if (SetProperty(ref _selectedIconMode, value))
+            {
+                OnPropertyChanged(nameof(IsIconTintAvailable));
+                OnPropertyChanged(nameof(IconPreviewModeCaption));
+                RefreshIconPreviewGrid();
+                PersistPrefs();
+            }
+        }
+    }
+
+    public bool IsIconTintAvailable =>
+        SelectedIconMode == AuraIconMode.ZeroAura ||
+        SelectedIconMode == AuraIconMode.Mixed ||
+        (SelectedIconMode == AuraIconMode.ProjectZeroSync && Harmony.HasProjectZeroIcons);
+
+    public string IconPreviewModeCaption => SelectedIconMode switch
+    {
+        AuraIconMode.WindowsDefault => "Showing authentic Windows 11 stock icons extracted directly from imageres.dll and shell32.dll.",
+        AuraIconMode.Mixed => "Showing Zero Aura sculpted folders and shell icons paired with native Windows 11 file icons.",
+        AuraIconMode.ProjectZeroSync => Harmony.HasProjectZeroIcons
+            ? "Showing installed Project Zero Titanium-Slate icons with live anodized tint preview."
+            : "Project Zero is not installed on this PC, so Windows 11 stock icons are shown here. Select Zero Aura or Mixed to preview custom icons.",
+        _ => "Showing all 34 Zero Aura sculpted anodized icons with live color tint preview."
+    };
+
+    public string SelectedIconTintHex
+    {
+        get => _selectedIconTintHex;
+        set
+        {
+            string normalized = string.IsNullOrWhiteSpace(value) ? "Default" : value.Trim();
+            if (SetProperty(ref _selectedIconTintHex, normalized))
+            {
+                _customIconTintHex = normalized;
+                OnPropertyChanged(nameof(CustomIconTintHex));
+                foreach (var s in IconTintPresets) s.IsSelected = string.Equals(s.Hex, normalized, StringComparison.OrdinalIgnoreCase);
+                RefreshIconPreviewTint();
+                PersistPrefs();
+            }
+        }
+    }
+
+    public string CustomIconTintHex
+    {
+        get => _customIconTintHex;
+        set
+        {
+            if (SetProperty(ref _customIconTintHex, value))
+            {
+                string trimmed = (value ?? string.Empty).Trim();
+                if (string.Equals(trimmed, "Default", StringComparison.OrdinalIgnoreCase) ||
+                    AuraIconTintEngine.TryParseTintHex(trimmed, out _, out _, out _, out _, out _))
+                {
+                    _selectedIconTintHex = string.Equals(trimmed, "Default", StringComparison.OrdinalIgnoreCase)
+                        ? "Default"
+                        : (trimmed.StartsWith("#") ? trimmed.ToUpperInvariant() : "#" + trimmed.ToUpperInvariant());
+                    OnPropertyChanged(nameof(SelectedIconTintHex));
+                    RefreshIconPreviewTint();
+                }
+            }
+        }
+    }
+
+    public bool RestartExplorerForIcons { get => _restartExplorerForIcons; set => SetProperty(ref _restartExplorerForIcons, value); }
+    public string SelectedCursorScheme
+    {
+        get => _selectedCursorScheme;
+        set
+        {
+            if (SetProperty(ref _selectedCursorScheme, value))
+            {
+                PersistPrefs();
+            }
+        }
+    }
+
+    public string SelectedFontFamily
+    {
+        get => _selectedFontFamily;
+        set
+        {
+            if (SetProperty(ref _selectedFontFamily, value))
+            {
+                _widgetConfig.FontFamily = value;
+                FontFamilyChanged?.Invoke(value);
+                WidgetsChanged?.Invoke(_widgetConfig);
+                PersistPrefs();
+            }
+        }
+    }
+
+    public bool EnableSounds
+    {
+        get => _enableSounds;
+        set
+        {
+            if (SetProperty(ref _enableSounds, value))
+            {
+                PersistPrefs();
+            }
+        }
+    }
+
+    public AuraTaskbarStyle SelectedTaskbarStyle
+    {
+        get => _selectedTaskbarStyle;
+        set
+        {
+            if (SetProperty(ref _selectedTaskbarStyle, value))
+            {
+                if (!_isInitializing)
+                {
+                    bool wantDock = value == AuraTaskbarStyle.FloatingDock;
+                    if (_floatingDockEnabled != wantDock)
+                    {
+                        _floatingDockEnabled = wantDock;
+                        OnPropertyChanged(nameof(FloatingDockEnabled));
+                        FloatingDockChanged?.Invoke(wantDock, _autoHideNativeTaskbar);
+                    }
+                    PersistPrefs();
+                }
+            }
+        }
+    }
+
+    public bool TaskbarHideSearch
+    {
+        get => _taskbarHideSearch;
+        set
+        {
+            if (SetProperty(ref _taskbarHideSearch, value)) PersistPrefs();
+        }
+    }
+
+    public bool TaskbarHideTaskView
+    {
+        get => _taskbarHideTaskView;
+        set
+        {
+            if (SetProperty(ref _taskbarHideTaskView, value)) PersistPrefs();
+        }
+    }
+
+    public bool TaskbarHideWidgets
+    {
+        get => _taskbarHideWidgets;
+        set
+        {
+            if (SetProperty(ref _taskbarHideWidgets, value)) PersistPrefs();
+        }
+    }
+
+    public bool FloatingDockEnabled
+    {
+        get => _floatingDockEnabled;
+        set
+        {
+            if (SetProperty(ref _floatingDockEnabled, value))
+            {
+                if (!_isInitializing)
+                {
+                    if (value && _selectedTaskbarStyle != AuraTaskbarStyle.FloatingDock)
+                    {
+                        _selectedTaskbarStyle = AuraTaskbarStyle.FloatingDock;
+                        OnPropertyChanged(nameof(SelectedTaskbarStyle));
+                    }
+                    else if (!value && _selectedTaskbarStyle == AuraTaskbarStyle.FloatingDock)
+                    {
+                        _selectedTaskbarStyle = AuraTaskbarStyle.MinimalTranslucent;
+                        OnPropertyChanged(nameof(SelectedTaskbarStyle));
+                    }
+                }
+                FloatingDockChanged?.Invoke(value, _autoHideNativeTaskbar);
+                PersistPrefs();
+            }
+        }
+    }
+
+    public bool AutoHideNativeTaskbar
+    {
+        get => _autoHideNativeTaskbar;
+        set
+        {
+            if (SetProperty(ref _autoHideNativeTaskbar, value))
+            {
+                if (_floatingDockEnabled) FloatingDockChanged?.Invoke(true, value);
+                PersistPrefs();
+            }
+        }
+    }
+
+    public bool LaunchAtStartup
+    {
+        get => _launchAtStartup;
+        set
+        {
+            if (SetProperty(ref _launchAtStartup, value))
+            {
+                if (!_isInitializing) ApplyStartupRegistry(value);
+                PersistPrefs();
+            }
+        }
+    }
+
+    public bool KeepRunningInTray
+    {
+        get => _keepRunningInTray;
+        set
+        {
+            if (SetProperty(ref _keepRunningInTray, value)) PersistPrefs();
+        }
+    }
+
+    public bool AutoPauseInGames
+    {
+        get => _autoPauseInGames;
+        set
+        {
+            if (SetProperty(ref _autoPauseInGames, value))
+            {
+                DesktopOcclusionMonitor.Shared.AutoPauseInGames = value;
+                AutoPauseInGamesChanged?.Invoke(value);
+                PersistPrefs();
+            }
+        }
+    }
+
+    public bool ApplyLockScreenBranding
+    {
+        get => _applyLockScreenBranding;
+        set
+        {
+            if (SetProperty(ref _applyLockScreenBranding, value)) PersistPrefs();
+        }
+    }
+
+    public bool WidgetsEnabled
+    {
+        get => _widgetConfig.Enabled;
+        set
+        {
+            if (_widgetConfig.Enabled != value)
+            {
+                _widgetConfig.Enabled = value;
+                OnPropertyChanged();
+                WidgetsChanged?.Invoke(_widgetConfig);
+                PersistPrefs();
+            }
+        }
+    }
+
+    public bool WidgetShowAnalogClock
+    {
+        get => _widgetConfig.ShowAnalogClock;
+        set
+        {
+            if (_widgetConfig.ShowAnalogClock != value)
+            {
+                _widgetConfig.ShowAnalogClock = value;
+                OnPropertyChanged();
+                WidgetsChanged?.Invoke(_widgetConfig);
+                PersistPrefs();
+            }
+        }
+    }
+
+    public bool WidgetShowClock
+    {
+        get => _widgetConfig.ShowClock;
+        set
+        {
+            if (_widgetConfig.ShowClock != value)
+            {
+                _widgetConfig.ShowClock = value;
+                OnPropertyChanged();
+                WidgetsChanged?.Invoke(_widgetConfig);
+                PersistPrefs();
+            }
+        }
+    }
+
+    public bool WidgetShowStats
+    {
+        get => _widgetConfig.ShowSystemStats;
+        set
+        {
+            if (_widgetConfig.ShowSystemStats != value)
+            {
+                _widgetConfig.ShowSystemStats = value;
+                OnPropertyChanged();
+                WidgetsChanged?.Invoke(_widgetConfig);
+                PersistPrefs();
+            }
+        }
+    }
+
+    public bool WidgetShowCalendar
+    {
+        get => _widgetConfig.ShowCalendar;
+        set
+        {
+            if (_widgetConfig.ShowCalendar != value)
+            {
+                _widgetConfig.ShowCalendar = value;
+                OnPropertyChanged();
+                WidgetsChanged?.Invoke(_widgetConfig);
+                PersistPrefs();
+            }
+        }
+    }
+
+    public bool WidgetShowBattery
+    {
+        get => _widgetConfig.ShowBattery;
+        set
+        {
+            if (_widgetConfig.ShowBattery != value)
+            {
+                _widgetConfig.ShowBattery = value;
+                OnPropertyChanged();
+                WidgetsChanged?.Invoke(_widgetConfig);
+                PersistPrefs();
+            }
+        }
+    }
+
+    public bool WidgetShowFocusTimer
+    {
+        get => _widgetConfig.ShowFocusTimer;
+        set
+        {
+            if (_widgetConfig.ShowFocusTimer != value)
+            {
+                _widgetConfig.ShowFocusTimer = value;
+                OnPropertyChanged();
+                WidgetsChanged?.Invoke(_widgetConfig);
+                PersistPrefs();
+            }
+        }
+    }
+
+    public bool WidgetShowNotes
+    {
+        get => _widgetConfig.ShowNotes;
+        set
+        {
+            if (_widgetConfig.ShowNotes != value)
+            {
+                _widgetConfig.ShowNotes = value;
+                OnPropertyChanged();
+                WidgetsChanged?.Invoke(_widgetConfig);
+                PersistPrefs();
+            }
+        }
+    }
+
+    public bool WidgetShowMediaPlayer
+    {
+        get => _widgetConfig.ShowMediaPlayer;
+        set
+        {
+            if (_widgetConfig.ShowMediaPlayer != value)
+            {
+                _widgetConfig.ShowMediaPlayer = value;
+                OnPropertyChanged();
+                WidgetsChanged?.Invoke(_widgetConfig);
+                PersistPrefs();
+            }
+        }
+    }
+
+    public bool WidgetShowWeather
+    {
+        get => _widgetConfig.ShowWeather;
+        set
+        {
+            if (_widgetConfig.ShowWeather != value)
+            {
+                _widgetConfig.ShowWeather = value;
+                OnPropertyChanged();
+                WidgetsChanged?.Invoke(_widgetConfig);
+                PersistPrefs();
+            }
+        }
+    }
+
+    public void UpdateWeatherCity(string city)
+    {
+        _widgetConfig.WeatherCity = (city ?? string.Empty).Trim();
+        PersistPrefs();
+    }
+
+    public double WidgetOpacity
+    {
+        get => _widgetConfig.Opacity;
+        set
+        {
+            double clamped = Math.Max(0.0, Math.Min(1.0, value));
+            if (Math.Abs(_widgetConfig.Opacity - clamped) > 0.002)
+            {
+                _widgetConfig.Opacity = clamped;
+                _widgetOpacityPercentText = Math.Round(clamped * 100).ToString();
+                OnPropertyChanged();
+                OnPropertyChanged(nameof(WidgetOpacityLabel));
+                OnPropertyChanged(nameof(WidgetOpacityPercentText));
+                WidgetsChanged?.Invoke(_widgetConfig);
+                PersistPrefs();
+            }
+        }
+    }
+
+    public string WidgetOpacityPercentText
+    {
+        get => _widgetOpacityPercentText;
+        set
+        {
+            string cleaned = (value ?? string.Empty).Replace("%", string.Empty).Trim();
+            if (int.TryParse(cleaned, out int pct))
+            {
+                int clamped = Math.Max(0, Math.Min(100, pct));
+                WidgetOpacity = clamped / 100.0;
+                _widgetOpacityPercentText = clamped.ToString();
+                OnPropertyChanged();
+            }
+            else
+            {
+                _widgetOpacityPercentText = Math.Round(_widgetConfig.Opacity * 100).ToString();
+                OnPropertyChanged();
+            }
+        }
+    }
+
+    public void NudgeWidgetOpacity(int deltaPercent)
+    {
+        int current = (int)Math.Round(_widgetConfig.Opacity * 100);
+        WidgetOpacityPercentText = (current + deltaPercent).ToString();
+    }
+
+    public string WidgetOpacityLabel => $"{Math.Round(_widgetConfig.Opacity * 100)}%";
+
+    public string WidgetStatusText
+    {
+        get
+        {
+            if (!_widgetConfig.Enabled) return "Widgets off";
+            return DesktopOcclusionMonitor.Shared.AnyWidgetVisible ? "Active on desktop" : "Auto-paused while covered";
+        }
+    }
+
+    public string LiveMemoryFootprintText
+    {
+        get
+        {
+            try
+            {
+                using var proc = Process.GetCurrentProcess();
+                double mb = proc.WorkingSet64 / (1024.0 * 1024.0);
+                return $"{mb:F0} MB RAM";
+            }
+            catch { return string.Empty; }
+        }
+    }
+
+    public void NotifyWidgetVisibilityChanged()
+    {
+        OnPropertyChanged(nameof(WidgetStatusText));
+        OnPropertyChanged(nameof(LiveMemoryFootprintText));
+    }
+
+    public void RemoveWidgetKind(ZeroAura.UI.Shared.Controls.AuraDesktopWidgetWindow.WidgetKind kind)
+    {
+        switch (kind)
+        {
+            case ZeroAura.UI.Shared.Controls.AuraDesktopWidgetWindow.WidgetKind.AnalogClock: WidgetShowAnalogClock = false; break;
+            case ZeroAura.UI.Shared.Controls.AuraDesktopWidgetWindow.WidgetKind.DigitalClock: WidgetShowClock = false; break;
+            case ZeroAura.UI.Shared.Controls.AuraDesktopWidgetWindow.WidgetKind.SystemStats: WidgetShowStats = false; break;
+            case ZeroAura.UI.Shared.Controls.AuraDesktopWidgetWindow.WidgetKind.Calendar: WidgetShowCalendar = false; break;
+            case ZeroAura.UI.Shared.Controls.AuraDesktopWidgetWindow.WidgetKind.Battery: WidgetShowBattery = false; break;
+            case ZeroAura.UI.Shared.Controls.AuraDesktopWidgetWindow.WidgetKind.FocusTimer: WidgetShowFocusTimer = false; break;
+            case ZeroAura.UI.Shared.Controls.AuraDesktopWidgetWindow.WidgetKind.QuickNotes: WidgetShowNotes = false; break;
+            case ZeroAura.UI.Shared.Controls.AuraDesktopWidgetWindow.WidgetKind.MediaPlayer: WidgetShowMediaPlayer = false; break;
+            case ZeroAura.UI.Shared.Controls.AuraDesktopWidgetWindow.WidgetKind.Weather: WidgetShowWeather = false; break;
+        }
+    }
+
+    public void ResetWidgetPositionsPublic() => ResetWidgetPositions();
+
+    private void ToggleWidgetByKey(string? key)
+    {
+        if (string.IsNullOrWhiteSpace(key)) return;
+        bool enableFirst = !_widgetConfig.Enabled;
+        switch (key)
+        {
+            case "AnalogClock": WidgetShowAnalogClock = enableFirst || !WidgetShowAnalogClock; break;
+            case "DigitalClock": WidgetShowClock = enableFirst || !WidgetShowClock; break;
+            case "SystemStats": WidgetShowStats = enableFirst || !WidgetShowStats; break;
+            case "Calendar": WidgetShowCalendar = enableFirst || !WidgetShowCalendar; break;
+            case "Battery": WidgetShowBattery = enableFirst || !WidgetShowBattery; break;
+            case "FocusTimer": WidgetShowFocusTimer = enableFirst || !WidgetShowFocusTimer; break;
+            case "QuickNotes": WidgetShowNotes = enableFirst || !WidgetShowNotes; break;
+            case "MediaPlayer": WidgetShowMediaPlayer = enableFirst || !WidgetShowMediaPlayer; break;
+            case "Weather": WidgetShowWeather = enableFirst || !WidgetShowWeather; break;
+        }
+        if (enableFirst) WidgetsEnabled = true;
+    }
+
+    private void AddDockAppFromDialog()
+    {
+        var dlg = new OpenFileDialog
+        {
+            Title = "Pin app to Floating Dock",
+            Filter = "Applications & Shortcuts (*.exe;*.lnk)|*.exe;*.lnk|All files (*.*)|*.*"
+        };
+        if (dlg.ShowDialog() != true || !File.Exists(dlg.FileName)) return;
+        string name = Path.GetFileNameWithoutExtension(dlg.FileName);
+        if (PinnedDockApps.Any(a => string.Equals(a.TargetPath, dlg.FileName, StringComparison.OrdinalIgnoreCase))) return;
+        PinnedDockApps.Add(new AuraDockAppItem { Name = name, TargetPath = dlg.FileName });
+        OnDockAppsModified();
+    }
+
+    private void RemoveDockApp(AuraDockAppItem? item)
+    {
+        if (item == null) return;
+        PinnedDockApps.Remove(item);
+        OnDockAppsModified();
+    }
+
+    private void ResetDockAppsToDefaults()
+    {
+        PinnedDockApps.Clear();
+        foreach (var d in AuraTaskbarConfig.CreateDefaultPinnedApps()) PinnedDockApps.Add(d);
+        OnDockAppsModified();
+    }
+
+    private void SyncWindowsDockApps()
+    {
+        var winPins = ZeroAura.UI.Shared.Helpers.WindowsTaskbarPinWatcher.ReadAllWindowsPinnedApps();
+        int addedCount = 0;
+        foreach (var item in winPins)
+        {
+            string key = GetDockMatchKey(item.TargetPath);
+            bool exists = PinnedDockApps.Any(p =>
+                string.Equals(p.TargetPath, item.TargetPath, StringComparison.OrdinalIgnoreCase) ||
+                (!string.IsNullOrEmpty(key) && string.Equals(GetDockMatchKey(p.TargetPath), key, StringComparison.OrdinalIgnoreCase)));
+            if (exists) continue;
+            PinnedDockApps.Add(item.Clone());
+            addedCount++;
+        }
+
+        if (addedCount > 0)
+        {
+            OnDockAppsModified();
+            ShowToast($"Synced {addedCount} app(s) from Windows taskbar", false);
+        }
+        else
+        {
+            ShowToast("Dock is already synced with Windows taskbar", false);
+        }
+    }
+
+    private static string GetDockMatchKey(string? target)
+    {
+        if (string.IsNullOrWhiteSpace(target)) return string.Empty;
+        string t = target!.Trim();
+        if (t.Equals("ms-settings:", StringComparison.OrdinalIgnoreCase)) return "systemsettings";
+        if (t.StartsWith(@"shell:AppsFolder\", StringComparison.OrdinalIgnoreCase))
+        {
+            string aumid = t.Substring(@"shell:AppsFolder\".Length);
+            int bang = aumid.IndexOf('!');
+            return (bang >= 0 ? aumid.Substring(0, bang) : aumid).ToLowerInvariant();
+        }
+        try
+        {
+            if (t.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase) && File.Exists(t))
+            {
+                string? resolved = ZeroAura.UI.Shared.Helpers.NativeStockIconExtractor.ResolveShortcutTargetPath(t);
+                if (!string.IsNullOrWhiteSpace(resolved))
+                {
+                    return Path.GetFileNameWithoutExtension(resolved).ToLowerInvariant();
+                }
+            }
+            return Path.GetFileNameWithoutExtension(t).ToLowerInvariant();
+        }
+        catch { return string.Empty; }
+    }
+
+    public void UpdatePinnedDockAppsFromDock(List<AuraDockAppItem> apps)
+    {
+        PinnedDockApps.Clear();
+        foreach (var a in apps) PinnedDockApps.Add(a);
+        PersistPrefs();
+    }
+
+    private void OnDockAppsModified()
+    {
+        PinnedDockAppsChanged?.Invoke(PinnedDockApps.Select(a => a.Clone()).ToList());
+        PersistPrefs();
+    }
+
+    public AuraWidgetConfig WidgetConfig => _widgetConfig;
+    public void UpdateWidgetPosition(ZeroAura.UI.Shared.Controls.AuraDesktopWidgetWindow.WidgetKind kind, double x, double y)
+    {
+        switch (kind)
+        {
+            case ZeroAura.UI.Shared.Controls.AuraDesktopWidgetWindow.WidgetKind.AnalogClock:
+                _widgetConfig.AnalogClockX = x; _widgetConfig.AnalogClockY = y; break;
+            case ZeroAura.UI.Shared.Controls.AuraDesktopWidgetWindow.WidgetKind.DigitalClock:
+                _widgetConfig.ClockX = x; _widgetConfig.ClockY = y; break;
+            case ZeroAura.UI.Shared.Controls.AuraDesktopWidgetWindow.WidgetKind.SystemStats:
+                _widgetConfig.StatsX = x; _widgetConfig.StatsY = y; break;
+            case ZeroAura.UI.Shared.Controls.AuraDesktopWidgetWindow.WidgetKind.Calendar:
+                _widgetConfig.CalendarX = x; _widgetConfig.CalendarY = y; break;
+            case ZeroAura.UI.Shared.Controls.AuraDesktopWidgetWindow.WidgetKind.Battery:
+                _widgetConfig.BatteryX = x; _widgetConfig.BatteryY = y; break;
+            case ZeroAura.UI.Shared.Controls.AuraDesktopWidgetWindow.WidgetKind.FocusTimer:
+                _widgetConfig.FocusTimerX = x; _widgetConfig.FocusTimerY = y; break;
+            case ZeroAura.UI.Shared.Controls.AuraDesktopWidgetWindow.WidgetKind.QuickNotes:
+                _widgetConfig.NotesX = x; _widgetConfig.NotesY = y; break;
+            case ZeroAura.UI.Shared.Controls.AuraDesktopWidgetWindow.WidgetKind.MediaPlayer:
+                _widgetConfig.MediaPlayerX = x; _widgetConfig.MediaPlayerY = y; break;
+            case ZeroAura.UI.Shared.Controls.AuraDesktopWidgetWindow.WidgetKind.Weather:
+                _widgetConfig.WeatherX = x; _widgetConfig.WeatherY = y; break;
+        }
+        PersistPrefs();
+    }
+
+    public string SelectedPresetTab { get => _selectedPresetTab; set => SetProperty(ref _selectedPresetTab, value); }
+    public string NewPresetName
+    {
+        get => _newPresetName;
+        set { if (SetProperty(ref _newPresetName, value)) SavePersonalPresetCommand.RaiseCanExecuteChanged(); }
+    }
+    public string NewPresetAuthor { get => _newPresetAuthor; set => SetProperty(ref _newPresetAuthor, value); }
+    public string NewPresetDescription { get => _newPresetDescription; set => SetProperty(ref _newPresetDescription, value); }
+    public bool HasNoPersonalPresets => PersonalPresets.Count == 0;
+    public bool HasNoCommunityPresets => CommunityPresets.Count == 0;
+
+    public bool IsBusy
+    {
+        get => _isBusy;
+        private set
+        {
+            if (SetProperty(ref _isBusy, value))
+            {
+                ApplySelectedThemeCommand.RaiseCanExecuteChanged();
+                QuickToggleLightDarkCommand.RaiseCanExecuteChanged();
+                ApplyAppearanceCommand.RaiseCanExecuteChanged();
+                ApplyCursorsCommand.RaiseCanExecuteChanged();
+                ApplySelectedWallpaperCommand.RaiseCanExecuteChanged();
+                ApplyIconModeCommand.RaiseCanExecuteChanged();
+                ApplySoundSettingsCommand.RaiseCanExecuteChanged();
+                ApplyTaskbarStyleCommand.RaiseCanExecuteChanged();
+                RestoreLatestSnapshotCommand.RaiseCanExecuteChanged();
+                ConfirmResetDefaultsCommand.RaiseCanExecuteChanged();
+                ApplyPresetCommand.RaiseCanExecuteChanged();
+            }
+        }
+    }
+
+    public int ProgressPercent { get => _progressPercent; private set => SetProperty(ref _progressPercent, value); }
+    public string ProgressLabel { get => _progressLabel; private set => SetProperty(ref _progressLabel, value); }
+    public string DryRunPreviewText { get => _dryRunPreviewText; private set => SetProperty(ref _dryRunPreviewText, value); }
+    public bool IsConfirmingReset { get => _isConfirmingReset; set => SetProperty(ref _isConfirmingReset, value); }
+    public string ToastMessage { get => _toastMessage; private set => SetProperty(ref _toastMessage, value); }
+    public bool ToastIsError { get => _toastIsError; private set => SetProperty(ref _toastIsError, value); }
+    public bool IsToastVisible { get => _isToastVisible; set => SetProperty(ref _isToastVisible, value); }
+    public int SnapshotCount => Snapshots.Count;
+    public bool HasNoSnapshots => Snapshots.Count == 0;
+    public bool HasNoLogs => DiagnosticsLogLines.Count == 0;
+
+    public void SelectAndPreviewTheme(ThemeCardViewModel theme, Point normalizedOrigin)
+    {
+        foreach (var t in Themes) t.IsSelected = ReferenceEquals(t, theme);
+        SelectedTheme = theme;
+        _selectedAppearanceMode = Enum.TryParse<AuraAppearanceMode>(theme.AppearanceMode, true, out var m) ? m : AuraAppearanceMode.Dark;
+        OnPropertyChanged(nameof(SelectedAppearanceMode));
+        SelectedAccentHex = theme.Manifest.Palette.AccentPrimary;
+        _currentHeroWallpaperPath = theme.WallpaperFullPath;
+        OnPropertyChanged(nameof(CurrentHeroWallpaperPath));
+        ThemeVisualSwapRequested?.Invoke(theme.Id, ReducedTransparency, ReducedMotion);
+        PreviewWallpaperRequested?.Invoke(theme.WallpaperFullPath, SelectedTransition, normalizedOrigin);
+    }
+
+    public void SelectAndPreviewWallpaper(WallpaperItemViewModel item, Point normalizedOrigin)
+    {
+        foreach (var w in _allWallpapers) w.IsSelected = ReferenceEquals(w, item);
+        CustomWallpaperPath = string.Empty;
+        SelectedWallpaper = item;
+        _currentHeroWallpaperPath = item.FullPathLaptop;
+        OnPropertyChanged(nameof(CurrentHeroWallpaperPath));
+        PreviewWallpaperRequested?.Invoke(item.FullPathLaptop, SelectedTransition, normalizedOrigin);
+    }
+
+    public void ApplyWallpaperOnly(Point normalizedOrigin)
+    {
+        var theme = SelectedTheme?.Manifest ?? Themes.FirstOrDefault()?.Manifest;
+        if (theme == null) return;
+        string targetPath = !string.IsNullOrWhiteSpace(CustomWallpaperPath)
+            ? CustomWallpaperPath
+            : (SelectedWallpaper?.FullPath4K ?? Path.Combine(_catalog.AssetsRoot, theme.Assets.DesktopWallpaper4K.Replace('/', Path.DirectorySeparatorChar)));
+
+        var opts = new ThemeApplyOptions
+        {
+            ApplyAppearance = false, ApplyWallpaper = true, WallpaperPathOverride = targetPath,
+            ApplyLockScreen = ApplyLockScreenBranding, ApplyIcons = false, ApplySounds = false, ApplyTaskbarPreferences = false
+        };
+
+        string previousPath = Harmony.CurrentWallpaperPath;
+        if (AnimateDesktopOnWallpaperSwitch && !ReducedMotion && !string.IsNullOrWhiteSpace(previousPath) && File.Exists(previousPath))
+        {
+            DesktopWallpaperTransitionRequested?.Invoke(previousPath, targetPath, SelectedTransition, normalizedOrigin,
+                () => RunTransactionAsync(theme, opts, "Wallpaper updated"));
+        }
+        else
+        {
+            RunTransactionAsync(theme, opts, "Wallpaper updated");
+        }
+    }
+
+    private void LoadCatalogsAndState()
+    {
+        foreach (var item in _catalog.LoadAllThemes().Themes) Themes.Add(new ThemeCardViewModel(item.Manifest, _catalog.AssetsRoot));
+        foreach (var p in AuraPalettes.AccentPresets) AccentPresets.Add(new AccentSwatchViewModel(p.Id, p.Name, p.LightAccent, p.DarkAccent));
+        foreach (var tp in AuraIconTintEngine.Presets) IconTintPresets.Add(new IconTintSwatchViewModel(tp.Id, tp.Name, tp.Hex));
+
+        var wallCat = _catalog.LoadWallpaperCatalog();
+        if (wallCat != null)
+        {
+            foreach (var entry in wallCat.Wallpapers) _allWallpapers.Add(new WallpaperItemViewModel(entry, _catalog.AssetsRoot));
+        }
+        ApplyWallpaperFilter();
+
+        var iconCat = _catalog.LoadIconPackManifest();
+        if (iconCat != null)
+        {
+            string iconDir = Path.Combine(_catalog.AssetsRoot, "icons", "aura-default");
+            foreach (var icon in iconCat.Icons) IconPreviews.Add(new IconPreviewItemViewModel(icon, Path.Combine(iconDir, icon.FileName)));
+        }
+
+        var soundCat = _catalog.LoadSoundPackManifest();
+        if (soundCat != null)
+        {
+            string soundDir = Path.Combine(_catalog.AssetsRoot, "sounds");
+            foreach (var ev in soundCat.Events) SoundEvents.Add(new SoundEventViewModel(ev, Path.Combine(soundDir, ev.FileName)));
+        }
+
+        var state = _manager.LoadUserState();
+        _reducedMotion = state.ReducedMotion;
+        _reducedTransparency = state.ReducedTransparency;
+        AuraMotion.ReducedMotionEnabled = _reducedMotion;
+        if (Enum.TryParse<AuraWallpaperTransition>(state.WallpaperTransition, true, out var tr)) _selectedTransition = tr;
+        if (Enum.TryParse<AuraIconMode>(state.ActiveIconMode, true, out var im)) _selectedIconMode = im;
+        if (Enum.TryParse<AuraTaskbarStyle>(state.ActiveTaskbarStyle, true, out var tb)) _selectedTaskbarStyle = tb;
+        _selectedIconTintHex = string.IsNullOrWhiteSpace(state.ActiveIconTintHex) ? "Default" : state.ActiveIconTintHex;
+        _customIconTintHex = _selectedIconTintHex;
+        _selectedCursorScheme = string.IsNullOrWhiteSpace(state.ActiveCursorScheme) ? "WindowsDefault" : state.ActiveCursorScheme;
+        _selectedFontFamily = string.IsNullOrWhiteSpace(state.PreferredFontFamily) ? FontChoices[0] : state.PreferredFontFamily;
+        _taskbarHideSearch = state.TaskbarHideSearch;
+        _taskbarHideTaskView = state.TaskbarHideTaskView;
+        _taskbarHideWidgets = state.TaskbarHideWidgets;
+        _floatingDockEnabled = state.FloatingDockEnabled;
+        _autoHideNativeTaskbar = state.ReplaceNativeTaskbar ?? true;
+        _keepRunningInTray = state.KeepRunningInTray ?? true;
+        _autoPauseInGames = state.AutoPauseInGames ?? true;
+        DesktopOcclusionMonitor.Shared.AutoPauseInGames = _autoPauseInGames;
+        _launchAtStartup = IsStartupRegistryEnabled() || state.LaunchAtStartup;
+        _enableSounds = !string.Equals(state.ActiveSoundScheme, "Muted", StringComparison.OrdinalIgnoreCase);
+        PinnedDockApps.Clear();
+        var savedApps = (state.PinnedDockApps != null && state.PinnedDockApps.Count > 0)
+            ? state.PinnedDockApps
+            : AuraTaskbarConfig.CreateDefaultPinnedApps();
+        foreach (var a in savedApps) PinnedDockApps.Add(a.Clone());
+        _widgetConfig = state.Widgets ?? new AuraWidgetConfig();
+        _widgetOpacityPercentText = Math.Round(_widgetConfig.Opacity * 100).ToString();
+        _isInitializing = false;
+
+        foreach (var s in IconTintPresets) s.IsSelected = string.Equals(s.Hex, _selectedIconTintHex, StringComparison.OrdinalIgnoreCase);
+
+        RefreshHarmonyAndState();
+        RefreshIconPreviewGrid();
+
+        var initialTheme = Themes.FirstOrDefault(t => string.Equals(t.Id, state.ActiveThemeId, StringComparison.OrdinalIgnoreCase))
+            ?? Themes.FirstOrDefault(t => t.Id == "aura-dark") ?? Themes.FirstOrDefault();
+
+        AppliedThemeId = initialTheme?.Id ?? "aura-dark";
+        if (initialTheme != null)
+        {
+            foreach (var t in Themes) t.IsSelected = ReferenceEquals(t, initialTheme);
+            SelectedTheme = initialTheme;
+            SelectedAccentHex = string.IsNullOrWhiteSpace(state.ActiveAccentHex) ? initialTheme.Manifest.Palette.AccentPrimary : state.ActiveAccentHex;
+            _currentHeroWallpaperPath = initialTheme.WallpaperFullPath;
+            var matchingWall = _allWallpapers.FirstOrDefault(w => string.Equals(w.FullPath4K, initialTheme.Wallpaper4KPath, StringComparison.OrdinalIgnoreCase));
+            if (matchingWall != null) { matchingWall.IsSelected = true; SelectedWallpaper = matchingWall; }
+        }
+
+        RefreshPresets();
+        RefreshSnapshots();
+        RefreshLogs();
+    }
+
+    private void RefreshIconPreviewTint() => RefreshIconPreviewGrid();
+
+    private void RefreshIconPreviewGrid()
+    {
+        string tint = SelectedIconTintHex;
+        AuraIconMode mode = SelectedIconMode;
+        string? pzDir = Harmony.HasProjectZeroIcons ? _paths.ProjectZeroIconsDir : null;
+        foreach (var icon in IconPreviews)
+        {
+            icon.RefreshForMode(mode, tint, pzDir);
+        }
+    }
+
+    private void RefreshPresets()
+    {
+        PersonalPresets.Clear();
+        foreach (var p in _presets.LoadPersonalPresets()) PersonalPresets.Add(new PresetCardViewModel(p));
+        CommunityPresets.Clear();
+        foreach (var p in _presets.LoadCommunityPresets()) CommunityPresets.Add(new PresetCardViewModel(p));
+        OnPropertyChanged(nameof(HasNoPersonalPresets));
+        OnPropertyChanged(nameof(HasNoCommunityPresets));
+    }
+
+    private void RefreshHarmonyAndState()
+    {
+        Harmony = _sync.InspectHarmonyStatus();
+        EnableWindowsTransparency = Harmony.IsTransparencyEnabled;
+        if (Harmony.ActiveIconOwner == "ProjectZero" && _manager.LoadUserState().LastSnapshotId.Length == 0) SelectedIconMode = AuraIconMode.ProjectZeroSync;
+    }
+
+    private void ApplyWallpaperFilter()
+    {
+        FilteredWallpapers.Clear();
+        IEnumerable<WallpaperItemViewModel> q = _allWallpapers;
+        if (!string.Equals(SelectedWallpaperCategory, "All", StringComparison.OrdinalIgnoreCase))
+            q = q.Where(w => string.Equals(w.Category, SelectedWallpaperCategory, StringComparison.OrdinalIgnoreCase));
+        foreach (var item in q) FilteredWallpapers.Add(item);
+    }
+
+    private void SelectAccentPreset(AccentSwatchViewModel? swatch)
+    {
+        if (swatch == null) return;
+        foreach (var s in AccentPresets) s.IsSelected = ReferenceEquals(s, swatch);
+        SelectedAccentHex = SelectedAppearanceMode == AuraAppearanceMode.Light ? swatch.LightHex : swatch.DarkHex;
+    }
+
+    private void SelectIconTintPreset(IconTintSwatchViewModel? swatch)
+    {
+        if (swatch != null) SelectedIconTintHex = swatch.Hex;
+    }
+
+    private void SelectTransitionByName(string? name)
+    {
+        if (Enum.TryParse<AuraWallpaperTransition>(name, true, out var tr))
+        {
+            SelectedTransition = tr;
+            if (SelectedWallpaper != null) PreviewWallpaperRequested?.Invoke(SelectedWallpaper.FullPathLaptop, tr, new Point(0.5, 0.5));
+        }
+    }
+
+    private void SelectIconModeByName(string? name) { if (Enum.TryParse<AuraIconMode>(name, true, out var m)) SelectedIconMode = m; }
+    private void SelectTaskbarStyleByName(string? name) { if (Enum.TryParse<AuraTaskbarStyle>(name, true, out var s)) SelectedTaskbarStyle = s; }
+
+    private void QuickToggleLightDark()
+    {
+        string targetId = Harmony.IsDarkMode ? "aura-light" : "aura-dark";
+        var target = Themes.FirstOrDefault(t => t.Id == targetId);
+        if (target == null) return;
+        SelectAndPreviewTheme(target, new Point(0.5, 0.5));
+        ApplyFullTheme(target);
+    }
+
+    private AuraTaskbarConfig BuildTaskbarConfig() => new()
+    {
+        Style = SelectedTaskbarStyle.ToString(),
+        AlignCenter = SelectedTaskbarStyle != AuraTaskbarStyle.Classic,
+        HideSearch = TaskbarHideSearch,
+        HideTaskView = TaskbarHideTaskView,
+        HideWidgets = TaskbarHideWidgets,
+        FloatingDockEnabled = FloatingDockEnabled,
+        AutoHideNativeTaskbar = AutoHideNativeTaskbar,
+        PinnedApps = PinnedDockApps.Select(a => a.Clone()).ToList()
+    };
+
+    private void CycleNextWallpaper()
+    {
+        var desktopWalls = _allWallpapers.Where(w => !w.IsLockScreen).ToList();
+        if (desktopWalls.Count == 0) return;
+        int idx = SelectedWallpaper != null ? desktopWalls.IndexOf(SelectedWallpaper) : -1;
+        var next = desktopWalls[(idx + 1) % desktopWalls.Count];
+        SelectAndPreviewWallpaper(next, new Point(0.5, 0.5));
+        ApplyWallpaperOnly(new Point(0.5, 0.5));
+    }
+
+    private void ApplyFullTheme(ThemeCardViewModel? themeCard)
+    {
+        if (themeCard == null) return;
+        var opts = new ThemeApplyOptions
+        {
+            ApplyAppearance = true, AppearanceModeOverride = SelectedAppearanceMode, AccentHexOverride = SelectedAccentHex,
+            EnableTransparencyOverride = EnableWindowsTransparency, ApplyWallpaper = true, ApplyLockScreen = ApplyLockScreenBranding,
+            ApplyIcons = true, IconModeOverride = SelectedIconMode, IconTintHexOverride = SelectedIconTintHex,
+            RestartExplorerForIcons = RestartExplorerForIcons, ApplySounds = true, DisableAllSounds = !EnableSounds,
+            ApplyTaskbarPreferences = true, TaskbarStyleOverride = SelectedTaskbarStyle, TaskbarConfigOverride = BuildTaskbarConfig(),
+            ApplyCursors = !string.Equals(SelectedCursorScheme, "WindowsDefault", StringComparison.OrdinalIgnoreCase),
+            CursorSchemeOverride = SelectedCursorScheme, FontFamilyOverride = SelectedFontFamily
+        };
+        RunTransactionAsync(themeCard.Manifest, opts, $"{themeCard.Name} applied");
+    }
+
+    private void ApplyAppearanceOnly()
+    {
+        var theme = SelectedTheme?.Manifest; if (theme == null) return;
+        RunTransactionAsync(theme, new ThemeApplyOptions
+        {
+            ApplyAppearance = true, AppearanceModeOverride = SelectedAppearanceMode, AccentHexOverride = SelectedAccentHex,
+            EnableTransparencyOverride = EnableWindowsTransparency, ApplyWallpaper = false, ApplyIcons = false, ApplySounds = false, ApplyTaskbarPreferences = false
+        }, "Appearance updated");
+    }
+
+    private void ApplyCursorsOnly()
+    {
+        var theme = SelectedTheme?.Manifest; if (theme == null) return;
+        RunTransactionAsync(theme, new ThemeApplyOptions
+        {
+            ApplyAppearance = false, ApplyWallpaper = false, ApplyIcons = false, ApplySounds = false,
+            ApplyTaskbarPreferences = false, ApplyCursors = true, CursorSchemeOverride = SelectedCursorScheme
+        }, $"Cursors updated ({SelectedCursorScheme})");
+    }
+
+    private void ApplyIconsOnly()
+    {
+        var theme = SelectedTheme?.Manifest; if (theme == null) return;
+        RunTransactionAsync(theme, new ThemeApplyOptions
+        {
+            ApplyAppearance = false, ApplyWallpaper = false, ApplyIcons = true, IconModeOverride = SelectedIconMode,
+            IconTintHexOverride = SelectedIconTintHex, RestartExplorerForIcons = RestartExplorerForIcons,
+            ApplySounds = false, ApplyTaskbarPreferences = false
+        }, $"Icons updated ({SelectedIconMode})");
+    }
+
+    private void ApplySoundsOnly()
+    {
+        var theme = SelectedTheme?.Manifest; if (theme == null) return;
+        RunTransactionAsync(theme, new ThemeApplyOptions
+        {
+            ApplyAppearance = false, ApplyWallpaper = false, ApplyIcons = false, ApplySounds = true,
+            DisableAllSounds = !EnableSounds, ApplyTaskbarPreferences = false
+        }, EnableSounds ? "Zero Aura sounds active" : "System sounds muted");
+    }
+
+    private void ApplyTaskbarOnly()
+    {
+        var theme = SelectedTheme?.Manifest; if (theme == null) return;
+        bool isFloating = SelectedTaskbarStyle == AuraTaskbarStyle.FloatingDock;
+        if (isFloating)
+        {
+            FloatingDockEnabled = true;
+        }
+        RunTransactionAsync(theme, new ThemeApplyOptions
+        {
+            ApplyAppearance = false, ApplyWallpaper = false, ApplyIcons = false, ApplySounds = false,
+            ApplyTaskbarPreferences = true, RestartExplorerForTaskbar = !isFloating,
+            TaskbarStyleOverride = SelectedTaskbarStyle, TaskbarConfigOverride = BuildTaskbarConfig()
+        }, isFloating ? "Floating Dock applied" : "Taskbar layout applied (Explorer refreshed)");
+    }
+
+    private void ResetWidgetPositions()
+    {
+        _widgetConfig.AnalogClockX = 48; _widgetConfig.AnalogClockY = 48;
+        _widgetConfig.ClockX = 48; _widgetConfig.ClockY = 260;
+        _widgetConfig.StatsX = 262; _widgetConfig.StatsY = 48;
+        _widgetConfig.CalendarX = 262; _widgetConfig.CalendarY = 232;
+        _widgetConfig.BatteryX = 48; _widgetConfig.BatteryY = 392;
+        _widgetConfig.FocusTimerX = 532; _widgetConfig.FocusTimerY = 48;
+        _widgetConfig.NotesX = 532; _widgetConfig.NotesY = 218;
+        _widgetConfig.MediaPlayerX = 532; _widgetConfig.MediaPlayerY = 456;
+        _widgetConfig.WeatherX = 532; _widgetConfig.WeatherY = 590;
+        WidgetsChanged?.Invoke(_widgetConfig);
+        PersistPrefs();
+        ShowToast("Widget positions reset.", false);
+    }
+
+    private void SaveCurrentAsPersonalPreset()
+    {
+        try
+        {
+            var manifest = new AuraPresetManifest
+            {
+                Id = PresetService.SanitizeId(NewPresetName),
+                Name = NewPresetName.Trim(),
+                Author = string.IsNullOrWhiteSpace(NewPresetAuthor) ? Environment.UserName : NewPresetAuthor.Trim(),
+                Description = string.IsNullOrWhiteSpace(NewPresetDescription) ? "Saved personal workspace configuration." : NewPresetDescription.Trim(),
+                ThemeId = SelectedTheme?.Id ?? "aura-dark",
+                AppearanceMode = SelectedAppearanceMode.ToString(),
+                AccentHex = SelectedAccentHex,
+                EnableTransparency = EnableWindowsTransparency,
+                ReducedMotion = ReducedMotion,
+                ReducedTransparency = ReducedTransparency,
+                WallpaperId = SelectedWallpaper?.Id ?? string.Empty,
+                WallpaperTransition = SelectedTransition.ToString(),
+                IconMode = SelectedIconMode.ToString(),
+                IconTintHex = SelectedIconTintHex,
+                CursorScheme = SelectedCursorScheme,
+                EnableSounds = EnableSounds,
+                Taskbar = BuildTaskbarConfig(),
+                FontFamily = SelectedFontFamily,
+                Widgets = _widgetConfig.Clone()
+            };
+            string? wallSrc = !string.IsNullOrWhiteSpace(CustomWallpaperPath) ? CustomWallpaperPath : SelectedWallpaper?.FullPathLaptop;
+            _presets.SavePersonalPreset(manifest, wallSrc, SelectedWallpaper?.ThumbnailPath);
+            NewPresetName = string.Empty;
+            NewPresetDescription = string.Empty;
+            RefreshPresets();
+            ShowToast($"Saved preset '{manifest.Name}'.", false);
+        }
+        catch (Exception ex) { ShowToast($"Could not save preset: {ex.Message}", true); }
+    }
+
+    private void ImportPresetFromFile()
+    {
+        var dlg = new OpenFileDialog { Title = "Import ZERO AURA Preset", Filter = "Zero Aura Preset (*.aurapreset)|*.aurapreset" };
+        if (dlg.ShowDialog() != true) return;
+        try
+        {
+            var entry = _presets.ImportPreset(dlg.FileName);
+            SelectedPresetTab = "Personal";
+            RefreshPresets();
+            ShowToast($"Imported '{entry.Manifest.Name}'.", false);
+        }
+        catch (Exception ex) { ShowToast($"Import blocked: {ex.Message}", true); }
+    }
+
+    private void ExportPresetCard(PresetCardViewModel? card)
+    {
+        if (card == null) return;
+        var dlg = new SaveFileDialog
+        {
+            Title = "Share / Export Preset",
+            Filter = "Zero Aura Preset (*.aurapreset)|*.aurapreset",
+            FileName = PresetService.SanitizeId(card.Name) + PresetService.PresetExtension
+        };
+        if (dlg.ShowDialog() != true) return;
+        try { _presets.ExportPreset(card.ArchivePath, dlg.FileName); ShowToast($"Exported '{card.Name}'.", false); }
+        catch (Exception ex) { ShowToast($"Export failed: {ex.Message}", true); }
+    }
+
+    private void CloneCommunityPreset(PresetCardViewModel? card)
+    {
+        if (card == null) return;
+        try
+        {
+            _presets.CloneCommunityToPersonal(card.ArchivePath);
+            RefreshPresets();
+            ShowToast($"Saved '{card.Name}' to Personal presets.", false);
+        }
+        catch (Exception ex) { ShowToast($"Could not save preset: {ex.Message}", true); }
+    }
+
+    private void DeletePersonalPreset(PresetCardViewModel? card)
+    {
+        if (card == null || !card.IsPersonal) return;
+        try
+        {
+            _presets.DeletePersonalPreset(card.ArchivePath);
+            RefreshPresets();
+            ShowToast($"Removed '{card.Name}'.", false);
+        }
+        catch (Exception ex) { ShowToast($"Delete failed: {ex.Message}", true); }
+    }
+
+    private void ApplyPresetCard(PresetCardViewModel? card)
+    {
+        if (card == null) return;
+        var p = card.Manifest;
+        var themeCard = Themes.FirstOrDefault(t => string.Equals(t.Id, p.ThemeId, StringComparison.OrdinalIgnoreCase)) ?? SelectedTheme ?? Themes.FirstOrDefault();
+        if (themeCard == null) return;
+
+        SelectAndPreviewTheme(themeCard, new Point(0.5, 0.5));
+        if (Enum.TryParse<AuraAppearanceMode>(p.AppearanceMode, true, out var am)) SelectedAppearanceMode = am;
+        SelectedAccentHex = string.IsNullOrWhiteSpace(p.AccentHex) ? themeCard.Manifest.Palette.AccentPrimary : p.AccentHex;
+        EnableWindowsTransparency = p.EnableTransparency;
+        if (Enum.TryParse<AuraWallpaperTransition>(p.WallpaperTransition, true, out var tr)) SelectedTransition = tr;
+        if (Enum.TryParse<AuraIconMode>(p.IconMode, true, out var im)) SelectedIconMode = im;
+        SelectedIconTintHex = string.IsNullOrWhiteSpace(p.IconTintHex) ? "Default" : p.IconTintHex;
+        SelectedCursorScheme = string.IsNullOrWhiteSpace(p.CursorScheme) ? "WindowsDefault" : p.CursorScheme;
+        EnableSounds = p.EnableSounds;
+        if (p.Taskbar != null)
+        {
+            if (Enum.TryParse<AuraTaskbarStyle>(p.Taskbar.Style, true, out var tb)) SelectedTaskbarStyle = tb;
+            TaskbarHideSearch = p.Taskbar.HideSearch;
+            TaskbarHideTaskView = p.Taskbar.HideTaskView;
+            TaskbarHideWidgets = p.Taskbar.HideWidgets;
+        }
+        if (!string.IsNullOrWhiteSpace(p.FontFamily)) SelectedFontFamily = p.FontFamily;
+        if (p.Widgets != null)
+        {
+            _widgetConfig = p.Widgets.Clone();
+            RaiseAllWidgetProps();
+            WidgetsChanged?.Invoke(_widgetConfig);
+        }
+
+        string? wallOverride = _presets.ExtractWallpaperFromPreset(card.ArchivePath, _paths.InstalledWallpapersDir);
+        if (!string.IsNullOrWhiteSpace(wallOverride) && File.Exists(wallOverride))
+        {
+            _currentHeroWallpaperPath = wallOverride!;
+            OnPropertyChanged(nameof(CurrentHeroWallpaperPath));
+            PreviewWallpaperRequested?.Invoke(wallOverride!, SelectedTransition, new Point(0.5, 0.5));
+        }
+
+        RunTransactionAsync(themeCard.Manifest, new ThemeApplyOptions
+        {
+            ApplyAppearance = true, AppearanceModeOverride = SelectedAppearanceMode, AccentHexOverride = SelectedAccentHex,
+            EnableTransparencyOverride = EnableWindowsTransparency, ApplyWallpaper = true, WallpaperPathOverride = wallOverride,
+            ApplyIcons = true, IconModeOverride = SelectedIconMode, IconTintHexOverride = SelectedIconTintHex,
+            RestartExplorerForIcons = RestartExplorerForIcons, ApplySounds = true, DisableAllSounds = !EnableSounds,
+            ApplyTaskbarPreferences = true, TaskbarStyleOverride = SelectedTaskbarStyle, TaskbarConfigOverride = BuildTaskbarConfig(),
+            ApplyCursors = true, CursorSchemeOverride = SelectedCursorScheme, FontFamilyOverride = SelectedFontFamily
+        }, $"Applied preset '{p.Name}'");
+    }
+
+    private void RestartAsAdministrator()
+    {
+        try
+        {
+            string exe = System.Reflection.Assembly.GetExecutingAssembly().Location;
+            if (!File.Exists(exe)) return;
+            Process.Start(new ProcessStartInfo(exe) { UseShellExecute = true, Verb = "runas" });
+            Application.Current?.Shutdown();
+        }
+        catch { ShowToast("Administrator prompt cancelled.", true); }
+    }
+
+    private void BrowseCustomWallpaper()
+    {
+        var dlg = new OpenFileDialog { Title = "Choose a wallpaper image", Filter = "Images (*.png;*.jpg;*.jpeg;*.bmp)|*.png;*.jpg;*.jpeg;*.bmp" };
+        if (dlg.ShowDialog() == true && File.Exists(dlg.FileName))
+        {
+            CustomWallpaperPath = dlg.FileName;
+            _currentHeroWallpaperPath = dlg.FileName;
+            OnPropertyChanged(nameof(CurrentHeroWallpaperPath));
+            PreviewWallpaperRequested?.Invoke(dlg.FileName, SelectedTransition, new Point(0.5, 0.5));
+        }
+    }
+
+    private void ReplayWallpaperTransition()
+    {
+        string path = !string.IsNullOrWhiteSpace(CustomWallpaperPath) ? CustomWallpaperPath : (SelectedWallpaper?.FullPathLaptop ?? CurrentHeroWallpaperPath);
+        if (!string.IsNullOrWhiteSpace(path)) PreviewWallpaperRequested?.Invoke(path, SelectedTransition, new Point(0.32, 0.48));
+    }
+
+    private void LaunchFirstRunWizard()
+    {
+        try
+        {
+            string baseDir = AppDomain.CurrentDomain.BaseDirectory;
+            string[] candidates =
+            {
+                Path.Combine(baseDir, "ZeroAuraFirstRun.exe"),
+                Path.GetFullPath(Path.Combine(baseDir, "..", "..", "..", "..", "ZeroAura.FirstRun", "bin", "Release", "net472", "ZeroAuraFirstRun.exe")),
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Zero Aura", "ZeroAuraFirstRun.exe")
+            };
+            string? exe = candidates.FirstOrDefault(File.Exists);
+            if (exe == null) { ShowToast("Setup wizard executable not found beside this app.", true); return; }
+            Process.Start(new ProcessStartInfo(exe) { UseShellExecute = true });
+        }
+        catch (Exception ex) { ShowToast($"Could not launch setup wizard: {ex.Message}", true); }
+    }
+
+    private void RunDryRunPreview()
+    {
+        if (SelectedTheme == null) return;
+        var res = _manager.ApplyTheme(SelectedTheme.Manifest, new ThemeApplyOptions
+        {
+            DryRun = true, AppearanceModeOverride = SelectedAppearanceMode, AccentHexOverride = SelectedAccentHex,
+            EnableTransparencyOverride = EnableWindowsTransparency, ApplyLockScreen = ApplyLockScreenBranding,
+            IconModeOverride = SelectedIconMode, IconTintHexOverride = SelectedIconTintHex,
+            DisableAllSounds = !EnableSounds, TaskbarStyleOverride = SelectedTaskbarStyle, TaskbarConfigOverride = BuildTaskbarConfig(),
+            ApplyCursors = true, CursorSchemeOverride = SelectedCursorScheme
+        });
+        DryRunPreviewText = string.Join(Environment.NewLine, res.PlannedActions.Select(a => "- " + a));
+        ShowToast("Preview plan ready. No settings changed.", false);
+    }
+
+    private void RestoreLatest()
+    {
+        IsBusy = true; ProgressLabel = "Restoring previous snapshot...";
+        Task.Run(() =>
+        {
+            var res = _manager.RestoreLatestSnapshot();
+            Application.Current?.Dispatcher.Invoke(() =>
+            {
+                IsBusy = false; ProgressPercent = 0; ProgressLabel = string.Empty;
+                RefreshHarmonyAndState(); RefreshSnapshots(); RefreshLogs();
+                ShowToast(res.Succeeded ? $"Restored {res.RestoredRegistryValues} settings." : $"Restore failed: {string.Join("; ", res.Errors)}", !res.Succeeded);
+            });
+        });
+    }
+
+    private void RestoreSpecific(string snapshotId)
+    {
+        IsBusy = true; ProgressLabel = "Restoring selected snapshot...";
+        Task.Run(() =>
+        {
+            var res = _manager.RestoreSnapshot(snapshotId);
+            Application.Current?.Dispatcher.Invoke(() =>
+            {
+                IsBusy = false; ProgressPercent = 0; ProgressLabel = string.Empty;
+                RefreshHarmonyAndState(); RefreshSnapshots(); RefreshLogs();
+                ShowToast(res.Succeeded ? $"Restored snapshot ({res.RestoredRegistryValues} keys)." : $"Restore failed: {string.Join("; ", res.Errors)}", !res.Succeeded);
+            });
+        });
+    }
+
+    private void ResetToDefaults()
+    {
+        IsConfirmingReset = false; IsBusy = true; ProgressLabel = "Resetting ZERO AURA to stock Windows appearance...";
+        bool restartExp = RestartExplorerForIcons;
+        Task.Run(() =>
+        {
+            var res = _manager.ResetToWindowsDefaults(restartExp);
+            Application.Current?.Dispatcher.Invoke(() =>
+            {
+                IsBusy = false; ProgressPercent = 0; ProgressLabel = string.Empty;
+                if (res.Succeeded)
+                {
+                    _widgetConfig.Enabled = false;
+                    RaiseAllWidgetProps();
+                    WidgetsChanged?.Invoke(_widgetConfig);
+                    _floatingDockEnabled = false;
+                    OnPropertyChanged(nameof(FloatingDockEnabled));
+                    FloatingDockChanged?.Invoke(false, false);
+
+                    SelectedAppearanceMode = AuraAppearanceMode.Light;
+                    SelectedAccentHex = "#0078D4";
+                    SelectedIconMode = AuraIconMode.WindowsDefault;
+                    SelectedIconTintHex = "Default";
+                    SelectedCursorScheme = "WindowsDefault";
+                    SelectedTaskbarStyle = AuraTaskbarStyle.Classic;
+                    TaskbarHideSearch = false;
+                    TaskbarHideTaskView = false;
+                    TaskbarHideWidgets = false;
+                    AppliedThemeId = "windows-default";
+                    ThemeVisualSwapRequested?.Invoke("aura-light", ReducedTransparency, ReducedMotion);
+                }
+                RefreshHarmonyAndState();
+                RefreshIconPreviewGrid();
+                RefreshSnapshots();
+                RefreshLogs();
+                ShowToast(res.Succeeded ? "Reset to stock Windows appearance (Project Zero preserved)." : $"Reset failed: {string.Join("; ", res.Errors)}", !res.Succeeded);
+            });
+        });
+    }
+
+    private void RaiseAllWidgetProps()
+    {
+        OnPropertyChanged(nameof(WidgetsEnabled));
+        OnPropertyChanged(nameof(WidgetShowAnalogClock));
+        OnPropertyChanged(nameof(WidgetShowClock));
+        OnPropertyChanged(nameof(WidgetShowStats));
+        OnPropertyChanged(nameof(WidgetShowCalendar));
+        OnPropertyChanged(nameof(WidgetShowBattery));
+        OnPropertyChanged(nameof(WidgetShowFocusTimer));
+        OnPropertyChanged(nameof(WidgetShowNotes));
+        OnPropertyChanged(nameof(WidgetShowMediaPlayer));
+        OnPropertyChanged(nameof(WidgetOpacity));
+        OnPropertyChanged(nameof(WidgetOpacityLabel));
+        OnPropertyChanged(nameof(WidgetStatusText));
+    }
+
+    private void RunTransactionAsync(AuraThemeManifest manifest, ThemeApplyOptions opts, string successLabel)
+    {
+        IsBusy = true; ProgressPercent = 5; ProgressLabel = "Preparing snapshot...";
+        var prog = new Progress<ThemeApplyProgress>(p => Application.Current?.Dispatcher.BeginInvoke(new Action(() =>
+        {
+            ProgressPercent = p.Percent; ProgressLabel = p.Stage;
+        })));
+
+        Task.Run(() =>
+        {
+            var res = _manager.ApplyTheme(manifest, opts, prog);
+            Application.Current?.Dispatcher.Invoke(() =>
+            {
+                IsBusy = false; ProgressPercent = 0; ProgressLabel = string.Empty;
+                if (res.Succeeded)
+                {
+                    if (opts.ApplyAppearance && opts.ApplyWallpaper && opts.ApplyIcons) AppliedThemeId = manifest.Id;
+                    string msg = res.Warnings.Count > 0 ? $"{successLabel} ({res.Warnings[0]})" : successLabel;
+                    ShowToast(msg, false);
+                }
+                else
+                {
+                    string reason = res.RolledBack ? "Rolled back safely. " : "";
+                    ShowToast($"{reason}{string.Join("; ", res.Errors)}", true);
+                }
+                RefreshHarmonyAndState(); RefreshSnapshots(); RefreshLogs();
+            });
+        });
+    }
+
+    private void RefreshSnapshots()
+    {
+        Snapshots.Clear();
+        foreach (var s in _snapshots.ListSnapshots()) Snapshots.Add(new SnapshotItemViewModel(s));
+        OnPropertyChanged(nameof(SnapshotCount));
+        OnPropertyChanged(nameof(HasNoSnapshots));
+        RestoreLatestSnapshotCommand.RaiseCanExecuteChanged();
+    }
+
+    private void RefreshLogs()
+    {
+        DiagnosticsLogLines.Clear();
+        var lines = _logger.GetSnapshot();
+        for (int i = lines.Count - 1; i >= 0 && DiagnosticsLogLines.Count < 40; i--) DiagnosticsLogLines.Add(lines[i]);
+        OnPropertyChanged(nameof(HasNoLogs));
+    }
+
+    private const string StartupRunKeyPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
+    private const string StartupValueName = "ZeroAuraDesktop";
+
+    private static bool IsStartupRegistryEnabled()
+    {
+        try
+        {
+            using var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(StartupRunKeyPath, writable: false);
+            return key?.GetValue(StartupValueName) is string s && !string.IsNullOrWhiteSpace(s);
+        }
+        catch { return false; }
+    }
+
+    private static void ApplyStartupRegistry(bool enable)
+    {
+        try
+        {
+            using var key = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(StartupRunKeyPath, writable: true);
+            if (key == null) return;
+            if (enable)
+            {
+                string exe = Process.GetCurrentProcess().MainModule?.FileName ?? string.Empty;
+                if (!string.IsNullOrWhiteSpace(exe) && File.Exists(exe))
+                {
+                    key.SetValue(StartupValueName, $"\"{exe}\" --tray", Microsoft.Win32.RegistryValueKind.String);
+                }
+            }
+            else
+            {
+                key.DeleteValue(StartupValueName, throwOnMissingValue: false);
+            }
+        }
+        catch { }
+    }
+
+    private void PersistPrefs()
+    {
+        if (_isInitializing) return;
+        var st = _manager.LoadUserState();
+        if (SelectedTheme != null) st.ActiveThemeId = SelectedTheme.Id;
+        st.ActiveAppearanceMode = SelectedAppearanceMode.ToString();
+        st.ActiveAccentHex = SelectedAccentHex;
+        st.ActiveIconMode = SelectedIconMode.ToString();
+        st.ActiveIconTintHex = SelectedIconTintHex;
+        st.ActiveSoundScheme = EnableSounds ? "ZeroAura" : "Muted";
+        st.ActiveCursorScheme = SelectedCursorScheme;
+        st.ActiveTaskbarStyle = SelectedTaskbarStyle.ToString();
+        st.TaskbarHideSearch = _taskbarHideSearch;
+        st.TaskbarHideTaskView = _taskbarHideTaskView;
+        st.TaskbarHideWidgets = _taskbarHideWidgets;
+        st.ReducedMotion = ReducedMotion;
+        st.ReducedTransparency = ReducedTransparency;
+        st.WallpaperTransition = SelectedTransition.ToString();
+        st.PreferredFontFamily = SelectedFontFamily;
+        st.FloatingDockEnabled = _floatingDockEnabled;
+        st.ReplaceNativeTaskbar = _autoHideNativeTaskbar;
+        st.LaunchAtStartup = _launchAtStartup;
+        st.KeepRunningInTray = _keepRunningInTray;
+        st.AutoPauseInGames = _autoPauseInGames;
+        st.PinnedDockApps = PinnedDockApps.Select(a => a.Clone()).ToList();
+        st.Widgets = _widgetConfig;
+        _manager.SaveUserState(st);
+    }
+
+    private void LaunchProjectZeroControl()
+    {
+        if (!CanLaunchProjectZeroControl) return;
+        try { Process.Start(new ProcessStartInfo(Harmony.ProjectZeroControlExePath) { UseShellExecute = true }); }
+        catch (Exception ex) { ShowToast($"Could not open Project Zero Control: {ex.Message}", true); }
+    }
+
+    private void OpenLogsFolder()
+    {
+        try { Directory.CreateDirectory(_paths.LogsDir); Process.Start(new ProcessStartInfo(_paths.LogsDir) { UseShellExecute = true }); }
+        catch { }
+    }
+
+    private void ShowToast(string message, bool isError)
+    {
+        ToastMessage = message; ToastIsError = isError; IsToastVisible = true;
+        ToastRequested?.Invoke(message, isError);
+    }
+}

@@ -1,0 +1,24 @@
+# Build outputs
+bin/
+obj/
+TestResults/
+*.user
+*.suo
+*.log
+*.tmp
+
+# Visual Studio / IDE
+.vs/
+.vscode/
+.idea/
+
+# Local download cache (regenerable, excluded from app bundles and git)
+assets/wallpapers/cache/
+
+# OS metadata
+Thumbs.db
+Desktop.ini
+.DS_Store
+
+# Temporary showcase captures
+docs/screenshots/*.tmp

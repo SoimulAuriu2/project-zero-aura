@@ -1,0 +1,227 @@
+{
+  "schemaVersion": "1.0",
+  "collectionName": "ZERO AURA Curated 4K Collection",
+  "wallpapers": [
+    {
+      "id": "aura-light-horizon",
+      "name": "Alpine Dawn",
+      "category": "Light",
+      "description": "Serene snow-dusted alpine peaks wrapped in soft morning ivory mist.",
+      "path4K": "wallpapers\/4k\/aura-light-horizon.png",
+      "pathLaptop": "wallpapers\/laptop\/aura-light-horizon.png",
+      "thumbnailPath": "wallpapers\/thumbnails\/aura-light-horizon.png",
+      "tags": [
+        "light",
+        "alpine",
+        "ivory",
+        "snow"
+      ],
+      "isLockScreen": false
+    },
+    {
+      "id": "aura-light-alabaster",
+      "name": "Alabaster Clouds",
+      "category": "Light",
+      "description": "Clean pale daylight cloudscape with quiet depth and effortless negative space.",
+      "path4K": "wallpapers\/4k\/aura-light-alabaster.png",
+      "pathLaptop": "wallpapers\/laptop\/aura-light-alabaster.png",
+      "thumbnailPath": "wallpapers\/thumbnails\/aura-light-alabaster.png",
+      "tags": [
+        "light",
+        "clouds",
+        "pearl",
+        "minimal"
+      ],
+      "isLockScreen": false
+    },
+    {
+      "id": "aura-light-glacier-pearl",
+      "name": "Coastal Daylight",
+      "category": "Light",
+      "description": "Tranquil sunlit ocean horizon blending pearl foam into pale cyan water.",
+      "path4K": "wallpapers\/4k\/aura-light-glacier-pearl.png",
+      "pathLaptop": "wallpapers\/laptop\/aura-light-glacier-pearl.png",
+      "thumbnailPath": "wallpapers\/thumbnails\/aura-light-glacier-pearl.png",
+      "tags": [
+        "light",
+        "ocean",
+        "cyan",
+        "calm"
+      ],
+      "isLockScreen": false
+    },
+    {
+      "id": "aura-dark-obsidian-veil",
+      "name": "Obsidian Peaks",
+      "category": "Dark",
+      "description": "Crisp starry night over dramatic alpine peaks in deep slate and graphite tones.",
+      "path4K": "wallpapers\/4k\/aura-dark-obsidian-veil.png",
+      "pathLaptop": "wallpapers\/laptop\/aura-dark-obsidian-veil.png",
+      "thumbnailPath": "wallpapers\/thumbnails\/aura-dark-obsidian-veil.png",
+      "tags": [
+        "dark",
+        "flagship",
+        "mountain",
+        "night"
+      ],
+      "isLockScreen": false
+    },
+    {
+      "id": "aura-dark-nocturne-arc",
+      "name": "Midnight Ridge",
+      "category": "Dark",
+      "description": "Layered mountain silhouettes fading into quiet midnight atmospheric fog.",
+      "path4K": "wallpapers\/4k\/aura-dark-nocturne-arc.png",
+      "pathLaptop": "wallpapers\/laptop\/aura-dark-nocturne-arc.png",
+      "thumbnailPath": "wallpapers\/thumbnails\/aura-dark-nocturne-arc.png",
+      "tags": [
+        "dark",
+        "ridge",
+        "fog",
+        "minimal"
+      ],
+      "isLockScreen": false
+    },
+    {
+      "id": "aura-dark-aurora-slate",
+      "name": "Slate Ocean",
+      "category": "Dark",
+      "description": "Dark textured ocean surface bathed in cool slate-blue overcast light.",
+      "path4K": "wallpapers\/4k\/aura-dark-aurora-slate.png",
+      "pathLaptop": "wallpapers\/laptop\/aura-dark-aurora-slate.png",
+      "thumbnailPath": "wallpapers\/thumbnails\/aura-dark-aurora-slate.png",
+      "tags": [
+        "dark",
+        "ocean",
+        "slate",
+        "minimal"
+      ],
+      "isLockScreen": false
+    },
+    {
+      "id": "aura-lavender-silk",
+      "name": "Lavender Clouds",
+      "category": "Lavender",
+      "description": "Soft pastel clouds glowing in muted pearl, blush, and wisteria tones.",
+      "path4K": "wallpapers\/4k\/aura-lavender-silk.png",
+      "pathLaptop": "wallpapers\/laptop\/aura-lavender-silk.png",
+      "thumbnailPath": "wallpapers\/thumbnails\/aura-lavender-silk.png",
+      "tags": [
+        "lavender",
+        "clouds",
+        "pastel",
+        "soft"
+      ],
+      "isLockScreen": false
+    },
+    {
+      "id": "aura-lavender-dusk",
+      "name": "Twilight Horizon",
+      "category": "Lavender",
+      "description": "Dreamy twilight valley veiled in soft lavender haze and distant ridges.",
+      "path4K": "wallpapers\/4k\/aura-lavender-dusk.png",
+      "pathLaptop": "wallpapers\/laptop\/aura-lavender-dusk.png",
+      "thumbnailPath": "wallpapers\/thumbnails\/aura-lavender-dusk.png",
+      "tags": [
+        "lavender",
+        "twilight",
+        "valley",
+        "calm"
+      ],
+      "isLockScreen": false
+    },
+    {
+      "id": "aura-lavender-amethyst-veil",
+      "name": "Amethyst Night",
+      "category": "Lavender",
+      "description": "Deep violet atmospheric expanse evoking serene late-evening calm.",
+      "path4K": "wallpapers\/4k\/aura-lavender-amethyst-veil.png",
+      "pathLaptop": "wallpapers\/laptop\/aura-lavender-amethyst-veil.png",
+      "thumbnailPath": "wallpapers\/thumbnails\/aura-lavender-amethyst-veil.png",
+      "tags": [
+        "lavender",
+        "violet",
+        "night",
+        "dark"
+      ],
+      "isLockScreen": false
+    },
+    {
+      "id": "aura-neutral-mist",
+      "name": "Silver Ridge",
+      "category": "Neutral",
+      "description": "Balanced cool snow-covered ridges crafted for distraction-free focus.",
+      "path4K": "wallpapers\/4k\/aura-neutral-mist.png",
+      "pathLaptop": "wallpapers\/laptop\/aura-neutral-mist.png",
+      "thumbnailPath": "wallpapers\/thumbnails\/aura-neutral-mist.png",
+      "tags": [
+        "neutral",
+        "silver",
+        "mountain",
+        "minimal"
+      ],
+      "isLockScreen": false
+    },
+    {
+      "id": "aura-neutral-monolith",
+      "name": "Monolith Fog",
+      "category": "Neutral",
+      "description": "Minimal monochrome mountain peak disappearing cleanly into mist.",
+      "path4K": "wallpapers\/4k\/aura-neutral-monolith.png",
+      "pathLaptop": "wallpapers\/laptop\/aura-neutral-monolith.png",
+      "thumbnailPath": "wallpapers\/thumbnails\/aura-neutral-monolith.png",
+      "tags": [
+        "neutral",
+        "monochrome",
+        "fog",
+        "calm"
+      ],
+      "isLockScreen": false
+    },
+    {
+      "id": "lockscreen-aura-light",
+      "name": "Daylight Calm Lock",
+      "category": "Lock Screen",
+      "description": "Airy open sky composed for crisp Windows 11 lock screen clock legibility.",
+      "path4K": "wallpapers\/lockscreen\/lockscreen-aura-light.png",
+      "pathLaptop": "wallpapers\/lockscreen\/lockscreen-aura-light.png",
+      "thumbnailPath": "wallpapers\/thumbnails\/lockscreen-aura-light.png",
+      "tags": [
+        "lockscreen",
+        "light",
+        "sky"
+      ],
+      "isLockScreen": true
+    },
+    {
+      "id": "lockscreen-aura-dark",
+      "name": "Alpine Dusk Lock",
+      "category": "Lock Screen",
+      "description": "Dramatic mountain crest anchored beneath generous dusk sky for the clock.",
+      "path4K": "wallpapers\/lockscreen\/lockscreen-aura-dark.png",
+      "pathLaptop": "wallpapers\/lockscreen\/lockscreen-aura-dark.png",
+      "thumbnailPath": "wallpapers\/thumbnails\/lockscreen-aura-dark.png",
+      "tags": [
+        "lockscreen",
+        "dark",
+        "alpine"
+      ],
+      "isLockScreen": true
+    },
+    {
+      "id": "lockscreen-aura-lavender",
+      "name": "Misty Horizon Lock",
+      "category": "Lock Screen",
+      "description": "Quiet muted clouds framing the Windows 11 clock without visual clutter.",
+      "path4K": "wallpapers\/lockscreen\/lockscreen-aura-lavender.png",
+      "pathLaptop": "wallpapers\/lockscreen\/lockscreen-aura-lavender.png",
+      "thumbnailPath": "wallpapers\/thumbnails\/lockscreen-aura-lavender.png",
+      "tags": [
+        "lockscreen",
+        "lavender",
+        "clouds"
+      ],
+      "isLockScreen": true
+    }
+  ]
+}

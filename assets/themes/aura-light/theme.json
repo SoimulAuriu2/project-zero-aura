@@ -1,0 +1,49 @@
+{
+  "schemaVersion": "1.0",
+  "id": "aura-light",
+  "name": "Aura Light",
+  "version": "1.0.0",
+  "author": "Zero Aura Design Team",
+  "description": "Warm ivory surfaces, pearl depth, subtle silver hairlines, and muted ice-blue accents for calm daytime clarity.",
+  "tagline": "A refined Windows experience, designed around you.",
+  "appearanceMode": "Light",
+  "supportedWindowsMinBuild": 22000,
+  "palette": {
+    "canvas": "#F7F5F0",
+    "surface": "#FDFCF9",
+    "elevated": "#FFFFFF",
+    "sidebar": "#F1EFE9",
+    "borderHairline": "#E4E0D6",
+    "borderStrong": "#CFCAC0",
+    "inkPrimary": "#1B1D22",
+    "inkSecondary": "#505664",
+    "inkMuted": "#5E6574",
+    "accentPrimary": "#4275A0",
+    "accentHover": "#366287",
+    "accentSoft": "#E8F0F7",
+    "accentHighlight": "#7BA7CC",
+    "onAccentInk": "#FFFFFF",
+    "success": "#2E7D5B",
+    "warning": "#9A6712",
+    "danger": "#B83B4B",
+    "translucentSurface": "#D9FDFCF9"
+  },
+  "assets": {
+    "desktopWallpaper4K": "wallpapers\/4k\/aura-light-horizon.png",
+    "desktopWallpaperLaptop": "wallpapers\/laptop\/aura-light-horizon.png",
+    "lockScreenWallpaper": "wallpapers\/lockscreen\/lockscreen-aura-light.png",
+    "previewImage": "themes\/aura-light\/preview.png",
+    "userAvatar": "brand\/user-avatar-light.png",
+    "iconPackDirectory": "icons\/aura-default",
+    "soundPackManifest": "sounds\/soundpack.json",
+    "cursorScheme": "Windows Default"
+  },
+  "preferences": {
+    "defaultTaskbarStyle": "MinimalTranslucent",
+    "enableTransparency": true,
+    "cornerRadius": 12,
+    "enableSounds": true,
+    "iconMode": "ZeroAura"
+  },
+  "requiredOptionalComponents": [ ]
+}

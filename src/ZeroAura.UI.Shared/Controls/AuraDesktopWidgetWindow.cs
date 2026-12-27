@@ -1,0 +1,1697 @@
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Documents;
+using System.Windows.Input;
+using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Media.Animation;
+using System.Windows.Media.Effects;
+using System.Windows.Media.Imaging;
+using System.Windows.Shapes;
+using System.Windows.Threading;
+using ZeroAura.Core.Models;
+using ZeroAura.UI.Shared.Helpers;
+
+namespace ZeroAura.UI.Shared.Controls;
+
+/// <summary>
+/// Apple-inspired frosted-glass desktop widget host for ZERO AURA (8 widgets):
+/// AnalogClock, DigitalClock, SystemStats, Calendar, Battery, FocusTimer, QuickNotes, MediaPlayer.
+/// - Pure anti-aliased WPF layered translucent glass + soft DropShadowEffect + specular rim
+/// - Zero Win32 SetWindowRgn corner artifacts on Windows 11 26300
+/// - Strictly pinned to HWND_BOTTOM via WM_WINDOWPOSCHANGING so ANY opened app stays above widgets
+/// - Event-driven occlusion sleep/wake (0% CPU when covered, instant wake on Win+D)
+/// - Tactile pointer-down press feedback and 1:1 grab-offset drag.
+/// </summary>
+public sealed class AuraDesktopWidgetWindow : Window
+{
+    public enum WidgetKind
+    {
+        AnalogClock,
+        DigitalClock,
+        SystemStats,
+        Calendar,
+        Battery,
+        FocusTimer,
+        QuickNotes,
+        MediaPlayer,
+        Weather
+    }
+
+    private const int GwlExStyle = -20;
+    private const int WsExToolWindow = 0x00000080;
+    private const int WsExNoActivate = 0x08000000;
+    private const int WmWindowPosChanging = 0x0046;
+    private const int WmMouseActivate = 0x0021;
+    private const int MaNoActivate = 3;
+    private const uint SwpNoZOrder = 0x0004;
+    private const uint SwpNoSize = 0x0001;
+    private const uint SwpNoMove = 0x0002;
+    private const uint SwpNoActivate = 0x0010;
+    private static readonly IntPtr HwndBottom = new(1);
+
+    private const byte VkMediaNextTrack = 0xB0;
+    private const byte VkMediaPrevTrack = 0xB1;
+    private const byte VkMediaPlayPause = 0xB3;
+    private const uint KeyEventFKeyUp = 0x0002;
+
+    private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct WindowPos { public IntPtr hwnd; public IntPtr hwndInsertAfter; public int x; public int y; public int cx; public int cy; public uint flags; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MemoryStatusEx { public uint dwLength; public uint dwMemoryLoad; public ulong ullTotalPhys; public ulong ullAvailPhys; public ulong ullTotalPageFile; public ulong ullAvailPageFile; public ulong ullTotalVirtual; public ulong ullAvailVirtual; public ulong ullAvailExtendedVirtual; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct FileTime { public uint Low; public uint High; public ulong ToUInt64() => ((ulong)High << 32) | Low; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct SystemPowerStatus { public byte ACLineStatus; public byte BatteryFlag; public byte BatteryLifePercent; public byte SystemStatusFlag; public int BatteryLifeTime; public int BatteryFullLifeTime; }
+
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")]
+    private static extern IntPtr GetWindowLongPtr64(IntPtr hWnd, int nIndex);
+
+    [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")]
+    private static extern IntPtr SetWindowLongPtr64(IntPtr hWnd, int nIndex, IntPtr dwNewLong);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int x, int y, int cx, int cy, uint uFlags);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool EnumWindows(EnumWindowsProc cb, IntPtr lParam);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool IsWindowVisible(IntPtr hWnd);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int GetWindowTextW(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
+
+    [DllImport("user32.dll")]
+    private static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
+
+    [DllImport("kernel32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GlobalMemoryStatusEx(ref MemoryStatusEx lpBuffer);
+
+    [DllImport("kernel32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetSystemTimes(out FileTime idle, out FileTime kernel, out FileTime user);
+
+    [DllImport("kernel32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetSystemPowerStatus(out SystemPowerStatus sps);
+
+    private readonly WidgetKind _kind;
+    private readonly Action<double, double>? _onPositionChanged;
+    private readonly Action? _onAddMoreWidgets;
+    private readonly Action<WidgetKind>? _onRemoveWidget;
+    private readonly Action? _onResetPositions;
+    private readonly Action<string>? _onWeatherCityChanged;
+    private readonly DispatcherTimer _timer;
+    private readonly WidgetFaceHost _face;
+    private HwndSource? _hwndSource;
+    private IntPtr _hwnd;
+    private bool _dragging;
+    private Point _grabOffset;
+    private bool _isSleeping;
+    private bool _reducedTransparency;
+
+    public WidgetKind Kind => _kind;
+
+    public AuraDesktopWidgetWindow(
+        WidgetKind kind,
+        AuraWidgetConfig cfg,
+        Action<double, double>? onPositionChanged = null,
+        bool reducedTransparency = false,
+        Action? onAddMoreWidgets = null,
+        Action<WidgetKind>? onRemoveWidget = null,
+        Action? onResetPositions = null,
+        Action<string>? onWeatherCityChanged = null)
+    {
+        _kind = kind;
+        _onPositionChanged = onPositionChanged;
+        _onAddMoreWidgets = onAddMoreWidgets;
+        _onRemoveWidget = onRemoveWidget;
+        _onResetPositions = onResetPositions;
+        _onWeatherCityChanged = onWeatherCityChanged;
+        _reducedTransparency = reducedTransparency;
+
+        Title = $"Zero Aura Widget - {kind}";
+        WindowStyle = WindowStyle.None;
+        ResizeMode = ResizeMode.NoResize;
+        AllowsTransparency = true;
+        Background = Brushes.Transparent;
+        ShowInTaskbar = false;
+        ShowActivated = false;
+        Topmost = false;
+        SizeToContent = SizeToContent.WidthAndHeight;
+
+        (Left, Top) = GetPosition(cfg, kind);
+
+        _face = new WidgetFaceHost(kind, cfg.FontFamily, cfg.Opacity, interactive: true, weatherCity: cfg.WeatherCity);
+        _face.Root.ContextMenu = BuildWidgetContextMenu();
+        _face.Root.MouseLeftButtonDown += OnDragStart;
+        _face.Root.MouseMove += OnDragMove;
+        _face.Root.MouseLeftButtonUp += OnDragEnd;
+        Content = new Border
+        {
+            Padding = new Thickness(18, 14, 18, 18),
+            Background = Brushes.Transparent,
+            Child = _face.Root
+        };
+
+        _timer = new DispatcherTimer(DispatcherPriority.Background) { Interval = GetInterval(kind) };
+        _face.BatteryIntervalChanged += interval =>
+        {
+            if (_timer.Interval != interval) _timer.Interval = interval;
+        };
+        _timer.Tick += (_, _) => { if (!_isSleeping) _face.TickUpdate(); };
+
+        SourceInitialized += OnSourceInitialized;
+        Loaded += (_, _) =>
+        {
+            ApplyThemeStyle(cfg.FontFamily, cfg.Opacity, _reducedTransparency);
+            _face.TickUpdate();
+            _timer.Start();
+            if (_hwnd != IntPtr.Zero) DesktopOcclusionMonitor.Shared.Register(_hwnd, OnOcclusionChanged);
+        };
+        Closed += (_, _) =>
+        {
+            _timer.Stop();
+            _face.Dispose();
+            if (_hwnd != IntPtr.Zero) DesktopOcclusionMonitor.Shared.Unregister(_hwnd);
+            if (_hwndSource != null) { _hwndSource.RemoveHook(WndProc); _hwndSource = null; }
+        };
+    }
+
+    private void OnSourceInitialized(object? sender, EventArgs e)
+    {
+        try
+        {
+            _hwnd = new WindowInteropHelper(this).Handle;
+            if (_hwnd == IntPtr.Zero) return;
+
+            long ex = GetWindowLongPtr64(_hwnd, GwlExStyle).ToInt64();
+            long add = _kind == WidgetKind.QuickNotes ? WsExToolWindow : (WsExToolWindow | WsExNoActivate);
+            SetWindowLongPtr64(_hwnd, GwlExStyle, new IntPtr(ex | add));
+
+            _hwndSource = HwndSource.FromHwnd(_hwnd);
+            _hwndSource?.AddHook(WndProc);
+
+            SetWindowPos(_hwnd, HwndBottom, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpNoActivate);
+        }
+        catch { }
+    }
+
+    private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+    {
+        if (msg == WmWindowPosChanging && lParam != IntPtr.Zero)
+        {
+            var wp = Marshal.PtrToStructure<WindowPos>(lParam);
+            if (wp.hwndInsertAfter != HwndBottom || (wp.flags & SwpNoZOrder) != 0)
+            {
+                wp.hwndInsertAfter = HwndBottom;
+                wp.flags &= ~SwpNoZOrder;
+                Marshal.StructureToPtr(wp, lParam, fDeleteOld: false);
+            }
+        }
+        else if (msg == WmMouseActivate && _kind != WidgetKind.QuickNotes)
+        {
+            handled = true;
+            return new IntPtr(MaNoActivate);
+        }
+        return IntPtr.Zero;
+    }
+
+    private void OnOcclusionChanged(bool occluded)
+    {
+        if (occluded)
+        {
+            _isSleeping = true;
+            _timer.Stop();
+            _face.SetSleeping(true);
+        }
+        else
+        {
+            _isSleeping = false;
+            _face.SetSleeping(false);
+            _face.TickUpdate();
+            _timer.Start();
+            if (_hwnd != IntPtr.Zero) SetWindowPos(_hwnd, HwndBottom, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpNoActivate);
+        }
+    }
+
+    public void ApplyThemeStyle(string? fontFamily, double opacity, bool reducedTransparency = false, string? weatherCity = null)
+    {
+        _reducedTransparency = reducedTransparency;
+        if (weatherCity != null) _face.SetWeatherCity(weatherCity, refreshNow: false);
+        _face.ApplyTheme(fontFamily, opacity, reducedTransparency);
+    }
+
+    private ContextMenu BuildWidgetContextMenu()
+    {
+        var menu = new ContextMenu();
+        if (_kind == WidgetKind.Weather)
+        {
+            var cityItem = new MenuItem { Header = "Set city..." };
+            cityItem.Click += (_, _) => PromptWeatherCity();
+            menu.Items.Add(cityItem);
+            var refreshItem = new MenuItem { Header = "Refresh weather" };
+            refreshItem.Click += (_, _) => _face.RefreshWeather(force: true);
+            menu.Items.Add(refreshItem);
+            menu.Items.Add(new Separator());
+        }
+        if (_onAddMoreWidgets != null)
+        {
+            var addItem = new MenuItem { Header = "Add more widgets..." };
+            addItem.Click += (_, _) => _onAddMoreWidgets();
+            menu.Items.Add(addItem);
+        }
+        if (_onResetPositions != null)
+        {
+            var resetItem = new MenuItem { Header = "Reset widget positions" };
+            resetItem.Click += (_, _) => _onResetPositions();
+            menu.Items.Add(resetItem);
+        }
+        if (_onRemoveWidget != null)
+        {
+            if (menu.Items.Count > 0) menu.Items.Add(new Separator());
+            var remItem = new MenuItem { Header = "Remove this widget" };
+            remItem.Click += (_, _) => _onRemoveWidget(_kind);
+            menu.Items.Add(remItem);
+        }
+        return menu;
+    }
+
+    private void PromptWeatherCity()
+    {
+        var dlg = new Window
+        {
+            Title = "Weather city",
+            Width = 320,
+            Height = 148,
+            WindowStartupLocation = WindowStartupLocation.CenterScreen,
+            ResizeMode = ResizeMode.NoResize,
+            Background = new SolidColorBrush(Color.FromRgb(0x18, 0x1C, 0x26)),
+            Foreground = Brushes.White
+        };
+        var sp = new StackPanel { Margin = new Thickness(16) };
+        sp.Children.Add(new TextBlock { Text = "City name (leave empty for auto location):", FontSize = 12, Margin = new Thickness(0, 0, 0, 8), Foreground = new SolidColorBrush(Color.FromRgb(0xC6, 0xD0, 0xE0)) });
+        var tb = new TextBox { Text = _face.WeatherCity, FontSize = 13, Padding = new Thickness(8, 5, 8, 5) };
+        sp.Children.Add(tb);
+        var btnRow = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 12, 0, 0) };
+        var ok = new Button { Content = "Save", Width = 72, Padding = new Thickness(8, 4, 8, 4), IsDefault = true };
+        var cancel = new Button { Content = "Cancel", Width = 72, Padding = new Thickness(8, 4, 8, 4), Margin = new Thickness(8, 0, 0, 0), IsCancel = true };
+        ok.Click += (_, _) => { dlg.DialogResult = true; dlg.Close(); };
+        btnRow.Children.Add(ok); btnRow.Children.Add(cancel);
+        sp.Children.Add(btnRow);
+        dlg.Content = sp;
+        if (dlg.ShowDialog() == true)
+        {
+            string city = (tb.Text ?? string.Empty).Trim();
+            _face.SetWeatherCity(city, refreshNow: true);
+            _onWeatherCityChanged?.Invoke(city);
+        }
+    }
+
+    private static double GetCornerRadius(WidgetKind kind) => kind == WidgetKind.Battery ? 36.0 : 22.0;
+
+    public static (double X, double Y) GetPosition(AuraWidgetConfig cfg, WidgetKind kind) => kind switch
+    {
+        WidgetKind.AnalogClock => (cfg.AnalogClockX, cfg.AnalogClockY),
+        WidgetKind.DigitalClock => (cfg.ClockX, cfg.ClockY),
+        WidgetKind.SystemStats => (cfg.StatsX, cfg.StatsY),
+        WidgetKind.Calendar => (cfg.CalendarX, cfg.CalendarY),
+        WidgetKind.Battery => (cfg.BatteryX, cfg.BatteryY),
+        WidgetKind.FocusTimer => (cfg.FocusTimerX, cfg.FocusTimerY),
+        WidgetKind.QuickNotes => (cfg.NotesX, cfg.NotesY),
+        WidgetKind.MediaPlayer => (cfg.MediaPlayerX, cfg.MediaPlayerY),
+        WidgetKind.Weather => (cfg.WeatherX, cfg.WeatherY),
+        _ => (48, 48)
+    };
+
+    private static TimeSpan GetInterval(WidgetKind kind) => kind switch
+    {
+        WidgetKind.AnalogClock => TimeSpan.FromSeconds(1),
+        WidgetKind.DigitalClock => TimeSpan.FromSeconds(15),
+        WidgetKind.SystemStats => TimeSpan.FromSeconds(2),
+        WidgetKind.Calendar => TimeSpan.FromMinutes(1),
+        WidgetKind.Battery => TimeSpan.FromSeconds(10),
+        WidgetKind.FocusTimer => TimeSpan.FromSeconds(1),
+        WidgetKind.MediaPlayer => TimeSpan.FromSeconds(2.5),
+        WidgetKind.Weather => TimeSpan.FromMinutes(20),
+        _ => TimeSpan.FromSeconds(60)
+    };
+
+    private void OnDragStart(object sender, MouseButtonEventArgs e)
+    {
+        if (e.OriginalSource is DependencyObject dep && IsInteractiveChild(dep)) return;
+        _dragging = true;
+        _grabOffset = e.GetPosition(this);
+        _face.SetPressed(true);
+        _face.Root.CaptureMouse();
+        e.Handled = true;
+    }
+
+    private void OnDragMove(object sender, MouseEventArgs e)
+    {
+        if (!_dragging) return;
+        Point screenPt = PointToScreen(e.GetPosition(this));
+        var dpi = VisualTreeHelper.GetDpi(this);
+        double dipX = screenPt.X / dpi.DpiScaleX;
+        double dipY = screenPt.Y / dpi.DpiScaleY;
+
+        double maxX = SystemParameters.VirtualScreenLeft + SystemParameters.VirtualScreenWidth - ActualWidth - 8;
+        double maxY = SystemParameters.VirtualScreenTop + SystemParameters.VirtualScreenHeight - ActualHeight - 8;
+        Left = Math.Max(SystemParameters.VirtualScreenLeft + 8, Math.Min(maxX, dipX - _grabOffset.X));
+        Top = Math.Max(SystemParameters.VirtualScreenTop + 8, Math.Min(maxY, dipY - _grabOffset.Y));
+    }
+
+    private void OnDragEnd(object sender, MouseButtonEventArgs e)
+    {
+        if (!_dragging) return;
+        _dragging = false;
+        _face.SetPressed(false);
+        _face.Root.ReleaseMouseCapture();
+        _onPositionChanged?.Invoke(Left, Top);
+        DesktopOcclusionMonitor.Shared.NotifyLayoutChanged();
+        e.Handled = true;
+    }
+
+    private static bool IsInteractiveChild(DependencyObject dep)
+    {
+        while (dep != null)
+        {
+            if (dep is Button or TextBox or System.Windows.Controls.Primitives.ButtonBase or AuraSlidingSegmentedControl) return true;
+            dep = VisualTreeHelper.GetParent(dep);
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Renders all 8 frosted-glass Apple-inspired widgets WITH genuine Gaussian-blurred wallpaper
+    /// backdrop slices AND the live Floating Dock capsule over the real 4K wallpaper.
+    /// </summary>
+    public static void RenderShowcase(string wallpaperPath, string outPath, ResourceDictionary themeResources, string fontFamily)
+    {
+        const int width = 1280;
+        const int height = 720;
+
+        var root = new Canvas { Width = width, Height = height, Background = new SolidColorBrush(Color.FromRgb(0x0E, 0x12, 0x1B)) };
+        BitmapSource? wallBmp = null;
+        if (File.Exists(wallpaperPath))
+        {
+            var bi = new BitmapImage();
+            bi.BeginInit();
+            bi.UriSource = new Uri(wallpaperPath, UriKind.Absolute);
+            bi.DecodePixelWidth = width;
+            bi.CacheOption = BitmapCacheOption.OnLoad;
+            bi.EndInit();
+            bi.Freeze();
+            wallBmp = bi;
+            root.Children.Add(new Image { Source = wallBmp, Width = width, Height = height, Stretch = Stretch.UniformToFill });
+        }
+
+        // Subtle atmospheric dimming for widget legibility over photography
+        root.Children.Add(new Rectangle
+        {
+            Width = width,
+            Height = height,
+            Fill = new LinearGradientBrush(Color.FromArgb(40, 8, 12, 20), Color.FromArgb(95, 6, 10, 18), 90)
+        });
+
+        var placements = new (WidgetKind Kind, double X, double Y, double W, double H, double Radius)[]
+        {
+            (WidgetKind.AnalogClock, 49, 34, 192, 192, 96),
+            (WidgetKind.DigitalClock, 56, 244, 178, 204, 26),
+            (WidgetKind.Battery, 32, 468, 226, 72, 36),
+            (WidgetKind.SystemStats, 280, 34, 324, 184, 22),
+            (WidgetKind.Calendar, 280, 236, 274, 266, 22),
+            (WidgetKind.FocusTimer, 626, 34, 286, 186, 22),
+            (WidgetKind.MediaPlayer, 626, 236, 286, 118, 22),
+            (WidgetKind.QuickNotes, 626, 370, 286, 186, 22),
+            (WidgetKind.Weather, 934, 300, 226, 122, 22)
+        };
+
+        var hosts = new List<WidgetFaceHost>();
+        foreach (var (kind, x, y, w, h, rad) in placements)
+        {
+            // Simulated real Windows 11 DWM Acrylic blur directly behind each glass card in showcase
+            if (wallBmp != null && kind != WidgetKind.AnalogClock)
+            {
+                var blurBg = new Image
+                {
+                    Source = wallBmp,
+                    Width = width,
+                    Height = height,
+                    Stretch = Stretch.UniformToFill,
+                    Effect = new BlurEffect { Radius = 34, RenderingBias = RenderingBias.Quality },
+                    Margin = new Thickness(-x, -y, 0, 0)
+                };
+                var clipHost = new Border
+                {
+                    Width = w,
+                    Height = h,
+                    CornerRadius = new CornerRadius(rad),
+                    Clip = new RectangleGeometry(new Rect(0, 0, w, h), rad, rad),
+                    Child = blurBg
+                };
+                Canvas.SetLeft(clipHost, x);
+                Canvas.SetTop(clipHost, y);
+                root.Children.Add(clipHost);
+            }
+
+            var host = new WidgetFaceHost(kind, fontFamily, 0.72, interactive: false, themeResources: themeResources);
+            host.SeedDemoData();
+            host.TickUpdate();
+            Canvas.SetLeft(host.Root, x);
+            Canvas.SetTop(host.Root, y);
+            root.Children.Add(host.Root);
+            hosts.Add(host);
+        }
+
+        // Right-side clean specification column (minimal, no loud boxes)
+        var specPanel = new Border
+        {
+            Width = 286,
+            CornerRadius = new CornerRadius(22),
+            Padding = new Thickness(22, 20, 22, 20),
+            Background = new SolidColorBrush(Color.FromArgb(140, 14, 18, 28)),
+            BorderBrush = MakeGlassRimBrush(true),
+            BorderThickness = new Thickness(1)
+        };
+        var specStack = new StackPanel();
+        specStack.Children.Add(new TextBlock { Text = "REAL FROSTED GLASS", FontSize = 10.5, FontWeight = FontWeights.SemiBold, Foreground = new SolidColorBrush(Color.FromRgb(0x82, 0xAC, 0xD9)), Margin = new Thickness(0, 0, 0, 6) });
+        specStack.Children.Add(new TextBlock { Text = "Built for Windows 11", FontSize = 17, FontWeight = FontWeights.SemiBold, Foreground = Brushes.White, Margin = new Thickness(0, 0, 0, 10) });
+        specStack.Children.Add(new TextBlock { Text = "Pure anti-aliased frosted glass with specular edges, tabular numerals, and native dark/light adaptation.", FontSize = 12, TextWrapping = TextWrapping.Wrap, Foreground = new SolidColorBrush(Color.FromRgb(200, 210, 226)), Margin = new Thickness(0, 0, 0, 14) });
+        specStack.Children.Add(new TextBlock { Text = "Desktop-only + Zero-idle", FontSize = 13.5, FontWeight = FontWeights.SemiBold, Foreground = Brushes.White, Margin = new Thickness(0, 0, 0, 4) });
+        specStack.Children.Add(new TextBlock { Text = "Pinned to HWND_BOTTOM behind every app. Timers pause automatically when covered and wake instantly on Win+D.", FontSize = 12, TextWrapping = TextWrapping.Wrap, Foreground = new SolidColorBrush(Color.FromRgb(182, 194, 212)) });
+        specPanel.Child = specStack;
+        specPanel.Width = 310;
+        Canvas.SetLeft(specPanel, 934);
+        Canvas.SetTop(specPanel, 34);
+        root.Children.Add(specPanel);
+
+        // Live Floating Dock preview centered at bottom over blurred 4K photo
+        Color accentColor = themeResources.Contains("AuraAccentColor") && themeResources["AuraAccentColor"] is Color ac ? ac : Color.FromRgb(0x82, 0xAC, 0xD9);
+        var dockPreview = AuraFloatingDockWindow.BuildShowcasePreview(isDark: true, accentColor);
+        dockPreview.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+        double dockW = dockPreview.DesiredSize.Width;
+        double dockH = dockPreview.DesiredSize.Height;
+        Canvas.SetLeft(dockPreview, (width - dockW) * 0.5);
+        Canvas.SetTop(dockPreview, height - dockH - 18);
+        root.Children.Add(dockPreview);
+
+        root.Measure(new Size(width, height));
+        root.Arrange(new Rect(0, 0, width, height));
+        root.UpdateLayout();
+
+        var rtb = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
+        rtb.Render(root);
+        var enc = new PngBitmapEncoder();
+        enc.Frames.Add(BitmapFrame.Create(rtb));
+        Directory.CreateDirectory(System.IO.Path.GetDirectoryName(outPath)!);
+        using var fs = new FileStream(outPath, FileMode.Create, FileAccess.Write, FileShare.None);
+        enc.Save(fs);
+
+        foreach (var h in hosts) h.Dispose();
+    }
+
+    private static LinearGradientBrush MakeGlassRimBrush(bool isDark)
+    {
+        var b = new LinearGradientBrush { StartPoint = new Point(0, 0), EndPoint = new Point(0, 1) };
+        if (isDark)
+        {
+            b.GradientStops.Add(new GradientStop(Color.FromArgb(88, 255, 255, 255), 0.0));
+            b.GradientStops.Add(new GradientStop(Color.FromArgb(28, 255, 255, 255), 0.35));
+            b.GradientStops.Add(new GradientStop(Color.FromArgb(12, 255, 255, 255), 1.0));
+        }
+        else
+        {
+            b.GradientStops.Add(new GradientStop(Color.FromArgb(190, 255, 255, 255), 0.0));
+            b.GradientStops.Add(new GradientStop(Color.FromArgb(60, 155, 170, 190), 1.0));
+        }
+        b.Freeze();
+        return b;
+    }
+
+    private sealed class WidgetFaceHost : IDisposable
+    {
+        private readonly WidgetKind _kind;
+        private readonly ResourceDictionary? _resOverride;
+        private readonly bool _interactive;
+        private readonly ScaleTransform _pressScale = new(1, 1);
+        private bool _sleeping;
+        private bool _reducedTrans;
+        private string _fontFamily;
+        private double _opacity;
+
+        public FrameworkElement Root { get; }
+
+        private Color _surfaceColor;
+        private Color _accentColor;
+        private Color _inkPrimary;
+        private Color _inkSecondary;
+        private bool _isDark;
+
+        private System.Windows.Shapes.Path? _analogDial;
+        private Rectangle? _hourHand;
+        private Rectangle? _minHand;
+        private RotateTransform? _hourRot;
+        private RotateTransform? _minRot;
+        private RotateTransform? _secRot;
+        private Border? _secPill;
+
+        private Border? _cardBorder;
+        private Border? _cardBevel;
+        private TextBlock? _digHour;
+        private TextBlock? _digMin;
+        private TextBlock? _digDate;
+        private Border? _digDatePill;
+
+        private TextBlock? _cpuText;
+        private TextBlock? _gpuText;
+        private TextBlock? _ramText;
+        private TextBlock? _ramSubText;
+        private System.Windows.Shapes.Path? _cpuRing;
+        private System.Windows.Shapes.Path? _gpuRing;
+        private System.Windows.Shapes.Path? _ramRing;
+        private System.Windows.Shapes.Path? _cpuTrack;
+        private System.Windows.Shapes.Path? _gpuTrack;
+        private System.Windows.Shapes.Path? _ramTrack;
+        private System.Windows.Shapes.Path? _sparkLine;
+        private System.Windows.Shapes.Path? _sparkFill;
+        private readonly List<double> _cpuHistory = new();
+        private readonly WindowsGpuUsageReader _gpuReader = new();
+        private double _lastGpuPct;
+        private bool _gpuSampleInFlight;
+        private ulong _prevIdle, _prevKernel, _prevUser;
+
+        private TextBlock? _weatherTemp;
+        private TextBlock? _weatherCond;
+        private TextBlock? _weatherCityLine;
+        private Viewbox? _weatherIconHost;
+        private string _weatherCity = string.Empty;
+        private bool _weatherFetchInFlight;
+        private bool _demoWeather;
+        public string WeatherCity => _weatherCity;
+        public event Action<TimeSpan>? BatteryIntervalChanged;
+
+        private TextBlock? _calMonth;
+        private TextBlock? _calYear;
+        private Border? _calYearBadge;
+        private Grid? _calGrid;
+        private int _calRenderedDay = -1;
+
+        private System.Windows.Shapes.Path? _batWave;
+        private TextBlock? _batPct;
+        private TextBlock? _batSub;
+        private double _wavePhase;
+        private int _demoBatteryPct = -1;
+
+        private string _timerMode = "Pomodoro";
+        private bool _timerRunning;
+        private int _timerSeconds = 25 * 60;
+        private int _stopwatchSeconds;
+        private TextBlock? _timerDisplay;
+        private TextBlock? _timerLabel;
+        private Button? _timerToggleBtn;
+        private AuraSlidingSegmentedControl? _timerSeg;
+
+        private TextBlock? _mediaTitle;
+        private TextBlock? _mediaArtist;
+        private TextBlock? _mediaSource;
+        private System.Windows.Shapes.Path? _mediaPlayIcon;
+        private bool _mediaQueryInFlight;
+        private bool _mediaIsPlaying;
+        private bool _demoMedia;
+
+        private TextBox? _notesBox;
+        private DispatcherTimer? _notesSaveTimer;
+
+        public WidgetFaceHost(WidgetKind kind, string? fontFamily, double opacity, bool interactive, ResourceDictionary? themeResources = null, string? weatherCity = null)
+        {
+            _kind = kind;
+            _interactive = interactive;
+            _resOverride = themeResources;
+            _fontFamily = string.IsNullOrWhiteSpace(fontFamily) ? "Segoe UI Variable Display, Segoe UI" : fontFamily!;
+            _opacity = Math.Max(0.0, Math.Min(1.0, opacity));
+            _weatherCity = (weatherCity ?? string.Empty).Trim();
+
+            ResolvePalette();
+            var face = BuildFace();
+            if (_cardBorder != null)
+            {
+                var layer = new Grid { Width = _cardBorder.Width, Height = _cardBorder.Height };
+                layer.Children.Add(face);
+                _cardBevel = new Border
+                {
+                    CornerRadius = new CornerRadius(Math.Max(0, _cardBorder.CornerRadius.TopLeft - 1.0)),
+                    Margin = new Thickness(1),
+                    BorderThickness = new Thickness(0, 1, 0, 0),
+                    BorderBrush = MakeInnerBevelBrush(_isDark),
+                    IsHitTestVisible = false
+                };
+                layer.Children.Add(_cardBevel);
+                Root = layer;
+            }
+            else
+            {
+                Root = face;
+            }
+            Root.RenderTransformOrigin = new Point(0.5, 0.5);
+            Root.RenderTransform = _pressScale;
+            ApplyTheme(_fontFamily, _opacity, false);
+        }
+
+        public void SetSleeping(bool sleeping) => _sleeping = sleeping;
+
+        public void SetPressed(bool pressed)
+        {
+            if (AuraMotion.ShouldReduceMotion) return;
+            var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+            double target = pressed ? 0.985 : 1.0;
+            _pressScale.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(target, TimeSpan.FromMilliseconds(pressed ? 85 : 160)) { EasingFunction = ease });
+            _pressScale.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(target, TimeSpan.FromMilliseconds(pressed ? 85 : 160)) { EasingFunction = ease });
+        }
+
+        public void SeedDemoData()
+        {
+            if (_kind == WidgetKind.SystemStats)
+            {
+                _cpuHistory.Clear();
+                _cpuHistory.AddRange(new double[] { 18, 22, 19, 28, 36, 31, 27, 42, 39, 34, 29, 33, 45, 41, 38, 35, 32, 37, 34, 28, 31, 29, 34, 32 });
+                _lastGpuPct = 19;
+                UpdateStatsVisuals(28, 19, 54, 17.3);
+            }
+            else if (_kind == WidgetKind.Battery) _demoBatteryPct = 82;
+            else if (_kind == WidgetKind.QuickNotes && _notesBox != null)
+                _notesBox.Text = "- Review Phase 5 ISO hook\n- Compare Alpine Dawn light mode\n- Test Win+D instant wake";
+            else if (_kind == WidgetKind.FocusTimer) { _timerMode = "Pomodoro"; _timerSeconds = 24 * 60 + 18; }
+            else if (_kind == WidgetKind.MediaPlayer) { _demoMedia = true; }
+            else if (_kind == WidgetKind.Weather) { _demoWeather = true; }
+        }
+
+        private void ResolvePalette()
+        {
+            Color GetColor(string key, Color fallback)
+            {
+                object? obj = _resOverride != null && _resOverride.Contains(key)
+                    ? _resOverride[key]
+                    : Application.Current?.TryFindResource(key);
+                if (obj is Color c) return c;
+                if (obj is SolidColorBrush sb) return sb.Color;
+                return fallback;
+            }
+            _surfaceColor = GetColor("AuraSurfaceColor", Color.FromRgb(0x16, 0x1A, 0x24));
+            _accentColor = GetColor("AuraAccentColor", Color.FromRgb(0x82, 0xAC, 0xD9));
+            _inkPrimary = GetColor("AuraInkPrimaryColor", Color.FromRgb(0xF5, 0xF7, 0xFB));
+            _inkSecondary = GetColor("AuraInkSecondaryColor", Color.FromRgb(0xB4, 0xBE, 0xCE));
+            _isDark = (0.299 * _surfaceColor.R + 0.587 * _surfaceColor.G + 0.114 * _surfaceColor.B) / 255.0 < 0.5;
+        }
+
+        private static SolidColorBrush FrozenBrush(Color c)
+        {
+            var b = new SolidColorBrush(c);
+            b.Freeze();
+            return b;
+        }
+
+        private Brush GlassFill()
+        {
+            if (_opacity <= 0.01) return Brushes.Transparent;
+            if (_reducedTrans) return FrozenBrush(Color.FromArgb(244, _surfaceColor.R, _surfaceColor.G, _surfaceColor.B));
+
+            double clamped = Math.Max(0.0, Math.Min(1.0, _opacity));
+            byte topA = (byte)Math.Round(clamped * (_isDark ? 224 : 234));
+            byte botA = (byte)Math.Round(clamped * (_isDark ? 206 : 220));
+            var grad = new LinearGradientBrush { StartPoint = new Point(0, 0), EndPoint = new Point(0, 1) };
+            if (_isDark)
+            {
+                grad.GradientStops.Add(new GradientStop(Color.FromArgb(topA, (byte)Math.Min(255, _surfaceColor.R + 12), (byte)Math.Min(255, _surfaceColor.G + 14), (byte)Math.Min(255, _surfaceColor.B + 18)), 0.0));
+                grad.GradientStops.Add(new GradientStop(Color.FromArgb(botA, (byte)Math.Max(0, _surfaceColor.R - 5), (byte)Math.Max(0, _surfaceColor.G - 5), (byte)Math.Max(0, _surfaceColor.B - 5)), 1.0));
+            }
+            else
+            {
+                grad.GradientStops.Add(new GradientStop(Color.FromArgb(topA, 255, 255, 255), 0.0));
+                grad.GradientStops.Add(new GradientStop(Color.FromArgb(botA, 240, 244, 250), 1.0));
+            }
+            grad.Freeze();
+            return grad;
+        }
+
+        private static Brush MakeInnerBevelBrush(bool isDark, double opacityFactor = 1.0)
+        {
+            if (opacityFactor <= 0.01) return Brushes.Transparent;
+            byte a = (byte)Math.Round((isDark ? 34.0 : 155.0) * Math.Max(0.0, Math.Min(1.0, opacityFactor)));
+            return FrozenBrush(Color.FromArgb(a, 255, 255, 255));
+        }
+
+        private static DropShadowEffect? MakeCardShadow(bool isDark, double opacityFactor = 1.0)
+        {
+            if (opacityFactor <= 0.01) return null;
+            var eff = new DropShadowEffect
+            {
+                Color = isDark ? Colors.Black : Color.FromRgb(0x18, 0x22, 0x35),
+                BlurRadius = 18,
+                ShadowDepth = 4,
+                Direction = 270,
+                Opacity = (isDark ? 0.40 : 0.15) * Math.Max(0.0, Math.Min(1.0, opacityFactor)),
+                RenderingBias = RenderingBias.Performance
+            };
+            eff.Freeze();
+            return eff;
+        }
+
+        private Border MakeGlassCard(double width, double height, double radius, Thickness pad) => new()
+        {
+            Width = width,
+            Height = height,
+            CornerRadius = new CornerRadius(radius),
+            Padding = pad,
+            BorderThickness = new Thickness(1),
+            Background = GlassFill(),
+            BorderBrush = MakeGlassRimBrush(_isDark),
+            Effect = _interactive ? MakeCardShadow(_isDark) : null,
+            Cursor = Cursors.SizeAll
+        };
+
+        private FrameworkElement BuildFace() => _kind switch
+        {
+            WidgetKind.AnalogClock => BuildAnalogClock(),
+            WidgetKind.DigitalClock => BuildDigitalClock(),
+            WidgetKind.SystemStats => BuildSystemStats(),
+            WidgetKind.Calendar => BuildCalendar(),
+            WidgetKind.Battery => BuildBattery(),
+            WidgetKind.FocusTimer => BuildFocusTimer(),
+            WidgetKind.QuickNotes => BuildQuickNotes(),
+            WidgetKind.MediaPlayer => BuildMediaPlayer(),
+            WidgetKind.Weather => BuildWeather(),
+            _ => BuildDigitalClock()
+        };
+
+        private FrameworkElement BuildAnalogClock()
+        {
+            const double size = 192;
+            var grid = new Grid { Width = size, Height = size, Cursor = Cursors.SizeAll };
+            _analogDial = new System.Windows.Shapes.Path
+            {
+                Data = BuildScallopGeometry(size / 2, size / 2, size * 0.455, size * 0.015, 12, 240),
+                StrokeThickness = 1.2
+            };
+            grid.Children.Add(_analogDial);
+
+            for (int i = 0; i < 4; i++)
+            {
+                double a = i * Math.PI / 2.0;
+                var dot = new Ellipse { Width = 4.2, Height = 4.2, Fill = new SolidColorBrush(Color.FromArgb(130, _inkPrimary.R, _inkPrimary.G, _inkPrimary.B)), HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(size / 2 + Math.Sin(a) * size * 0.365 - 2.1, size / 2 - Math.Cos(a) * size * 0.365 - 2.1, 0, 0) };
+                grid.Children.Add(dot);
+            }
+
+            _hourRot = new RotateTransform(0);
+            _hourHand = new Rectangle { Width = 13, Height = 46, RadiusX = 6.5, RadiusY = 6.5, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, -33, 0, 0), RenderTransformOrigin = new Point(0.5, 39.5 / 46.0), RenderTransform = _hourRot };
+            grid.Children.Add(_hourHand);
+
+            _minRot = new RotateTransform(0);
+            _minHand = new Rectangle { Width = 12, Height = 68, RadiusX = 6, RadiusY = 6, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, -54, 0, 0), RenderTransformOrigin = new Point(0.5, 62.0 / 68.0), RenderTransform = _minRot };
+            grid.Children.Add(_minHand);
+
+            _secRot = new RotateTransform(0);
+            var secCarrier = new Grid { Width = size, Height = size, RenderTransformOrigin = new Point(0.5, 0.5), RenderTransform = _secRot };
+            _secPill = new Border { Width = 9, Height = 9, CornerRadius = new CornerRadius(4.5), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 22, 0, 0) };
+            secCarrier.Children.Add(_secPill);
+            grid.Children.Add(secCarrier);
+            grid.Children.Add(new Ellipse { Width = 6, Height = 6, Fill = new SolidColorBrush(_surfaceColor), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center });
+            return grid;
+        }
+
+        private FrameworkElement BuildDigitalClock()
+        {
+            // Serpantinum ClockFaceMaterial-inspired vertical stacked layout:
+            // bold HH over vibrant accent mm with a crisp bold cool-toned date pill underneath.
+            _cardBorder = MakeGlassCard(178, 204, 26, new Thickness(16, 16, 16, 14));
+            var stack = new StackPanel
+            {
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            var digitShadow = new DropShadowEffect
+            {
+                Color = Colors.Black,
+                BlurRadius = 10,
+                ShadowDepth = 2,
+                Direction = 270,
+                Opacity = 0.28,
+                RenderingBias = RenderingBias.Quality
+            };
+            digitShadow.Freeze();
+
+            _digHour = new TextBlock
+            {
+                FontSize = 62,
+                FontWeight = FontWeights.Black,
+                Text = DateTime.Now.ToString("HH"),
+                LineHeight = 56,
+                LineStackingStrategy = LineStackingStrategy.BlockLineHeight,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                Effect = digitShadow
+            };
+            Typography.SetNumeralAlignment(_digHour, FontNumeralAlignment.Tabular);
+
+            _digMin = new TextBlock
+            {
+                FontSize = 62,
+                FontWeight = FontWeights.Black,
+                Text = DateTime.Now.ToString("mm"),
+                LineHeight = 56,
+                LineStackingStrategy = LineStackingStrategy.BlockLineHeight,
+                Margin = new Thickness(0, -2, 0, 0),
+                HorizontalAlignment = HorizontalAlignment.Center,
+                Effect = digitShadow
+            };
+            Typography.SetNumeralAlignment(_digMin, FontNumeralAlignment.Tabular);
+
+            _digDate = new TextBlock
+            {
+                FontSize = 12,
+                FontWeight = FontWeights.Bold,
+                Text = DateTime.Now.ToString("ddd, MMM d"),
+                HorizontalAlignment = HorizontalAlignment.Center
+            };
+            _digDatePill = new Border
+            {
+                CornerRadius = new CornerRadius(10),
+                Padding = new Thickness(12, 4, 12, 4),
+                Margin = new Thickness(0, 12, 0, 0),
+                HorizontalAlignment = HorizontalAlignment.Center,
+                Child = _digDate
+            };
+
+            stack.Children.Add(_digHour);
+            stack.Children.Add(_digMin);
+            stack.Children.Add(_digDatePill);
+            _cardBorder.Child = stack;
+            return _cardBorder;
+        }
+
+        private FrameworkElement BuildSystemStats()
+        {
+            _cardBorder = MakeGlassCard(324, 184, 22, new Thickness(16, 16, 16, 14));
+            var layout = new Grid();
+            layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            layout.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+
+            var ringsRow = new Grid();
+            ringsRow.ColumnDefinitions.Add(new ColumnDefinition());
+            ringsRow.ColumnDefinitions.Add(new ColumnDefinition());
+            ringsRow.ColumnDefinitions.Add(new ColumnDefinition());
+            var cpuBox = MakeRingBox("CPU", out _cpuTrack, out _cpuRing, out _cpuText, out _);
+            var gpuBox = MakeRingBox("GPU", out _gpuTrack, out _gpuRing, out _gpuText, out _);
+            var ramBox = MakeRingBox("RAM", out _ramTrack, out _ramRing, out _ramText, out _ramSubText);
+            Grid.SetColumn(cpuBox, 0); Grid.SetColumn(gpuBox, 1); Grid.SetColumn(ramBox, 2);
+            ringsRow.Children.Add(cpuBox); ringsRow.Children.Add(gpuBox); ringsRow.Children.Add(ramBox);
+            layout.Children.Add(ringsRow);
+
+            var sparkHost = new Grid { Margin = new Thickness(2, 16, 2, 0), Height = 54, ClipToBounds = true };
+            _sparkFill = new System.Windows.Shapes.Path();
+            _sparkLine = new System.Windows.Shapes.Path { StrokeThickness = 2.0, StrokeLineJoin = PenLineJoin.Round };
+            sparkHost.Children.Add(_sparkFill);
+            sparkHost.Children.Add(_sparkLine);
+            Grid.SetRow(sparkHost, 1);
+            layout.Children.Add(sparkHost);
+            _cardBorder.Child = layout;
+            return _cardBorder;
+        }
+
+        private FrameworkElement BuildWeather()
+        {
+            _cardBorder = MakeGlassCard(226, 122, 22, new Thickness(18, 14, 18, 14));
+            var layout = new Grid();
+            layout.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            layout.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            var left = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+            _weatherTemp = new TextBlock { Text = "--°", FontSize = 40, FontWeight = FontWeights.Light, LineHeight = 40, LineStackingStrategy = LineStackingStrategy.BlockLineHeight };
+            Typography.SetNumeralAlignment(_weatherTemp, FontNumeralAlignment.Tabular);
+            _weatherCond = new TextBlock { Text = "Loading...", FontSize = 12.5, FontWeight = FontWeights.SemiBold, Margin = new Thickness(1, 5, 0, 0), TextTrimming = TextTrimming.CharacterEllipsis };
+            _weatherCityLine = new TextBlock { Text = string.IsNullOrEmpty(_weatherCity) ? "Auto location" : _weatherCity, FontSize = 11, Margin = new Thickness(1, 2, 0, 0), TextTrimming = TextTrimming.CharacterEllipsis };
+            left.Children.Add(_weatherTemp);
+            left.Children.Add(_weatherCond);
+            left.Children.Add(_weatherCityLine);
+            layout.Children.Add(left);
+
+            _weatherIconHost = new Viewbox { Width = 44, Height = 44, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 0, 0) };
+            _weatherIconHost.Child = BuildWeatherIcon("PartlyCloudy");
+            Grid.SetColumn(_weatherIconHost, 1);
+            layout.Children.Add(_weatherIconHost);
+
+            _cardBorder.Child = layout;
+            return _cardBorder;
+        }
+
+        private FrameworkElement BuildWeatherIcon(string kind)
+        {
+            var c = new Canvas { Width = 36, Height = 36 };
+            var sunBrush = FrozenBrush(Color.FromRgb(0xF6, 0xC6, 0x5B));
+            var cloudBrush = FrozenBrush(Color.FromArgb(230, _inkPrimary.R, _inkPrimary.G, _inkPrimary.B));
+            var rainBrush = FrozenBrush(_accentColor);
+
+            switch (kind)
+            {
+                case "Clear":
+                    c.Children.Add(new Ellipse { Width = 18, Height = 18, Fill = sunBrush, Margin = new Thickness(9, 9, 0, 0) });
+                    break;
+                case "ClearNight":
+                    c.Children.Add(new System.Windows.Shapes.Path { Data = Geometry.Parse("M 22,6 A 12,12 0 1 0 30,24 A 9.5,9.5 0 1 1 22,6 Z"), Fill = FrozenBrush(MixColor(_accentColor, Colors.White, 0.35)) });
+                    break;
+                case "PartlyCloudy":
+                    c.Children.Add(new Ellipse { Width = 13, Height = 13, Fill = sunBrush, Margin = new Thickness(18, 6, 0, 0) });
+                    c.Children.Add(new System.Windows.Shapes.Path { Data = Geometry.Parse("M 9,26 H 26 A 5,5 0 0 0 26,16 A 7,7 0 0 0 13,13 A 5.5,5.5 0 0 0 9,26 Z"), Fill = cloudBrush });
+                    break;
+                case "Rain":
+                    c.Children.Add(new System.Windows.Shapes.Path { Data = Geometry.Parse("M 9,22 H 26 A 5,5 0 0 0 26,12 A 7,7 0 0 0 13,9 A 5.5,5.5 0 0 0 9,22 Z"), Fill = cloudBrush });
+                    c.Children.Add(new Line { X1 = 12, Y1 = 25, X2 = 10, Y2 = 30, Stroke = rainBrush, StrokeThickness = 2, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round });
+                    c.Children.Add(new Line { X1 = 19, Y1 = 25, X2 = 17, Y2 = 30, Stroke = rainBrush, StrokeThickness = 2, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round });
+                    c.Children.Add(new Line { X1 = 26, Y1 = 25, X2 = 24, Y2 = 30, Stroke = rainBrush, StrokeThickness = 2, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round });
+                    break;
+                case "Snow":
+                    c.Children.Add(new System.Windows.Shapes.Path { Data = Geometry.Parse("M 9,22 H 26 A 5,5 0 0 0 26,12 A 7,7 0 0 0 13,9 A 5.5,5.5 0 0 0 9,22 Z"), Fill = cloudBrush });
+                    c.Children.Add(new Ellipse { Width = 4, Height = 4, Fill = FrozenBrush(Colors.White), Margin = new Thickness(10, 26, 0, 0) });
+                    c.Children.Add(new Ellipse { Width = 4, Height = 4, Fill = FrozenBrush(Colors.White), Margin = new Thickness(17, 28, 0, 0) });
+                    c.Children.Add(new Ellipse { Width = 4, Height = 4, Fill = FrozenBrush(Colors.White), Margin = new Thickness(24, 26, 0, 0) });
+                    break;
+                case "Storm":
+                    c.Children.Add(new System.Windows.Shapes.Path { Data = Geometry.Parse("M 9,21 H 26 A 5,5 0 0 0 26,11 A 7,7 0 0 0 13,8 A 5.5,5.5 0 0 0 9,21 Z"), Fill = cloudBrush });
+                    c.Children.Add(new System.Windows.Shapes.Path { Data = Geometry.Parse("M 19,21 L 14,27 H 18 L 16,33 L 23,25 H 19 Z"), Fill = sunBrush });
+                    break;
+                case "Fog":
+                    c.Children.Add(new Line { X1 = 6, Y1 = 14, X2 = 30, Y2 = 14, Stroke = cloudBrush, StrokeThickness = 2.5, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round });
+                    c.Children.Add(new Line { X1 = 9, Y1 = 20, X2 = 28, Y2 = 20, Stroke = cloudBrush, StrokeThickness = 2.5, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round });
+                    c.Children.Add(new Line { X1 = 6, Y1 = 26, X2 = 25, Y2 = 26, Stroke = cloudBrush, StrokeThickness = 2.5, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round });
+                    break;
+                default:
+                    c.Children.Add(new System.Windows.Shapes.Path { Data = Geometry.Parse("M 9,26 H 26 A 5,5 0 0 0 26,16 A 7,7 0 0 0 13,13 A 5.5,5.5 0 0 0 9,26 Z"), Fill = cloudBrush });
+                    break;
+            }
+            return c;
+        }
+
+        private FrameworkElement MakeRingBox(string label, out System.Windows.Shapes.Path track, out System.Windows.Shapes.Path arc, out TextBlock valueText, out TextBlock? subText)
+        {
+            var stack = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            var ring = new Grid { Width = 52, Height = 52, Margin = new Thickness(0, 0, 7, 0) };
+            track = new System.Windows.Shapes.Path { Data = BuildArcGeometry(26, 26, 21, 0, 359.5), StrokeThickness = 4.5 };
+            arc = new System.Windows.Shapes.Path { StrokeThickness = 4.5, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round };
+            valueText = new TextBlock { Text = "0%", FontSize = 11.5, FontWeight = FontWeights.SemiBold, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+            Typography.SetNumeralAlignment(valueText, FontNumeralAlignment.Tabular);
+            ring.Children.Add(track); ring.Children.Add(arc); ring.Children.Add(valueText);
+
+            var meta = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+            meta.Children.Add(new TextBlock { Text = label, FontSize = 10, FontWeight = FontWeights.SemiBold, Foreground = FrozenBrush(_inkSecondary) });
+            subText = new TextBlock { Text = label == "CPU" ? "load" : label == "GPU" ? "3D" : "used", FontSize = 10.5, FontWeight = FontWeights.Medium, Foreground = FrozenBrush(_inkPrimary) };
+            meta.Children.Add(subText);
+            stack.Children.Add(ring); stack.Children.Add(meta);
+            return stack;
+        }
+
+        private FrameworkElement BuildCalendar()
+        {
+            _cardBorder = MakeGlassCard(274, 266, 22, new Thickness(18, 16, 18, 16));
+            var layout = new Grid();
+            layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            layout.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+
+            var header = new Grid { Margin = new Thickness(0, 0, 0, 10) };
+            _calMonth = new TextBlock { FontSize = 19, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center };
+            _calYear = new TextBlock { FontSize = 11, FontWeight = FontWeights.SemiBold };
+            _calYearBadge = new Border { CornerRadius = new CornerRadius(10), Padding = new Thickness(10, 3, 10, 3), HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center, Child = _calYear };
+            header.Children.Add(_calMonth); header.Children.Add(_calYearBadge);
+            layout.Children.Add(header);
+
+            var dowRow = new Grid { Margin = new Thickness(0, 0, 0, 6) };
+            string[] days = ["M", "T", "W", "T", "F", "S", "S"];
+            for (int i = 0; i < 7; i++)
+            {
+                dowRow.ColumnDefinitions.Add(new ColumnDefinition());
+                var tb = new TextBlock { Text = days[i], FontSize = 10.5, FontWeight = FontWeights.SemiBold, HorizontalAlignment = HorizontalAlignment.Center, Foreground = new SolidColorBrush(Color.FromArgb(160, _inkSecondary.R, _inkSecondary.G, _inkSecondary.B)) };
+                Grid.SetColumn(tb, i); dowRow.Children.Add(tb);
+            }
+            Grid.SetRow(dowRow, 1); layout.Children.Add(dowRow);
+
+            _calGrid = new Grid(); Grid.SetRow(_calGrid, 2); layout.Children.Add(_calGrid);
+            _cardBorder.Child = layout;
+            return _cardBorder;
+        }
+
+        private FrameworkElement BuildBattery()
+        {
+            _cardBorder = MakeGlassCard(226, 72, 36, new Thickness(0));
+            _cardBorder.ClipToBounds = true;
+            var grid = new Grid { Clip = new RectangleGeometry(new Rect(0, 0, 226, 72), 36, 36) };
+            _batWave = new System.Windows.Shapes.Path();
+            grid.Children.Add(_batWave);
+            var textRow = new Grid { Margin = new Thickness(22, 0, 22, 0), VerticalAlignment = VerticalAlignment.Center };
+            _batPct = new TextBlock { FontSize = 24, FontWeight = FontWeights.Light, VerticalAlignment = VerticalAlignment.Center };
+            Typography.SetNumeralAlignment(_batPct, FontNumeralAlignment.Tabular);
+            _batSub = new TextBlock { FontSize = 11.5, FontWeight = FontWeights.Medium, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
+            textRow.Children.Add(_batPct); textRow.Children.Add(_batSub);
+            grid.Children.Add(textRow);
+            _cardBorder.Child = grid;
+            return _cardBorder;
+        }
+
+        private FrameworkElement BuildFocusTimer()
+        {
+            _cardBorder = MakeGlassCard(286, 186, 22, new Thickness(18, 14, 18, 16));
+            var stack = new StackPanel();
+
+            _timerSeg = new AuraSlidingSegmentedControl
+            {
+                OptionLabels = "Timer,Stopwatch,Pomodoro",
+                OptionValues = "Timer,Stopwatch,Pomodoro",
+                SelectedValue = _timerMode,
+                ItemPadding = new Thickness(10, 5, 10, 5),
+                HorizontalAlignment = HorizontalAlignment.Center
+            };
+            _timerSeg.SelectionChanged += val => { _timerMode = val; ResetTimer(); };
+            stack.Children.Add(_timerSeg);
+
+            _timerDisplay = new TextBlock { Text = "25:00", FontSize = 38, FontWeight = FontWeights.Light, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 12, 0, 0) };
+            Typography.SetNumeralAlignment(_timerDisplay, FontNumeralAlignment.Tabular);
+            _timerLabel = new TextBlock { Text = "Pomodoro", FontSize = 11, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 2, 0, 10) };
+            stack.Children.Add(_timerDisplay); stack.Children.Add(_timerLabel);
+
+            var controls = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center };
+            _timerToggleBtn = MakeMiniPillButton("Start", () => { _timerRunning = !_timerRunning; UpdateTimerVisuals(); });
+            _timerToggleBtn.Padding = new Thickness(22, 6, 22, 6);
+            _timerToggleBtn.Margin = new Thickness(0, 0, 8, 0);
+            var resetBtn = MakeMiniPillButton("Reset", ResetTimer);
+            resetBtn.Padding = new Thickness(16, 6, 16, 6);
+            controls.Children.Add(_timerToggleBtn); controls.Children.Add(resetBtn);
+            stack.Children.Add(controls);
+
+            _cardBorder.Child = stack;
+            UpdateTimerVisuals();
+            return _cardBorder;
+        }
+
+        private FrameworkElement BuildMediaPlayer()
+        {
+            _cardBorder = MakeGlassCard(286, 118, 22, new Thickness(18, 14, 18, 14));
+            var layout = new Grid();
+            layout.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            layout.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            var meta = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 0) };
+            _mediaSource = new TextBlock { Text = "NOW PLAYING", FontSize = 10, FontWeight = FontWeights.SemiBold, Foreground = new SolidColorBrush(_accentColor) };
+            _mediaTitle = new TextBlock { Text = "Nothing playing", FontSize = 13.5, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(0, 4, 0, 0) };
+            _mediaArtist = new TextBlock { Text = string.Empty, FontSize = 11.5, TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(0, 2, 0, 0), Visibility = Visibility.Collapsed };
+            meta.Children.Add(_mediaSource);
+            meta.Children.Add(_mediaTitle);
+            meta.Children.Add(_mediaArtist);
+            layout.Children.Add(meta);
+
+            var transport = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            var prevBtn = MakeGlyphMediaButton("M 7,1 L 2,5 L 7,9 Z M 1,1 L 2,1 L 2,9 L 1,9 Z", () => TriggerMediaAction(0), isAccent: false, out _);
+            var playBtn = MakeGlyphMediaButton("M 2,1 L 9,5 L 2,9 Z", () => TriggerMediaAction(1), isAccent: true, out _mediaPlayIcon);
+            playBtn.Margin = new Thickness(6, 0, 6, 0);
+            var nextBtn = MakeGlyphMediaButton("M 2,1 L 7,5 L 2,9 Z M 7,1 L 8,1 L 8,9 L 7,9 Z", () => TriggerMediaAction(2), isAccent: false, out _);
+            transport.Children.Add(prevBtn); transport.Children.Add(playBtn); transport.Children.Add(nextBtn);
+            Grid.SetColumn(transport, 1);
+            layout.Children.Add(transport);
+
+            _cardBorder.Child = layout;
+            return _cardBorder;
+        }
+
+        private FrameworkElement BuildQuickNotes()
+        {
+            _cardBorder = MakeGlassCard(286, 190, 22, new Thickness(18, 14, 18, 14));
+            var layout = new Grid();
+            layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            layout.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+
+            var header = new Grid { Margin = new Thickness(0, 0, 0, 8) };
+            header.Children.Add(new TextBlock { Text = "Quick notes", FontSize = 13, FontWeight = FontWeights.SemiBold, Foreground = new SolidColorBrush(_inkPrimary) });
+            header.Children.Add(new TextBlock { Text = "Local only", FontSize = 10.5, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center, Foreground = new SolidColorBrush(Color.FromArgb(150, _inkSecondary.R, _inkSecondary.G, _inkSecondary.B)) });
+            layout.Children.Add(header);
+
+            _notesBox = new TextBox
+            {
+                AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                Background = Brushes.Transparent, BorderThickness = new Thickness(0), FontSize = 12.5, Cursor = Cursors.IBeam,
+                Text = _interactive ? LoadNotesText() : string.Empty
+            };
+            if (_interactive)
+            {
+                _notesSaveTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(450) };
+                _notesSaveTimer.Tick += (_, _) => { _notesSaveTimer.Stop(); SaveNotesText(_notesBox.Text); };
+                _notesBox.TextChanged += (_, _) => { _notesSaveTimer.Stop(); _notesSaveTimer.Start(); };
+            }
+            Grid.SetRow(_notesBox, 1); layout.Children.Add(_notesBox);
+            _cardBorder.Child = layout;
+            return _cardBorder;
+        }
+
+        private Button MakeGlyphMediaButton(string pathData, Action onClick, bool isAccent, out System.Windows.Shapes.Path glyphPath)
+        {
+            glyphPath = new System.Windows.Shapes.Path
+            {
+                Data = Geometry.Parse(pathData),
+                Fill = new SolidColorBrush(isAccent ? (_isDark ? Color.FromRgb(0x0E, 0x12, 0x1A) : Colors.White) : _inkPrimary),
+                Stretch = Stretch.Uniform,
+                Width = 11,
+                Height = 11
+            };
+            var btn = new Button
+            {
+                Width = isAccent ? 36 : 30,
+                Height = isAccent ? 36 : 30,
+                Cursor = Cursors.Hand,
+                FocusVisualStyle = null,
+                Background = isAccent ? new SolidColorBrush(_accentColor) : new SolidColorBrush(Color.FromArgb(40, 255, 255, 255)),
+                Content = glyphPath
+            };
+            var tpl = new ControlTemplate(typeof(Button));
+            var bd = new FrameworkElementFactory(typeof(Border));
+            bd.SetValue(Border.CornerRadiusProperty, new CornerRadius(isAccent ? 18 : 15));
+            bd.SetBinding(Border.BackgroundProperty, new System.Windows.Data.Binding("Background") { RelativeSource = System.Windows.Data.RelativeSource.TemplatedParent });
+            var cp = new FrameworkElementFactory(typeof(ContentPresenter));
+            cp.SetValue(HorizontalAlignmentProperty, HorizontalAlignment.Center);
+            cp.SetValue(VerticalAlignmentProperty, VerticalAlignment.Center);
+            bd.AppendChild(cp);
+            tpl.VisualTree = bd;
+            btn.Template = tpl;
+            btn.Click += (_, _) => onClick();
+            return btn;
+        }
+
+        private Button MakeMiniPillButton(string text, Action onClick)
+        {
+            var btn = new Button
+            {
+                Content = text, FontSize = 11.5, FontWeight = FontWeights.SemiBold, Padding = new Thickness(10, 5, 10, 5),
+                Cursor = Cursors.Hand, FocusVisualStyle = null, BorderThickness = new Thickness(0),
+                Background = new SolidColorBrush(Color.FromArgb(30, 255, 255, 255)), Foreground = new SolidColorBrush(_inkPrimary)
+            };
+            var tpl = new ControlTemplate(typeof(Button));
+            var border = new FrameworkElementFactory(typeof(Border));
+            border.SetValue(Border.CornerRadiusProperty, new CornerRadius(8));
+            border.SetBinding(Border.BackgroundProperty, new System.Windows.Data.Binding("Background") { RelativeSource = System.Windows.Data.RelativeSource.TemplatedParent });
+            border.SetBinding(Border.PaddingProperty, new System.Windows.Data.Binding("Padding") { RelativeSource = System.Windows.Data.RelativeSource.TemplatedParent });
+            var cp = new FrameworkElementFactory(typeof(ContentPresenter));
+            cp.SetValue(HorizontalAlignmentProperty, HorizontalAlignment.Center);
+            cp.SetValue(VerticalAlignmentProperty, VerticalAlignment.Center);
+            border.AppendChild(cp);
+            tpl.VisualTree = border;
+            btn.Template = tpl;
+            btn.Click += (_, _) => onClick();
+            return btn;
+        }
+
+        public void SetWeatherCity(string city, bool refreshNow)
+        {
+            _weatherCity = (city ?? string.Empty).Trim();
+            if (refreshNow && _kind == WidgetKind.Weather)
+            {
+                RefreshWeather(force: true);
+            }
+        }
+
+        public void RefreshWeather(bool force)
+        {
+            if (_demoWeather || _weatherFetchInFlight || _kind != WidgetKind.Weather) return;
+            _weatherFetchInFlight = true;
+            string q = _weatherCity;
+            WeatherWidgetService.GetWeatherAsync(q, force).ContinueWith(t =>
+            {
+                WeatherSnapshot? snap = t.Status == System.Threading.Tasks.TaskStatus.RanToCompletion ? t.Result : null;
+                Root.Dispatcher.BeginInvoke(new Action(() =>
+                {
+                    _weatherFetchInFlight = false;
+                    if (snap != null) ApplyWeatherSnapshot(snap);
+                    else if (_weatherCond != null) _weatherCond.Text = "Offline";
+                }));
+            });
+        }
+
+        private void ApplyWeatherSnapshot(WeatherSnapshot snap)
+        {
+            var (label, iconKind) = WeatherWidgetService.DescribeWmoCode(snap.WeatherCode, snap.IsDay);
+            if (_weatherTemp != null) _weatherTemp.Text = $"{Math.Round(snap.TemperatureC):F0}°";
+            if (_weatherCond != null) _weatherCond.Text = label;
+            if (_weatherCityLine != null) _weatherCityLine.Text = $"{snap.City} · {Math.Round(snap.WindKmh):F0} km/h";
+            if (_weatherIconHost != null) _weatherIconHost.Child = BuildWeatherIcon(iconKind);
+        }
+
+        public void ApplyTheme(string? fontFamily, double opacity, bool reducedTransparency)
+        {
+            if (!string.IsNullOrWhiteSpace(fontFamily)) _fontFamily = fontFamily!;
+            _opacity = Math.Max(0.0, Math.Min(1.0, opacity));
+            _reducedTrans = reducedTransparency;
+            ResolvePalette();
+            var ff = new FontFamily(_fontFamily);
+            bool zeroBg = !_reducedTrans && _opacity <= 0.01;
+
+            if (_cardBorder != null)
+            {
+                _cardBorder.Background = GlassFill();
+                _cardBorder.BorderBrush = zeroBg ? Brushes.Transparent : MakeGlassRimBrush(_isDark);
+                _cardBorder.Opacity = 1.0;
+                _cardBorder.Effect = (_interactive && !zeroBg) ? MakeCardShadow(_isDark, _opacity) : null;
+            }
+            if (_cardBevel != null)
+            {
+                _cardBevel.Visibility = zeroBg ? Visibility.Collapsed : Visibility.Visible;
+                _cardBevel.BorderBrush = MakeInnerBevelBrush(_isDark, _opacity);
+            }
+
+            if (_analogDial != null)
+            {
+                if (zeroBg)
+                {
+                    _analogDial.Fill = Brushes.Transparent;
+                    _analogDial.Stroke = Brushes.Transparent;
+                    _analogDial.Effect = null;
+                }
+                else
+                {
+                    byte dialA = (byte)Math.Round(_opacity * 224);
+                    _analogDial.Fill = FrozenBrush(Color.FromArgb(dialA, _surfaceColor.R, _surfaceColor.G, _surfaceColor.B));
+                    _analogDial.Stroke = MakeGlassRimBrush(_isDark);
+                    if (_interactive) _analogDial.Effect = MakeCardShadow(_isDark, _opacity);
+                }
+                if (_hourHand != null) _hourHand.Fill = FrozenBrush(_inkPrimary);
+                if (_minHand != null) _minHand.Fill = FrozenBrush(_accentColor);
+                if (_secPill != null) _secPill.Background = FrozenBrush(MixColor(_accentColor, Colors.White, 0.35));
+            }
+
+            var inkPrimBrush = FrozenBrush(_inkPrimary);
+            var inkSecBrush = FrozenBrush(_inkSecondary);
+            var accentBrush = FrozenBrush(_accentColor);
+
+            if (_digHour != null) { _digHour.FontFamily = ff; _digHour.Foreground = inkPrimBrush; }
+            if (_digMin != null) { _digMin.FontFamily = ff; _digMin.Foreground = FrozenBrush(MixColor(_accentColor, Colors.White, _isDark ? 0.16 : 0.0)); }
+            if (_digDate != null) { _digDate.FontFamily = ff; _digDate.Foreground = FrozenBrush(MixColor(_accentColor, _isDark ? Colors.White : _inkPrimary, _isDark ? 0.28 : 0.08)); }
+            if (_digDatePill != null) { _digDatePill.Background = zeroBg ? Brushes.Transparent : FrozenBrush(Color.FromArgb((byte)Math.Round((_isDark ? 52 : 36) * _opacity), _accentColor.R, _accentColor.G, _accentColor.B)); }
+
+            var trackBrush = FrozenBrush(Color.FromArgb(46, _inkPrimary.R, _inkPrimary.G, _inkPrimary.B));
+            if (_cpuText != null) { _cpuText.FontFamily = ff; _cpuText.Foreground = inkPrimBrush; }
+            if (_gpuText != null) { _gpuText.FontFamily = ff; _gpuText.Foreground = inkPrimBrush; }
+            if (_ramText != null) { _ramText.FontFamily = ff; _ramText.Foreground = inkPrimBrush; }
+            if (_ramSubText != null) { _ramSubText.FontFamily = ff; _ramSubText.Foreground = inkPrimBrush; }
+            if (_cpuTrack != null) _cpuTrack.Stroke = trackBrush;
+            if (_gpuTrack != null) _gpuTrack.Stroke = trackBrush;
+            if (_ramTrack != null) _ramTrack.Stroke = trackBrush;
+            if (_cpuRing != null) _cpuRing.Stroke = accentBrush;
+            if (_gpuRing != null) _gpuRing.Stroke = FrozenBrush(Color.FromRgb(0x5E, 0xB8, 0x8A));
+            if (_ramRing != null) _ramRing.Stroke = FrozenBrush(MixColor(_accentColor, Color.FromRgb(0xA4, 0x8F, 0xE2), 0.45));
+            if (_sparkLine != null) _sparkLine.Stroke = accentBrush;
+            if (_sparkFill != null)
+            {
+                var sg = new LinearGradientBrush(Color.FromArgb(88, _accentColor.R, _accentColor.G, _accentColor.B), Color.FromArgb(0, _accentColor.R, _accentColor.G, _accentColor.B), 90);
+                sg.Freeze();
+                _sparkFill.Fill = sg;
+            }
+
+            if (_calMonth != null) { _calMonth.FontFamily = ff; _calMonth.Foreground = inkPrimBrush; }
+            if (_calYear != null) { _calYear.FontFamily = ff; _calYear.Foreground = accentBrush; }
+            if (_calYearBadge != null) _calYearBadge.Background = FrozenBrush(Color.FromArgb(44, _accentColor.R, _accentColor.G, _accentColor.B));
+            _calRenderedDay = -1;
+
+            if (_batPct != null) { _batPct.FontFamily = ff; _batPct.Foreground = inkPrimBrush; }
+            if (_batSub != null) { _batSub.FontFamily = ff; _batSub.Foreground = inkSecBrush; }
+            if (_timerDisplay != null) { _timerDisplay.FontFamily = ff; _timerDisplay.Foreground = inkPrimBrush; }
+            if (_timerLabel != null) { _timerLabel.FontFamily = ff; _timerLabel.Foreground = inkSecBrush; }
+            if (_mediaTitle != null) { _mediaTitle.FontFamily = ff; _mediaTitle.Foreground = inkPrimBrush; }
+            if (_mediaArtist != null) { _mediaArtist.FontFamily = ff; _mediaArtist.Foreground = inkSecBrush; }
+            if (_mediaSource != null) { _mediaSource.FontFamily = ff; _mediaSource.Foreground = accentBrush; }
+            if (_weatherTemp != null) { _weatherTemp.FontFamily = ff; _weatherTemp.Foreground = inkPrimBrush; }
+            if (_weatherCond != null) { _weatherCond.FontFamily = ff; _weatherCond.Foreground = inkPrimBrush; }
+            if (_weatherCityLine != null) { _weatherCityLine.FontFamily = ff; _weatherCityLine.Foreground = inkSecBrush; }
+            if (_notesBox != null) { _notesBox.FontFamily = ff; _notesBox.Foreground = inkPrimBrush; _notesBox.CaretBrush = accentBrush; }
+
+            TickUpdate();
+        }
+
+        public void TickUpdate()
+        {
+            if (_sleeping) return;
+            var now = DateTime.Now;
+            switch (_kind)
+            {
+                case WidgetKind.AnalogClock:
+                    if (_hourRot != null) _hourRot.Angle = (now.Hour % 12) * 30.0 + now.Minute * 0.5 + now.Second * (0.5 / 60.0);
+                    if (_minRot != null) _minRot.Angle = now.Minute * 6.0 + now.Second * 0.1;
+                    if (_secRot != null) _secRot.Angle = now.Second * 6.0;
+                    break;
+                case WidgetKind.DigitalClock:
+                    if (_digHour != null) _digHour.Text = now.ToString("HH");
+                    if (_digMin != null) _digMin.Text = now.ToString("mm");
+                    if (_digDate != null) _digDate.Text = now.ToString("ddd, MMM d");
+                    break;
+                case WidgetKind.SystemStats:
+                    if (_interactive || _cpuHistory.Count == 0)
+                    {
+                        double cpu = SampleCpuPercent();
+                        var mem = new MemoryStatusEx { dwLength = (uint)Marshal.SizeOf<MemoryStatusEx>() };
+                        uint memPct = GlobalMemoryStatusEx(ref mem) ? mem.dwMemoryLoad : 0;
+                        double usedGb = (mem.ullTotalPhys - mem.ullAvailPhys) / (1024.0 * 1024.0 * 1024.0);
+                        _cpuHistory.Add(cpu);
+                        if (_cpuHistory.Count > 24) _cpuHistory.RemoveAt(0);
+                        UpdateStatsVisuals(cpu, _lastGpuPct, memPct, usedGb);
+                        if (_interactive && !_gpuSampleInFlight)
+                        {
+                            _gpuSampleInFlight = true;
+                            System.Threading.Tasks.Task.Run(() => _gpuReader.SamplePercent()).ContinueWith(t =>
+                            {
+                                _gpuSampleInFlight = false;
+                                if (t.Status == System.Threading.Tasks.TaskStatus.RanToCompletion)
+                                {
+                                    _lastGpuPct = t.Result;
+                                }
+                            });
+                        }
+                    }
+                    break;
+                case WidgetKind.Weather:
+                    if (_demoWeather)
+                    {
+                        ApplyWeatherSnapshot(new WeatherSnapshot { City = "Bucharest", TemperatureC = 19, WindKmh = 11, WeatherCode = 2, IsDay = true });
+                    }
+                    else
+                    {
+                        RefreshWeather(force: false);
+                    }
+                    break;
+                case WidgetKind.Calendar:
+                    if (_calRenderedDay != now.Day) { _calRenderedDay = now.Day; RebuildCalendarGrid(now); }
+                    break;
+                case WidgetKind.Battery:
+                    UpdateBatteryVisuals();
+                    break;
+                case WidgetKind.FocusTimer:
+                    if (_timerRunning)
+                    {
+                        if (_timerMode == "Stopwatch") _stopwatchSeconds++;
+                        else if (_timerSeconds > 0) _timerSeconds--;
+                        else _timerRunning = false;
+                    }
+                    UpdateTimerVisuals();
+                    break;
+                case WidgetKind.MediaPlayer:
+                    UpdateMediaInfo();
+                    break;
+            }
+        }
+
+        private void TriggerMediaAction(int kind)
+        {
+            if (_demoMedia) return;
+            System.Threading.Tasks.Task.Run(() =>
+            {
+                bool handled = kind switch
+                {
+                    0 => WindowsMediaSessionReader.TrySkipPrevious(),
+                    1 => WindowsMediaSessionReader.TryTogglePlayPause(),
+                    2 => WindowsMediaSessionReader.TrySkipNext(),
+                    _ => false
+                };
+                if (!handled)
+                {
+                    byte vk = kind switch { 0 => VkMediaPrevTrack, 2 => VkMediaNextTrack, _ => VkMediaPlayPause };
+                    SendMediaKey(vk);
+                }
+            }).ContinueWith(_ =>
+            {
+                System.Threading.Tasks.Task.Delay(250).ContinueWith(__ =>
+                {
+                    Root.Dispatcher.BeginInvoke(new Action(UpdateMediaInfo));
+                });
+            });
+        }
+
+        private void UpdateMediaInfo()
+        {
+            if (_mediaTitle == null || _mediaSource == null) return;
+            if (_demoMedia)
+            {
+                _mediaSource.Text = "SPOTIFY";
+                _mediaTitle.Text = "Midnight Reflections";
+                if (_mediaArtist != null)
+                {
+                    _mediaArtist.Text = "Ambient Sessions";
+                    _mediaArtist.Visibility = Visibility.Visible;
+                }
+                UpdatePlayPauseIcon(isPlaying: true);
+                return;
+            }
+
+            if (_mediaQueryInFlight) return;
+            _mediaQueryInFlight = true;
+
+            WindowsMediaSessionReader.GetCurrentSessionAsync().ContinueWith(t =>
+            {
+                MediaSessionSnapshot snap = t.Status == System.Threading.Tasks.TaskStatus.RanToCompletion
+                    ? t.Result
+                    : new MediaSessionSnapshot();
+
+                Root.Dispatcher.BeginInvoke(new Action(() =>
+                {
+                    _mediaQueryInFlight = false;
+                    if (snap.HasSession && !string.IsNullOrWhiteSpace(snap.Title))
+                    {
+                        _mediaSource.Text = string.IsNullOrWhiteSpace(snap.SourceApp) ? "NOW PLAYING" : snap.SourceApp;
+                        _mediaTitle.Text = snap.Title;
+                        if (_mediaArtist != null)
+                        {
+                            _mediaArtist.Text = snap.Artist ?? string.Empty;
+                            _mediaArtist.Visibility = string.IsNullOrWhiteSpace(snap.Artist) ? Visibility.Collapsed : Visibility.Visible;
+                        }
+                        UpdatePlayPauseIcon(snap.IsPlaying);
+                    }
+                    else
+                    {
+                        ApplyWindowTitleMediaFallback();
+                    }
+                }));
+            });
+        }
+
+        private void ApplyWindowTitleMediaFallback()
+        {
+            if (_mediaTitle == null || _mediaSource == null) return;
+            string foundTitle = string.Empty;
+            string foundSource = "MEDIA KEYS";
+            EnumWindows((hwnd, _) =>
+            {
+                if (!IsWindowVisible(hwnd)) return true;
+                var sb = new StringBuilder(160);
+                if (GetWindowTextW(hwnd, sb, sb.Capacity) <= 0) return true;
+                string t = sb.ToString();
+                if (t.IndexOf(" - Spotify", StringComparison.OrdinalIgnoreCase) >= 0 || (t.IndexOf("Spotify", StringComparison.OrdinalIgnoreCase) >= 0 && t.Contains(" - ")))
+                {
+                    foundSource = "SPOTIFY"; foundTitle = t.Replace(" - Spotify", ""); return false;
+                }
+                if (t.IndexOf("YouTube", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    foundSource = "YOUTUBE"; foundTitle = t.Split(new[] { " - YouTube" }, StringSplitOptions.None)[0]; return false;
+                }
+                if (t.IndexOf("VLC media player", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    foundSource = "VLC"; foundTitle = t.Replace(" - VLC media player", ""); return false;
+                }
+                return true;
+            }, IntPtr.Zero);
+
+            _mediaSource.Text = foundSource;
+            _mediaTitle.Text = string.IsNullOrWhiteSpace(foundTitle) ? "Nothing playing" : foundTitle;
+            if (_mediaArtist != null) _mediaArtist.Visibility = Visibility.Collapsed;
+            UpdatePlayPauseIcon(isPlaying: false);
+        }
+
+        private void UpdatePlayPauseIcon(bool isPlaying)
+        {
+            if (_mediaPlayIcon == null || _mediaIsPlaying == isPlaying) return;
+            _mediaIsPlaying = isPlaying;
+            _mediaPlayIcon.Data = Geometry.Parse(isPlaying ? "M 2,1 H 4.5 V 9 H 2 Z M 6.5,1 H 9 V 9 H 6.5 Z" : "M 2,1 L 9,5 L 2,9 Z");
+        }
+
+        private static void SendMediaKey(byte vk)
+        {
+            try { keybd_event(vk, 0, 0, UIntPtr.Zero); keybd_event(vk, 0, KeyEventFKeyUp, UIntPtr.Zero); }
+            catch { }
+        }
+
+        private void UpdateStatsVisuals(double cpu, double gpu, uint ramPct, double usedGb)
+        {
+            if (_cpuText != null) _cpuText.Text = $"{cpu:F0}%";
+            if (_gpuText != null) _gpuText.Text = $"{gpu:F0}%";
+            if (_ramText != null) _ramText.Text = $"{ramPct}%";
+            if (_ramSubText != null) _ramSubText.Text = $"{usedGb:F1}G";
+            if (_cpuRing != null) _cpuRing.Data = BuildArcGeometry(26, 26, 21, 0, Math.Max(4, cpu * 3.59));
+            if (_gpuRing != null) _gpuRing.Data = BuildArcGeometry(26, 26, 21, 0, Math.Max(4, gpu * 3.59));
+            if (_ramRing != null) _ramRing.Data = BuildArcGeometry(26, 26, 21, 0, Math.Max(4, ramPct * 3.59));
+
+            if (_sparkLine != null && _sparkFill != null && _cpuHistory.Count >= 2)
+            {
+                const double w = 286, h = 48;
+                var lineGeo = new StreamGeometry();
+                var fillGeo = new StreamGeometry();
+                using (var lc = lineGeo.Open())
+                using (var fc = fillGeo.Open())
+                {
+                    double step = w / Math.Max(1, _cpuHistory.Count - 1);
+                    for (int i = 0; i < _cpuHistory.Count; i++)
+                    {
+                        double x = i * step;
+                        double y = h - (Math.Max(0, Math.Min(100, _cpuHistory[i])) / 100.0) * (h - 6) - 2;
+                        if (i == 0) { lc.BeginFigure(new Point(x, y), false, false); fc.BeginFigure(new Point(0, h), true, true); fc.LineTo(new Point(x, y), false, false); }
+                        else { lc.LineTo(new Point(x, y), true, true); fc.LineTo(new Point(x, y), false, false); }
+                    }
+                    fc.LineTo(new Point(w, h), false, false);
+                }
+                lineGeo.Freeze(); fillGeo.Freeze();
+                _sparkLine.Data = lineGeo; _sparkFill.Data = fillGeo;
+            }
+        }
+
+        private void RebuildCalendarGrid(DateTime today)
+        {
+            if (_calMonth != null) _calMonth.Text = today.ToString("MMMM");
+            if (_calYear != null) _calYear.Text = today.Year.ToString();
+            if (_calGrid == null) return;
+            _calGrid.Children.Clear(); _calGrid.RowDefinitions.Clear(); _calGrid.ColumnDefinitions.Clear();
+            for (int c = 0; c < 7; c++) _calGrid.ColumnDefinitions.Add(new ColumnDefinition());
+            var first = new DateTime(today.Year, today.Month, 1);
+            int offset = ((int)first.DayOfWeek + 6) % 7;
+            int rows = (int)Math.Ceiling((offset + DateTime.DaysInMonth(today.Year, today.Month)) / 7.0);
+            for (int r = 0; r < rows; r++) _calGrid.RowDefinitions.Add(new RowDefinition());
+            var start = first.AddDays(-offset);
+            for (int i = 0; i < rows * 7; i++)
+            {
+                var d = start.AddDays(i);
+                bool inMonth = d.Month == today.Month;
+                bool isToday = inMonth && d.Day == today.Day;
+                var cell = new Grid();
+                if (isToday)
+                {
+                    cell.Children.Add(new System.Windows.Shapes.Path { Data = BuildScallopGeometry(15, 15, 13.5, 1.3, 8, 96), Width = 30, Height = 30, Fill = new SolidColorBrush(_accentColor), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center });
+                }
+                var tb = new TextBlock { Text = d.Day.ToString(), FontFamily = new FontFamily(_fontFamily), FontSize = 11.5, FontWeight = isToday ? FontWeights.Bold : FontWeights.Medium, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Foreground = isToday ? new SolidColorBrush(_isDark ? Color.FromRgb(0x0F, 0x13, 0x1A) : Colors.White) : new SolidColorBrush(inMonth ? _inkPrimary : Color.FromArgb(76, _inkSecondary.R, _inkSecondary.G, _inkSecondary.B)) };
+                cell.Children.Add(tb);
+                Grid.SetRow(cell, i / 7); Grid.SetColumn(cell, i % 7);
+                _calGrid.Children.Add(cell);
+            }
+        }
+
+        private void UpdateBatteryVisuals()
+        {
+            if (_batWave == null || _batPct == null || _batSub == null) return;
+            int pct; bool hasBattery, charging; string subtitle;
+            if (_demoBatteryPct >= 0) { hasBattery = true; charging = true; pct = _demoBatteryPct; subtitle = "Charging"; }
+            else if (GetSystemPowerStatus(out SystemPowerStatus sps) && sps.BatteryFlag != 128 && sps.BatteryLifePercent <= 100)
+            {
+                hasBattery = true; pct = sps.BatteryLifePercent; charging = sps.ACLineStatus == 1;
+                subtitle = charging ? "Charging" : (sps.BatteryLifeTime > 0 ? $"{sps.BatteryLifeTime / 3600}h {(sps.BatteryLifeTime % 3600) / 60}m" : "On battery");
+            }
+            else { hasBattery = false; charging = true; pct = 100; subtitle = "Desktop AC"; }
+
+            _wavePhase += 0.22;
+            const double w = 226, h = 72;
+            double fillW = w * (hasBattery ? Math.Max(0.10, pct / 100.0) : 0.92);
+            var geo = new StreamGeometry();
+            using (var ctx = geo.Open())
+            {
+                ctx.BeginFigure(new Point(0, 0), true, true);
+                for (int i = 0; i <= 24; i++)
+                {
+                    double y = (i / 24.0) * h;
+                    ctx.LineTo(new Point(Math.Min(w, Math.Max(0, fillW + Math.Sin(y * 0.14 + _wavePhase) * 4.5)), y), false, false);
+                }
+                ctx.LineTo(new Point(0, h), false, false);
+            }
+            geo.Freeze();
+            Color waveColor = !hasBattery ? _accentColor : pct <= 15 ? Color.FromRgb(0xE0, 0x6C, 0x75) : pct <= 28 ? Color.FromRgb(0xE5, 0xB5, 0x67) : charging ? Color.FromRgb(0x5E, 0xB8, 0x8A) : _accentColor;
+            _batWave.Fill = FrozenBrush(Color.FromArgb(hasBattery ? (byte)102 : (byte)64, waveColor.R, waveColor.G, waveColor.B));
+            _batWave.Data = geo;
+            _batPct.Text = hasBattery ? $"{pct}%" : "AC";
+            _batSub.Text = subtitle;
+            if (_interactive)
+            {
+                BatteryIntervalChanged?.Invoke((hasBattery && charging) ? TimeSpan.FromMilliseconds(350) : TimeSpan.FromSeconds(10));
+            }
+        }
+
+        private void ResetTimer() { _timerRunning = false; _stopwatchSeconds = 0; _timerSeconds = _timerMode == "Pomodoro" ? 25 * 60 : 5 * 60; UpdateTimerVisuals(); }
+
+        private void UpdateTimerVisuals()
+        {
+            if (_timerDisplay == null || _timerLabel == null || _timerToggleBtn == null) return;
+            int totalSec = _timerMode == "Stopwatch" ? _stopwatchSeconds : _timerSeconds;
+            _timerDisplay.Text = $"{totalSec / 60:00}:{totalSec % 60:00}";
+            _timerLabel.Text = _timerMode switch { "Stopwatch" => _timerRunning ? "Running" : "Stopwatch", "Pomodoro" => _timerRunning ? "Deep focus" : "Pomodoro", _ => _timerRunning ? "Counting down" : "Quick timer" };
+            _timerToggleBtn.Content = _timerRunning ? "Pause" : "Start";
+            _timerToggleBtn.Background = new SolidColorBrush(_accentColor);
+            _timerToggleBtn.Foreground = new SolidColorBrush(_isDark ? Color.FromRgb(0x0E, 0x12, 0x1A) : Colors.White);
+        }
+
+        private double SampleCpuPercent()
+        {
+            if (!GetSystemTimes(out FileTime idle, out FileTime kernel, out FileTime user)) return 0.0;
+            ulong i = idle.ToUInt64(), k = kernel.ToUInt64(), u = user.ToUInt64();
+            if (_prevKernel == 0 && _prevUser == 0) { _prevIdle = i; _prevKernel = k; _prevUser = u; return 0.0; }
+            ulong dIdle = i - _prevIdle, dTotal = (k - _prevKernel) + (u - _prevUser);
+            _prevIdle = i; _prevKernel = k; _prevUser = u;
+            return dTotal == 0 ? 0.0 : Math.Max(0.0, Math.Min(100.0, (1.0 - (double)dIdle / dTotal) * 100.0));
+        }
+
+        private static Geometry BuildScallopGeometry(double cx, double cy, double rMid, double rAmp, int lobes, int steps)
+        {
+            var geo = new StreamGeometry();
+            using (var ctx = geo.Open())
+            {
+                for (int i = 0; i <= steps; i++)
+                {
+                    double a = (i / (double)steps) * Math.PI * 2.0;
+                    double r = rMid + rAmp * Math.Cos(lobes * a);
+                    var pt = new Point(cx + r * Math.Sin(a), cy - r * Math.Cos(a));
+                    if (i == 0) ctx.BeginFigure(pt, true, true);
+                    else ctx.LineTo(pt, true, true);
+                }
+            }
+            geo.Freeze(); return geo;
+        }
+
+        private static Geometry BuildArcGeometry(double cx, double cy, double radius, double startDeg, double sweepDeg)
+        {
+            double s = (startDeg - 90.0) * Math.PI / 180.0;
+            double e = (startDeg + Math.Min(359.5, sweepDeg) - 90.0) * Math.PI / 180.0;
+            var geo = new StreamGeometry();
+            using (var ctx = geo.Open())
+            {
+                ctx.BeginFigure(new Point(cx + radius * Math.Cos(s), cy + radius * Math.Sin(s)), false, false);
+                ctx.ArcTo(new Point(cx + radius * Math.Cos(e), cy + radius * Math.Sin(e)), new Size(radius, radius), 0, sweepDeg > 180.0, SweepDirection.Clockwise, true, false);
+            }
+            geo.Freeze(); return geo;
+        }
+
+        private static Color MixColor(Color a, Color b, double t) => Color.FromRgb((byte)(a.R + (b.R - a.R) * t), (byte)(a.G + (b.G - a.G) * t), (byte)(a.B + (b.B - a.B) * t));
+        private static string GetNotesPath() => System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ZeroAura", "notes.txt");
+        private static string LoadNotesText() { try { var p = GetNotesPath(); return File.Exists(p) ? File.ReadAllText(p, Encoding.UTF8) : string.Empty; } catch { return string.Empty; } }
+        private static void SaveNotesText(string text) { try { var p = GetNotesPath(); Directory.CreateDirectory(System.IO.Path.GetDirectoryName(p)!); File.WriteAllText(p, text ?? string.Empty, new UTF8Encoding(false)); } catch { } }
+        public void Dispose()
+        {
+            _gpuReader.Dispose();
+            if (_notesSaveTimer != null) { _notesSaveTimer.Stop(); if (_interactive && _notesBox != null) SaveNotesText(_notesBox.Text); _notesSaveTimer = null; }
+        }
+    }
+}

@@ -1,0 +1,221 @@
+{
+  "schemaVersion": "1.0",
+  "id": "aura-default",
+  "name": "ZERO AURA Anodized Icons",
+  "version": "2.0.0",
+  "sizes": [
+    16,
+    24,
+    32,
+    48,
+    64,
+    128,
+    256
+  ],
+  "icons": [
+    {
+      "key": "this-pc",
+      "fileName": "this-pc.ico",
+      "category": "Shell",
+      "description": "Computer and system overview"
+    },
+    {
+      "key": "user-folder",
+      "fileName": "user-folder.ico",
+      "category": "Shell",
+      "description": "Personal user profile folder"
+    },
+    {
+      "key": "network",
+      "fileName": "network.ico",
+      "category": "Shell",
+      "description": "Network and connected devices"
+    },
+    {
+      "key": "recycle-empty",
+      "fileName": "recycle-empty.ico",
+      "category": "Shell",
+      "description": "Empty Recycle Bin"
+    },
+    {
+      "key": "recycle-full",
+      "fileName": "recycle-full.ico",
+      "category": "Shell",
+      "description": "Recycle Bin with items"
+    },
+    {
+      "key": "control-panel",
+      "fileName": "control-panel.ico",
+      "category": "Shell",
+      "description": "Classic Control Panel"
+    },
+    {
+      "key": "settings",
+      "fileName": "settings.ico",
+      "category": "Shell",
+      "description": "System Settings"
+    },
+    {
+      "key": "home",
+      "fileName": "home.ico",
+      "category": "Shell",
+      "description": "File Explorer Home"
+    },
+    {
+      "key": "gallery",
+      "fileName": "gallery.ico",
+      "category": "Shell",
+      "description": "Photos and Gallery"
+    },
+    {
+      "key": "explorer",
+      "fileName": "explorer.ico",
+      "category": "Shell",
+      "description": "File Explorer"
+    },
+    {
+      "key": "printer",
+      "fileName": "printer.ico",
+      "category": "Shell",
+      "description": "Printers and scanners"
+    },
+    {
+      "key": "shortcut-overlay",
+      "fileName": "shortcut-overlay.ico",
+      "category": "Overlay",
+      "description": "Minimal shortcut arrow overlay"
+    },
+    {
+      "key": "uac-shield",
+      "fileName": "uac-shield.ico",
+      "category": "Overlay",
+      "description": "Subtle elevation shield"
+    },
+    {
+      "key": "folder",
+      "fileName": "folder.ico",
+      "category": "Folder",
+      "description": "Standard folder"
+    },
+    {
+      "key": "folder-open",
+      "fileName": "folder-open.ico",
+      "category": "Folder",
+      "description": "Open folder"
+    },
+    {
+      "key": "folder-desktop",
+      "fileName": "folder-desktop.ico",
+      "category": "Folder",
+      "description": "Desktop folder"
+    },
+    {
+      "key": "folder-documents",
+      "fileName": "folder-documents.ico",
+      "category": "Folder",
+      "description": "Documents folder"
+    },
+    {
+      "key": "folder-downloads",
+      "fileName": "folder-downloads.ico",
+      "category": "Folder",
+      "description": "Downloads folder"
+    },
+    {
+      "key": "folder-pictures",
+      "fileName": "folder-pictures.ico",
+      "category": "Folder",
+      "description": "Pictures folder"
+    },
+    {
+      "key": "folder-music",
+      "fileName": "folder-music.ico",
+      "category": "Folder",
+      "description": "Music folder"
+    },
+    {
+      "key": "folder-videos",
+      "fileName": "folder-videos.ico",
+      "category": "Folder",
+      "description": "Videos folder"
+    },
+    {
+      "key": "folder-favorites",
+      "fileName": "folder-favorites.ico",
+      "category": "Folder",
+      "description": "Favorites folder"
+    },
+    {
+      "key": "drive-os",
+      "fileName": "drive-os.ico",
+      "category": "Drive",
+      "description": "Operating system drive (C:)"
+    },
+    {
+      "key": "drive-fixed",
+      "fileName": "drive-fixed.ico",
+      "category": "Drive",
+      "description": "Internal fixed disk"
+    },
+    {
+      "key": "drive-usb",
+      "fileName": "drive-usb.ico",
+      "category": "Drive",
+      "description": "Removable USB drive"
+    },
+    {
+      "key": "drive-network",
+      "fileName": "drive-network.ico",
+      "category": "Drive",
+      "description": "Mapped network drive"
+    },
+    {
+      "key": "file-generic",
+      "fileName": "file-generic.ico",
+      "category": "File",
+      "description": "Generic file"
+    },
+    {
+      "key": "file-text",
+      "fileName": "file-text.ico",
+      "category": "File",
+      "description": "Plain text and markdown"
+    },
+    {
+      "key": "file-code",
+      "fileName": "file-code.ico",
+      "category": "File",
+      "description": "Source code and scripts"
+    },
+    {
+      "key": "file-image",
+      "fileName": "file-image.ico",
+      "category": "File",
+      "description": "Image file"
+    },
+    {
+      "key": "file-audio",
+      "fileName": "file-audio.ico",
+      "category": "File",
+      "description": "Audio file"
+    },
+    {
+      "key": "file-video",
+      "fileName": "file-video.ico",
+      "category": "File",
+      "description": "Video file"
+    },
+    {
+      "key": "file-archive",
+      "fileName": "file-archive.ico",
+      "category": "File",
+      "description": "Compressed archive"
+    },
+    {
+      "key": "file-pdf",
+      "fileName": "file-pdf.ico",
+      "category": "File",
+      "description": "PDF document"
+    }
+  ]
+}
