@@ -13,8 +13,27 @@ namespace ZeroAura.UI.Shared.Helpers;
 public static class AuraGlassBackdrop
 {
     private const int DwmwaWindowCornerPreference = 33;
+    private const int DwmwaBorderColor = 34;
+    private const int DwmwaSystemBackdropType = 38;
+    private const int DwmwaUseImmersiveDarkMode = 20;
+    private const int DwmwaTransitionsForceDisabled = 3;
     private const int DwmwcpDoNotRound = 1;
+    private const int DwmwcpRound = 2;
+    private const int DwmsbtDisable = 1;
+    private const int DwmsbtTransientWindow = 3; // Native Windows 11 Acrylic
     private const int WcaAccentPolicy = 19;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Margins
+    {
+        public int Left;
+        public int Right;
+        public int Top;
+        public int Bottom;
+    }
+
+    [DllImport("dwmapi.dll", PreserveSig = true)]
+    private static extern int DwmExtendFrameIntoClientArea(IntPtr hwnd, ref Margins margins);
 
     private enum AccentState
     {
@@ -137,6 +156,49 @@ public static class AuraGlassBackdrop
         catch
         {
             // Non-fatal
+        }
+    }
+
+    /// <summary>
+    /// Applies true native Windows 11 Liquid Glass Acrylic blur (DWMSBT_TRANSIENTWINDOW)
+    /// with sub-pixel anti-aliased DWM rounded corners (DWMWCP_ROUND) and native shadow.
+    /// Requires AllowsTransparency = false, Background = Transparent, and WindowChrome GlassFrameThickness = -1.
+    /// </summary>
+    public static void ApplyNativeLiquidGlass(Window window, bool isDark, bool reducedTransparency)
+    {
+        try
+        {
+            IntPtr hwnd = new WindowInteropHelper(window).Handle;
+            if (hwnd == IntPtr.Zero) return;
+
+            var src = HwndSource.FromHwnd(hwnd);
+            if (src?.CompositionTarget != null)
+            {
+                src.CompositionTarget.BackgroundColor = Colors.Transparent;
+            }
+
+            var fullMargins = new Margins { Left = -1, Right = -1, Top = -1, Bottom = -1 };
+            DwmExtendFrameIntoClientArea(hwnd, ref fullMargins);
+
+            int darkFlag = isDark ? 1 : 0;
+            DwmSetWindowAttribute(hwnd, DwmwaUseImmersiveDarkMode, ref darkFlag, sizeof(int));
+
+            int transitionsDisabled = 0;
+            DwmSetWindowAttribute(hwnd, DwmwaTransitionsForceDisabled, ref transitionsDisabled, sizeof(int));
+
+            int cornerPref = DwmwcpRound;
+            DwmSetWindowAttribute(hwnd, DwmwaWindowCornerPreference, ref cornerPref, sizeof(int));
+
+            // Subtle specular glass hairline border (COLORREF 0x00BBGGRR)
+            int borderColor = isDark ? 0x004E4239 : 0x00FFFFFF;
+            DwmSetWindowAttribute(hwnd, DwmwaBorderColor, ref borderColor, sizeof(int));
+
+            int backdropType = reducedTransparency ? DwmsbtDisable : DwmsbtTransientWindow;
+            DwmSetWindowAttribute(hwnd, DwmwaSystemBackdropType, ref backdropType, sizeof(int));
+        }
+        catch
+        {
+            // Non-fatal fallback on older Windows builds
         }
     }
 

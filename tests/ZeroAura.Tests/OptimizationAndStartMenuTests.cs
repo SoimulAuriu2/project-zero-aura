@@ -136,13 +136,16 @@ public sealed class OptimizationAndStartMenuTests
     }
 
     [Fact]
-    public void StartMenu_UsesSmoothRoundedEdgesDirectStylingAndNoAiPlaceholderTasks()
+    public void StartMenu_UsesNativeLiquidGlassGearIconAndInterruptibleSpring()
     {
         string path = Path.Combine(FindRepoRoot(), "src", "ZeroAura.UI.Shared", "Controls", "AuraStartMenuWindow.cs");
         string src = File.ReadAllText(path);
 
-        Assert.Contains("CornerRadiusPx = 26.0", src, StringComparison.Ordinal);
-        Assert.DoesNotContain("AuraGlassBackdrop.ApplyAcrylic", src, StringComparison.Ordinal);
+        Assert.Contains("AuraGlassBackdrop.ApplyNativeLiquidGlass", src, StringComparison.Ordinal);
+        Assert.Contains("WindowChrome", src, StringComparison.Ordinal);
+        Assert.Contains("SettingsGearPath", src, StringComparison.Ordinal);
+        Assert.Contains("AuraSpringAnimator", src, StringComparison.Ordinal);
+        Assert.Contains("DismissAnimated", src, StringComparison.Ordinal);
         Assert.DoesNotContain("new ScrollViewer", src, StringComparison.Ordinal);
         Assert.DoesNotContain("FindTagged<", src, StringComparison.Ordinal);
         Assert.DoesNotContain("Customize theme & widgets", src, StringComparison.Ordinal);
