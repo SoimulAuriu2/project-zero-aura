@@ -639,7 +639,8 @@ public static class StartMenuAppCatalog
         bool wantFiles = isAll || cat.Equals("Files", StringComparison.OrdinalIgnoreCase);
         bool wantSettings = isAll || cat.Equals("Settings", StringComparison.OrdinalIgnoreCase);
 
-        var hits = new List<StartMenuSearchItem>(Math.Min(maxResults + 16, 96));
+        int initCap = maxResults >= 80 ? 96 : Math.Max(8, maxResults + 16);
+        var hits = new List<StartMenuSearchItem>(initCap);
 
         if (!string.IsNullOrEmpty(q) && TryEvaluateMath(q, out string mathResult))
         {

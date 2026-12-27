@@ -133,6 +133,7 @@ public sealed class OptimizationAndStartMenuTests
         Assert.Contains("AlphaBlend", src, StringComparison.Ordinal);
         Assert.Contains("public static string? ResolveLiveWallpaperPath(", src, StringComparison.Ordinal);
         Assert.Contains("WsChild", src, StringComparison.Ordinal);
+        Assert.DoesNotContain("clamped >= 0.45", src, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -151,10 +152,20 @@ public sealed class OptimizationAndStartMenuTests
         Assert.Contains("SetForegroundWindow", src, StringComparison.Ordinal);
         Assert.Contains("Keyboard.Focus(_searchBox)", src, StringComparison.Ordinal);
         Assert.Contains("HydrateResultIconsAsync", src, StringComparison.Ordinal);
+        Assert.Contains("ScrollUnit.Pixel", src, StringComparison.Ordinal);
+        Assert.Contains("HydrateVisibleResultIcons", src, StringComparison.Ordinal);
+        Assert.Contains("int.MaxValue", src, StringComparison.Ordinal);
         Assert.DoesNotContain("new ScrollViewer", src, StringComparison.Ordinal);
         Assert.DoesNotContain("FindTagged<", src, StringComparison.Ordinal);
         Assert.DoesNotContain("Customize theme & widgets", src, StringComparison.Ordinal);
         Assert.DoesNotContain("Focus & schedule", src, StringComparison.Ordinal);
+
+        string csprojSrc = File.ReadAllText(Path.Combine(FindRepoRoot(), "src", "ZeroAura.Personalization", "ZeroAura.Personalization.csproj"));
+        Assert.Contains("<AssemblyTitle>ZERO AURA</AssemblyTitle>", csprojSrc, StringComparison.Ordinal);
+        Assert.Contains("<Version>1.6.0</Version>", csprojSrc, StringComparison.Ordinal);
+
+        string appCs = File.ReadAllText(Path.Combine(FindRepoRoot(), "src", "ZeroAura.Personalization", "App.xaml.cs"));
+        Assert.Contains("vm.CustomStartMenuEnabled", appCs, StringComparison.Ordinal);
 
         string catalogSrc = File.ReadAllText(Path.Combine(FindRepoRoot(), "src", "ZeroAura.UI.Shared", "Helpers", "StartMenuAppCatalog.cs"));
         Assert.Contains("INotifyPropertyChanged", catalogSrc, StringComparison.Ordinal);
@@ -174,6 +185,7 @@ public sealed class OptimizationAndStartMenuTests
         string springSrc = File.ReadAllText(springPath);
         Assert.Contains("ActiveAnimators", springSrc, StringComparison.Ordinal);
         Assert.Contains("OnSharedRendering", springSrc, StringComparison.Ordinal);
+        Assert.Contains("_justStarted", springSrc, StringComparison.Ordinal);
 
         string dockPath = Path.Combine(FindRepoRoot(), "src", "ZeroAura.UI.Shared", "Controls", "AuraFloatingDockWindow.cs");
         string dockSrc = File.ReadAllText(dockPath);
@@ -282,6 +294,10 @@ public sealed class OptimizationAndStartMenuTests
         var mathHits = StartMenuAppCatalog.SearchAll("12+30", "All", apps, files);
         Assert.Equal("Calculator", mathHits[0].Kind);
         Assert.Equal("42", mathHits[0].Title);
+
+        // Verify uncapped category browse (int.MaxValue) never overflows List capacity.
+        var uncappedApps = StartMenuAppCatalog.SearchAll("", "Apps", apps, files, files, maxResults: int.MaxValue);
+        Assert.Single(uncappedApps);
     }
 
     [Fact]

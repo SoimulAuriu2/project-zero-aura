@@ -164,9 +164,9 @@ public partial class App : Application
             window.Show();
             window.RunDemoCaptureAsync(captureDir!);
         }
-        else if (startInTray && (vm.FloatingDockEnabled || vm.WidgetsEnabled))
+        else if (startInTray && (vm.FloatingDockEnabled || vm.WidgetsEnabled || vm.CustomStartMenuEnabled))
         {
-            // Boot silently into system tray while keeping Floating Dock and Widgets active.
+            // Boot silently into system tray while keeping Floating Dock, Widgets, and Start Menu active.
             window.InitializeBackgroundShell();
         }
         else

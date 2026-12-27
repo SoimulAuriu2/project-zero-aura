@@ -56,6 +56,10 @@ public sealed class AuraStartMenuWindow : Window
     private const double CornerRadiusPx = 18.0;
     private const double ShadowMargin = 24.0;
     private static readonly BlurEffect SharedGlassBlur = CreateSharedGlassBlur();
+    private static readonly LinearGradientBrush SharedGlassRimDark = CreateGlassRim(true);
+    private static readonly LinearGradientBrush SharedGlassRimLight = CreateGlassRim(false);
+    private static readonly DropShadowEffect SharedShadowDark = CreateSoftShadow(true);
+    private static readonly DropShadowEffect SharedShadowLight = CreateSoftShadow(false);
 
     private static BlurEffect CreateSharedGlassBlur()
     {
@@ -78,9 +82,12 @@ public sealed class AuraStartMenuWindow : Window
     private readonly Border _innerBevel;
     private readonly Border _sidebarPanel;
     private readonly Grid _outerHost;
-    private readonly TranslateTransform _openShift = new(0, 18);
-    private readonly ScaleTransform _openScale = new(0.955, 0.955);
+    private readonly TranslateTransform _openShift = new(0, 14);
+    private readonly ScaleTransform _openScale = new(0.962, 0.962);
     private readonly AuraSpringAnimator _openSpring;
+    private readonly AuraSpringAnimator _scrollSpring;
+    private ScrollViewer? _resultsScrollViewer;
+    private bool _scrollHooked;
     private readonly DispatcherTimer _idleEvictTimer;
     private double _dpiScaleX = 1.0;
     private double _dpiScaleY = 1.0;
@@ -209,7 +216,8 @@ public sealed class AuraStartMenuWindow : Window
         ShowInTaskbar = false;
         Topmost = true;
 
-        _openSpring = new AuraSpringAnimator(0.0, OnOpenSpringFrame, dampingRatio: 1.0, response: 0.21, epsilon: 0.004);
+        _openSpring = new AuraSpringAnimator(0.0, OnOpenSpringFrame, dampingRatio: 1.0, response: 0.24, epsilon: 0.004);
+        _scrollSpring = new AuraSpringAnimator(0.0, v => _resultsScrollViewer?.ScrollToVerticalOffset(v), dampingRatio: 1.0, response: 0.15, epsilon: 0.5);
 
         _idleEvictTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(30) };
         _idleEvictTimer.Tick += (_, _) =>
@@ -664,7 +672,15 @@ public sealed class AuraStartMenuWindow : Window
         };
         VirtualizingPanel.SetIsVirtualizing(_resultsList, true);
         VirtualizingPanel.SetVirtualizationMode(_resultsList, VirtualizationMode.Recycling);
+        VirtualizingPanel.SetScrollUnit(_resultsList, ScrollUnit.Pixel);
+        VirtualizingPanel.SetCacheLengthUnit(_resultsList, VirtualizationCacheLengthUnit.Page);
+        VirtualizingPanel.SetCacheLength(_resultsList, new VirtualizationCacheLength(1, 1));
+        ScrollViewer.SetCanContentScroll(_resultsList, true);
         ScrollViewer.SetHorizontalScrollBarVisibility(_resultsList, ScrollBarVisibility.Disabled);
+        ScrollViewer.SetPanningMode(_resultsList, PanningMode.VerticalOnly);
+        ScrollViewer.SetPanningDeceleration(_resultsList, 0.003);
+        _resultsList.Loaded += (_, _) => EnsureResultsScrollViewerHooked();
+        _resultsList.PreviewMouseWheel += OnResultsPreviewMouseWheel;
         _resultsList.MouseLeftButtonUp += (_, _) => ExecuteSelectedResult();
         _resultsList.ContextMenuOpening += OnResultsContextMenuOpening;
         listLayer.Children.Add(_resultsList);
@@ -864,7 +880,9 @@ public sealed class AuraStartMenuWindow : Window
         Height = _menuHeight + ShadowMargin * 2.0;
         _card.Width = _menuWidth;
         _card.Height = _menuHeight;
-        _glassClipHost.Clip = new RectangleGeometry(new Rect(0, 0, _menuWidth - 2.0, _menuHeight - 2.0), CornerRadiusPx - 1.0, CornerRadiusPx - 1.0);
+        var clipGeo = new RectangleGeometry(new Rect(0, 0, _menuWidth - 2.0, _menuHeight - 2.0), CornerRadiusPx - 1.0, CornerRadiusPx - 1.0);
+        clipGeo.Freeze();
+        _glassClipHost.Clip = clipGeo;
 
         _surfaceColor = TryFindResource("AuraSurfaceColor") is Color c ? c : Color.FromRgb(0x14, 0x18, 0x22);
         _accentColor = TryFindResource("AuraAccentColor") is Color ac ? ac : Color.FromRgb(0x82, 0xAC, 0xD9);
@@ -1031,10 +1049,10 @@ public sealed class AuraStartMenuWindow : Window
         }
         else
         {
-            double s = 0.955 + 0.045 * t;
+            double s = 0.962 + 0.038 * t;
             _openScale.ScaleX = s;
             _openScale.ScaleY = s;
-            _openShift.Y = 18.0 * (1.0 - t);
+            _openShift.Y = 14.0 * (1.0 - t);
             _outerHost.Opacity = Math.Min(1.0, t * 1.4);
         }
 
@@ -1176,9 +1194,20 @@ public sealed class AuraStartMenuWindow : Window
 
         _openSpring.Configure(
             dampingRatio: 1.0,
-            response: AuraMotion.ShouldReduceMotion ? 0.12 : 0.21,
+            response: AuraMotion.ShouldReduceMotion ? 0.12 : 0.24,
             epsilon: 0.004);
-        _openSpring.SetTarget(1.0);
+        if (interruptingClose)
+        {
+            _openSpring.SetTarget(1.0);
+        }
+        else
+        {
+            // Kick off spring on Render priority so frame-0 paint finishes before frame 1 steps.
+            Dispatcher.BeginInvoke(new Action(() =>
+            {
+                if (IsVisible && !_isClosing) _openSpring.SetTarget(1.0);
+            }), DispatcherPriority.Render);
+        }
     }
 
     public void ReleaseCachedIcons()
@@ -1275,6 +1304,13 @@ public sealed class AuraStartMenuWindow : Window
         _defaultRightView.Visibility = Visibility.Collapsed;
         _searchResultsView.Visibility = Visibility.Visible;
 
+        bool isLiveAppend = extraIndexedFiles != null && extraIndexedFiles.Count > 0;
+        if (!isLiveAppend)
+        {
+            _scrollSpring.Stop();
+            _resultsScrollViewer?.ScrollToTop();
+        }
+
         if (_showingAllApps && !searching && !filteredCat)
         {
             _resultsHeading.Text = $"All apps ({_allApps.Count})";
@@ -1293,18 +1329,78 @@ public sealed class AuraStartMenuWindow : Window
         }
 
         List<RecentFileEntry> mergedFiles = _userFiles;
-        if (extraIndexedFiles != null && extraIndexedFiles.Count > 0)
+        if (isLiveAppend)
         {
-            mergedFiles = _userFiles.Concat(extraIndexedFiles).ToList();
+            mergedFiles = _userFiles.Concat(extraIndexedFiles!).ToList();
         }
 
-        var hits = StartMenuAppCatalog.SearchAll(q, _activeCategory, _allApps, _recentFiles, mergedFiles, maxResults: 30);
+        int cap = searching ? 120 : int.MaxValue;
+        var hits = StartMenuAppCatalog.SearchAll(q, _activeCategory, _allApps, _recentFiles, mergedFiles, maxResults: cap);
         _resultsHeading.Text = searching
             ? (hits.Count == 0 ? "No matches found" : $"Results ({hits.Count})")
             : $"{_activeCategory} ({hits.Count})";
         _resultsList.ItemsSource = hits;
-        if (hits.Count > 0) _resultsList.SelectedIndex = 0;
+        if (hits.Count > 0 && !isLiveAppend) _resultsList.SelectedIndex = 0;
         HydrateResultIconsAsync(hits, Interlocked.Increment(ref _iconHydrateGen));
+    }
+
+    private void EnsureResultsScrollViewerHooked()
+    {
+        if (_scrollHooked) return;
+        _resultsScrollViewer = FindVisualChild<ScrollViewer>(_resultsList);
+        if (_resultsScrollViewer == null) return;
+        _scrollHooked = true;
+        _resultsScrollViewer.ScrollChanged += (_, _) =>
+        {
+            if (_resultsScrollViewer != null) HydrateVisibleResultIcons(_resultsScrollViewer);
+        };
+    }
+
+    private void OnResultsPreviewMouseWheel(object sender, MouseWheelEventArgs e)
+    {
+        EnsureResultsScrollViewerHooked();
+        var sv = _resultsScrollViewer;
+        if (sv == null || sv.ScrollableHeight <= 0) return;
+
+        if (Math.Abs(e.Delta) < 120)
+        {
+            // Precision touchpad micro-deltas: scroll 1:1 immediately with zero artificial spring lag.
+            _scrollSpring.Stop();
+            double next = Math.Max(0.0, Math.Min(sv.ScrollableHeight, sv.VerticalOffset - e.Delta * 0.48));
+            sv.ScrollToVerticalOffset(next);
+        }
+        else
+        {
+            // Discrete mouse wheel notch: critically damped pixel glide.
+            double baseOffset = _scrollSpring.IsRunning ? _scrollSpring.Target : sv.VerticalOffset;
+            if (!_scrollSpring.IsRunning) _scrollSpring.SnapTo(sv.VerticalOffset);
+            double target = Math.Max(0.0, Math.Min(sv.ScrollableHeight, baseOffset - Math.Sign(e.Delta) * 108.0));
+            _scrollSpring.SetTarget(target);
+        }
+        e.Handled = true;
+    }
+
+    private void HydrateVisibleResultIcons(ScrollViewer sv)
+    {
+        if (_resultsList.ItemsSource is not IReadOnlyList<StartMenuSearchItem> items || items.Count == 0) return;
+        int first = Math.Max(0, (int)Math.Floor(sv.VerticalOffset / 46.0));
+        var slice = items.Skip(first).Take(14).Where(it => it.NeedsAsyncIconLoad).ToList();
+        if (slice.Count == 0) return;
+        int gen = Interlocked.Increment(ref _iconHydrateGen);
+        HydrateResultIconsAsync(slice, gen);
+    }
+
+    private static T? FindVisualChild<T>(DependencyObject parent) where T : DependencyObject
+    {
+        int count = VisualTreeHelper.GetChildrenCount(parent);
+        for (int i = 0; i < count; i++)
+        {
+            var child = VisualTreeHelper.GetChild(parent, i);
+            if (child is T typed) return typed;
+            var nested = FindVisualChild<T>(child);
+            if (nested != null) return nested;
+        }
+        return null;
     }
 
     private void HydrateResultIconsAsync(IReadOnlyList<StartMenuSearchItem> items, int gen)
@@ -1828,7 +1924,8 @@ public sealed class AuraStartMenuWindow : Window
     {
         var tpl = new DataTemplate(typeof(StartMenuSearchItem));
         var grid = new FrameworkElementFactory(typeof(Grid));
-        grid.SetValue(MarginProperty, new Thickness(10, 7, 10, 7));
+        grid.SetValue(HeightProperty, 46.0);
+        grid.SetValue(MarginProperty, new Thickness(10, 0, 10, 0));
         var c0 = new FrameworkElementFactory(typeof(ColumnDefinition));
         c0.SetValue(ColumnDefinition.WidthProperty, GridLength.Auto);
         var c1 = new FrameworkElementFactory(typeof(ColumnDefinition));
@@ -2041,7 +2138,9 @@ public sealed class AuraStartMenuWindow : Window
         return b;
     }
 
-    private static LinearGradientBrush MakeGlassRim(bool isDark)
+    private static LinearGradientBrush MakeGlassRim(bool isDark) => isDark ? SharedGlassRimDark : SharedGlassRimLight;
+
+    private static LinearGradientBrush CreateGlassRim(bool isDark)
     {
         var b = new LinearGradientBrush { StartPoint = new Point(0, 0), EndPoint = new Point(1, 1) };
         if (isDark)
@@ -2059,7 +2158,9 @@ public sealed class AuraStartMenuWindow : Window
         return b;
     }
 
-    private static DropShadowEffect MakeSoftShadow(bool isDark)
+    private static DropShadowEffect MakeSoftShadow(bool isDark) => isDark ? SharedShadowDark : SharedShadowLight;
+
+    private static DropShadowEffect CreateSoftShadow(bool isDark)
     {
         var eff = new DropShadowEffect
         {

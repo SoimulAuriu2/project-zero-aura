@@ -270,7 +270,6 @@ public sealed class DesktopWallpaperTransitionWindow
     private AuraSpringAnimator? _spring;
     private DispatcherTimer? _holdTimer;
     private DispatcherTimer? _safetyTimer;
-    private bool _applied;
     private bool _disposed;
 
     private DesktopWallpaperTransitionWindow(
@@ -413,7 +412,6 @@ public sealed class DesktopWallpaperTransitionWindow
         {
             if (applied) return;
             applied = true;
-            inst._applied = true;
             try { applyRealWallpaperAction(); } catch { }
         }
 
@@ -432,6 +430,8 @@ public sealed class DesktopWallpaperTransitionWindow
 
             // Seed back buffer with old wallpaper before showing so frame 0 has zero flicker.
             BitBlt(inst._backDc, 0, 0, vw, vh, inst._oldDc, 0, 0, SrcCopy);
+            oldBmp = null;
+            newBmp = null;
 
             if (!inst.CreateAndAttachHostWindow(vx, vy, vw, vh))
             {
@@ -459,11 +459,8 @@ public sealed class DesktopWallpaperTransitionWindow
                 double clamped = Math.Max(0.0, Math.Min(1.0, t));
                 inst.RenderFrame(clamped);
 
-                if (clamped >= 0.45 && !inst._applied)
-                {
-                    EnsureApplied();
-                }
-
+                // Apply real Windows wallpaper only AFTER the 60 FPS spring finishes so Explorer's
+                // WM_SETTINGCHANGE broadcast never hitches or stalls the transition mid-flight.
                 if (clamped >= 0.996)
                 {
                     inst.RenderFrame(1.0);
@@ -471,7 +468,7 @@ public sealed class DesktopWallpaperTransitionWindow
                     inst._spring?.Stop();
                     inst._holdTimer = new DispatcherTimer(DispatcherPriority.Background, disp)
                     {
-                        Interval = TimeSpan.FromMilliseconds(280)
+                        Interval = TimeSpan.FromMilliseconds(420)
                     };
                     inst._holdTimer.Tick += (_, _) =>
                     {
@@ -481,7 +478,7 @@ public sealed class DesktopWallpaperTransitionWindow
                     };
                     inst._holdTimer.Start();
                 }
-            }, dampingRatio: 1.0, response: 0.52, epsilon: 0.002);
+            }, dampingRatio: 1.0, response: 0.58, epsilon: 0.002);
 
             inst._spring.SetTarget(1.0);
         }

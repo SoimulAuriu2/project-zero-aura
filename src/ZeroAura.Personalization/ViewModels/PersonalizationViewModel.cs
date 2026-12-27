@@ -2452,14 +2452,23 @@ public sealed class PersonalizationViewModel : ObservableObject
     }
 
     private const string StartupRunKeyPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
-    private const string StartupValueName = "ZeroAuraDesktop";
+    private const string StartupApprovedKeyPath = @"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
+    private const string StartupValueName = "ZERO AURA";
+    private const string LegacyStartupValueName = "ZeroAuraDesktop";
 
     private static bool IsStartupRegistryEnabled()
     {
         try
         {
             using var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(StartupRunKeyPath, writable: false);
-            return key?.GetValue(StartupValueName) is string s && !string.IsNullOrWhiteSpace(s);
+            bool hasRun = key?.GetValue(StartupValueName) is string s && !string.IsNullOrWhiteSpace(s);
+            if (!hasRun) return false;
+            using var approved = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(StartupApprovedKeyPath, writable: false);
+            if (approved?.GetValue(StartupValueName) is byte[] bytes && bytes.Length > 0)
+            {
+                return bytes[0] == 0x02;
+            }
+            return true;
         }
         catch { return false; }
     }
@@ -2470,12 +2479,20 @@ public sealed class PersonalizationViewModel : ObservableObject
         {
             using var key = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(StartupRunKeyPath, writable: true);
             if (key == null) return;
+            key.DeleteValue(LegacyStartupValueName, throwOnMissingValue: false);
             if (enable)
             {
                 string exe = Process.GetCurrentProcess().MainModule?.FileName ?? string.Empty;
                 if (!string.IsNullOrWhiteSpace(exe) && File.Exists(exe))
                 {
                     key.SetValue(StartupValueName, $"\"{exe}\" --tray", Microsoft.Win32.RegistryValueKind.String);
+                }
+                using var approved = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(StartupApprovedKeyPath, writable: true);
+                if (approved != null)
+                {
+                    byte[] enabledBytes = { 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 };
+                    approved.SetValue(StartupValueName, enabledBytes, Microsoft.Win32.RegistryValueKind.Binary);
+                    approved.DeleteValue(LegacyStartupValueName, throwOnMissingValue: false);
                 }
             }
             else

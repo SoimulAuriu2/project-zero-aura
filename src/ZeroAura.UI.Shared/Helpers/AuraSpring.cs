@@ -110,6 +110,7 @@ public sealed class AuraSpringAnimator : IDisposable
     private double _response;
     private double _epsilon;
     private bool _running;
+    private bool _justStarted;
     private bool _disposed;
 
     public AuraSpringAnimator(
@@ -171,6 +172,7 @@ public sealed class AuraSpringAnimator : IDisposable
         if (!_running)
         {
             _running = true;
+            _justStarted = true;
             ActiveAnimators.Add(this);
             EnsureSharedLoopStarted();
         }
@@ -233,7 +235,11 @@ public sealed class AuraSpringAnimator : IDisposable
             var anim = RenderScratch[i];
             if (anim._disposed || !anim._running) continue;
 
-            anim._state = AuraSpringMath.Step(anim._state, anim._target, dt, anim._dampingRatio, anim._response);
+            // Guard frame 1 against Show()/layout/DIB setup spikes so animations never feel sticky then jumpy.
+            double stepDt = anim._justStarted ? (1.0 / 120.0) : Math.Min(dt, 0.025);
+            anim._justStarted = false;
+
+            anim._state = AuraSpringMath.Step(anim._state, anim._target, stepDt, anim._dampingRatio, anim._response);
             if (AuraSpringMath.IsSettled(anim._state, anim._target, anim._epsilon))
             {
                 anim._state = new SpringState(anim._target, 0.0);

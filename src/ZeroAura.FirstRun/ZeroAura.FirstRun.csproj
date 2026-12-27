@@ -11,6 +11,13 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <AssemblyTitle>ZERO AURA Setup</AssemblyTitle>
+    <Product>ZERO AURA</Product>
+    <Company>PROJECT ZERO</Company>
+    <Description>ZERO AURA First-Run Setup Wizard</Description>
+    <Version>1.6.0</Version>
+    <FileVersion>1.6.0.0</FileVersion>
+    <AssemblyVersion>1.6.0.0</AssemblyVersion>
     <ApplicationIcon>..\..\assets\brand\zero-aura.ico</ApplicationIcon>
   </PropertyGroup>
   <ItemGroup>

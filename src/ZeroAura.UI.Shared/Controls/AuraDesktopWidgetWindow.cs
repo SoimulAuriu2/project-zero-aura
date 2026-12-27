@@ -648,6 +648,8 @@ public sealed class AuraDesktopWidgetWindow : Window
         private TextBlock? _digMin;
         private TextBlock? _digDate;
         private Border? _digDatePill;
+        private int _lastDigMinute = -1;
+        private int _lastDigDay = -1;
 
         private TextBlock? _cpuText;
         private TextBlock? _gpuText;
@@ -1614,9 +1616,14 @@ public sealed class AuraDesktopWidgetWindow : Window
                     if (_secRot != null) _secRot.Angle = now.Second * 6.0;
                     break;
                 case WidgetKind.DigitalClock:
-                    if (_digHour != null) _digHour.Text = now.ToString("HH");
-                    if (_digMin != null) _digMin.Text = now.ToString("mm");
-                    if (_digDate != null) _digDate.Text = now.ToString("ddd, MMM d");
+                    if (now.Minute != _lastDigMinute || now.Day != _lastDigDay)
+                    {
+                        _lastDigMinute = now.Minute;
+                        _lastDigDay = now.Day;
+                        if (_digHour != null) _digHour.Text = now.ToString("HH");
+                        if (_digMin != null) _digMin.Text = now.ToString("mm");
+                        if (_digDate != null) _digDate.Text = now.ToString("ddd, MMM d");
+                    }
                     break;
                 case WidgetKind.SystemStats:
                     if (_interactive || _cpuHistory.Count == 0)
