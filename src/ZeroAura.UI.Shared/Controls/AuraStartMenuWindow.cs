@@ -87,6 +87,12 @@ public sealed class AuraStartMenuWindow : Window
     private bool _isClosing;
     private readonly DispatcherTimer _indexSearchTimer;
     private int _searchGen;
+    private int _iconHydrateGen;
+    private DateTime _lastWeatherRefreshUtc = DateTime.MinValue;
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetForegroundWindow(IntPtr hWnd);
 
     private readonly List<Border> _sideCards = new();
     private readonly List<System.Windows.Shapes.Path> _actionIconPaths = new();
@@ -532,6 +538,7 @@ public sealed class AuraStartMenuWindow : Window
         };
         _searchBox.TextChanged += (_, _) =>
         {
+            if (_outerHost?.CacheMode != null && !_isClosing) _outerHost.CacheMode = null;
             bool hasText = !string.IsNullOrEmpty(_searchBox.Text);
             _searchPlaceholder.Visibility = hasText ? Visibility.Collapsed : Visibility.Visible;
             _searchClearBtn.Visibility = hasText ? Visibility.Visible : Visibility.Collapsed;
@@ -752,7 +759,8 @@ public sealed class AuraStartMenuWindow : Window
             Stretch = Stretch.Fill,
             Margin = new Thickness(-24),
             IsHitTestVisible = false,
-            Effect = SharedGlassBlur
+            Effect = SharedGlassBlur,
+            CacheMode = new BitmapCache()
         };
         _glassTintLayer = new Border { IsHitTestVisible = false };
 
@@ -1153,10 +1161,17 @@ public sealed class AuraStartMenuWindow : Window
             Show();
         }
 
+        IntPtr hwnd = new WindowInteropHelper(this).Handle;
+        if (hwnd != IntPtr.Zero) SetForegroundWindow(hwnd);
         Activate();
         _searchBox.Focus();
+        Keyboard.Focus(_searchBox);
 
-        _ = RefreshWeatherAsync();
+        if ((DateTime.UtcNow - _lastWeatherRefreshUtc).TotalMinutes >= 5.0)
+        {
+            _lastWeatherRefreshUtc = DateTime.UtcNow;
+            _ = RefreshWeatherAsync();
+        }
         _ = RefreshMediaAsync();
 
         _openSpring.Configure(
@@ -1273,6 +1288,7 @@ public sealed class AuraStartMenuWindow : Window
             }).ToList();
             _resultsList.ItemsSource = allItems;
             if (allItems.Count > 0) _resultsList.SelectedIndex = 0;
+            HydrateResultIconsAsync(allItems, Interlocked.Increment(ref _iconHydrateGen));
             return;
         }
 
@@ -1288,6 +1304,29 @@ public sealed class AuraStartMenuWindow : Window
             : $"{_activeCategory} ({hits.Count})";
         _resultsList.ItemsSource = hits;
         if (hits.Count > 0) _resultsList.SelectedIndex = 0;
+        HydrateResultIconsAsync(hits, Interlocked.Increment(ref _iconHydrateGen));
+    }
+
+    private void HydrateResultIconsAsync(IReadOnlyList<StartMenuSearchItem> items, int gen)
+    {
+        var pending = items.Where(it => it.NeedsAsyncIconLoad).Take(12).ToList();
+        if (pending.Count == 0) return;
+
+        Task.Run(() =>
+        {
+            for (int i = 0; i < pending.Count; i++)
+            {
+                if (gen != _iconHydrateGen) return;
+                var item = pending[i];
+                if (item.ResolveIconOnBackgroundThread())
+                {
+                    Dispatcher.BeginInvoke(new Action(() =>
+                    {
+                        if (gen == _iconHydrateGen) item.NotifyIconUpdated();
+                    }), DispatcherPriority.Background);
+                }
+            }
+        });
     }
 
     private void TriggerLiveWindowsIndexSearch()
@@ -1639,6 +1678,7 @@ public sealed class AuraStartMenuWindow : Window
 
     private void OnPreviewKeyDown(object sender, KeyEventArgs e)
     {
+        if (_outerHost.CacheMode != null && !_isClosing) _outerHost.CacheMode = null;
         if (e.Key == Key.Escape)
         {
             if (_powerConfirmPill.Visibility == Visibility.Visible) HidePowerConfirm();

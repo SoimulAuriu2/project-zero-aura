@@ -148,10 +148,21 @@ public sealed class OptimizationAndStartMenuTests
         Assert.Contains("DismissAnimated", src, StringComparison.Ordinal);
         Assert.Contains("BitmapCache", src, StringComparison.Ordinal);
         Assert.Contains("EvictIdleBitmaps", src, StringComparison.Ordinal);
+        Assert.Contains("SetForegroundWindow", src, StringComparison.Ordinal);
+        Assert.Contains("Keyboard.Focus(_searchBox)", src, StringComparison.Ordinal);
+        Assert.Contains("HydrateResultIconsAsync", src, StringComparison.Ordinal);
         Assert.DoesNotContain("new ScrollViewer", src, StringComparison.Ordinal);
         Assert.DoesNotContain("FindTagged<", src, StringComparison.Ordinal);
         Assert.DoesNotContain("Customize theme & widgets", src, StringComparison.Ordinal);
         Assert.DoesNotContain("Focus & schedule", src, StringComparison.Ordinal);
+
+        string catalogSrc = File.ReadAllText(Path.Combine(FindRepoRoot(), "src", "ZeroAura.UI.Shared", "Helpers", "StartMenuAppCatalog.cs"));
+        Assert.Contains("INotifyPropertyChanged", catalogSrc, StringComparison.Ordinal);
+        Assert.Contains("NeedsAsyncIconLoad", catalogSrc, StringComparison.Ordinal);
+        Assert.Contains("ResolveIconOnBackgroundThread", catalogSrc, StringComparison.Ordinal);
+
+        string mainCs = File.ReadAllText(Path.Combine(FindRepoRoot(), "src", "ZeroAura.Personalization", "MainWindow.xaml.cs"));
+        Assert.Contains("DispatcherPriority.Send", mainCs, StringComparison.Ordinal);
 
         string glassPath = Path.Combine(FindRepoRoot(), "src", "ZeroAura.UI.Shared", "Helpers", "AuraGlassBackdrop.cs");
         string glassSrc = File.ReadAllText(glassPath);

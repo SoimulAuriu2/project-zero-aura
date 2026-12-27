@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -10,34 +11,38 @@ public sealed class StartMenuAppEntry
     public string Name { get; set; } = string.Empty;
     public string ShortcutPath { get; set; } = string.Empty;
     private BitmapSource? _icon;
-    private bool _iconLoaded;
+    private volatile bool _iconLoaded;
+
+    public bool IsIconLoaded => _iconLoaded;
+    public BitmapSource? CachedIcon => _iconLoaded ? _icon : null;
 
     /// <summary>
     /// Lazily resolves and caches the shell icon on first access (virtualized ListBox only triggers visible rows).
     /// Supports both classic .lnk shortcuts and shell:AppsFolder\&lt;AUMID&gt; Store/UWP apps.
     /// </summary>
-    public BitmapSource? Icon
+    public BitmapSource? Icon => EnsureIconLoaded();
+
+    public BitmapSource? EnsureIconLoaded()
     {
-        get
+        if (!_iconLoaded)
         {
-            if (!_iconLoaded)
+            BitmapSource? loaded = null;
+            if (!string.IsNullOrWhiteSpace(ShortcutPath))
             {
-                _iconLoaded = true;
-                if (!string.IsNullOrWhiteSpace(ShortcutPath))
+                if (ShortcutPath.StartsWith(@"shell:AppsFolder\", StringComparison.OrdinalIgnoreCase))
                 {
-                    if (ShortcutPath.StartsWith(@"shell:AppsFolder\", StringComparison.OrdinalIgnoreCase))
-                    {
-                        _icon = NativeStockIconExtractor.GetShellItemIcon(ShortcutPath, 48);
-                    }
-                    else if (File.Exists(ShortcutPath))
-                    {
-                        _icon = NativeStockIconExtractor.GetShellItemIcon(ShortcutPath, 48)
-                            ?? NativeStockIconExtractor.GetFileIcon(ShortcutPath);
-                    }
+                    loaded = NativeStockIconExtractor.GetShellItemIcon(ShortcutPath, 48);
+                }
+                else if (File.Exists(ShortcutPath))
+                {
+                    loaded = NativeStockIconExtractor.GetShellItemIcon(ShortcutPath, 48)
+                        ?? NativeStockIconExtractor.GetFileIcon(ShortcutPath);
                 }
             }
-            return _icon;
+            _icon = loaded;
+            _iconLoaded = true;
         }
+        return _icon;
     }
 
     public void UnloadIcon()
@@ -55,33 +60,37 @@ public sealed class RecentFileEntry
     public string TimeAgo { get; set; } = string.Empty;
     public bool IsDirectory { get; set; }
     private BitmapSource? _icon;
-    private bool _iconLoaded;
+    private volatile bool _iconLoaded;
 
-    public BitmapSource? Icon
+    public bool IsIconLoaded => _iconLoaded;
+    public BitmapSource? CachedIcon => _iconLoaded ? _icon : null;
+
+    public BitmapSource? Icon => EnsureIconLoaded();
+
+    public BitmapSource? EnsureIconLoaded()
     {
-        get
+        if (!_iconLoaded)
         {
-            if (!_iconLoaded)
+            BitmapSource? loaded = null;
+            if (IsDirectory)
             {
-                _iconLoaded = true;
-                if (IsDirectory)
-                {
-                    _icon = NativeStockIconExtractor.GetStockIcon("folder");
-                }
-                else
-                {
-                    string lookup = !string.IsNullOrWhiteSpace(TargetPath) && File.Exists(TargetPath)
-                        ? TargetPath
-                        : ShortcutPath;
-                    if (!string.IsNullOrWhiteSpace(lookup) && File.Exists(lookup))
-                    {
-                        _icon = NativeStockIconExtractor.GetFileIcon(lookup);
-                    }
-                    _icon ??= NativeStockIconExtractor.GetStockIcon("file-generic");
-                }
+                loaded = NativeStockIconExtractor.GetStockIcon("folder");
             }
-            return _icon;
+            else
+            {
+                string lookup = !string.IsNullOrWhiteSpace(TargetPath) && File.Exists(TargetPath)
+                    ? TargetPath
+                    : ShortcutPath;
+                if (!string.IsNullOrWhiteSpace(lookup) && File.Exists(lookup))
+                {
+                    loaded = NativeStockIconExtractor.GetFileIcon(lookup);
+                }
+                loaded ??= NativeStockIconExtractor.GetStockIcon("file-generic");
+            }
+            _icon = loaded;
+            _iconLoaded = true;
         }
+        return _icon;
     }
 
     public void UnloadIcon()
@@ -91,8 +100,10 @@ public sealed class RecentFileEntry
     }
 }
 
-public sealed class StartMenuSearchItem
+public sealed class StartMenuSearchItem : INotifyPropertyChanged
 {
+    public event PropertyChangedEventHandler? PropertyChanged;
+
     public string Title { get; set; } = string.Empty;
     public string Subtitle { get; set; } = string.Empty;
     public string TargetPath { get; set; } = string.Empty;
@@ -103,19 +114,45 @@ public sealed class StartMenuSearchItem
     public StartMenuAppEntry? AppEntry { get; set; }
     public RecentFileEntry? FileEntry { get; set; }
 
+    public bool NeedsAsyncIconLoad =>
+        CachedIcon == null &&
+        ((AppEntry != null && !AppEntry.IsIconLoaded) || (FileEntry != null && !FileEntry.IsIconLoaded));
+
+    /// <summary>
+    /// 100% non-blocking getter: returns cached/stock icons immediately on the UI thread
+    /// with zero disk I/O or COM calls while typing. Real shell icons hydrate asynchronously.
+    /// </summary>
     public BitmapSource? Icon
     {
         get
         {
             if (CachedIcon != null) return CachedIcon;
-            if (AppEntry != null) return AppEntry.Icon;
-            if (FileEntry != null) return FileEntry.Icon;
+            if (AppEntry != null) return AppEntry.CachedIcon ?? NativeStockIconExtractor.GetStockIcon("file-generic");
+            if (FileEntry != null) return FileEntry.CachedIcon ?? NativeStockIconExtractor.GetStockIcon(FileEntry.IsDirectory ? "folder" : "file-generic");
             if (Kind == "Setting") return NativeStockIconExtractor.GetStockIcon("settings");
             if (Kind == "Folder") return NativeStockIconExtractor.GetStockIcon("folder");
             if (Kind == "Calculator") return NativeStockIconExtractor.GetStockIcon("control-panel");
             return NativeStockIconExtractor.GetStockIcon("file-generic");
         }
     }
+
+    public bool ResolveIconOnBackgroundThread()
+    {
+        if (CachedIcon != null) return false;
+        if (AppEntry != null && !AppEntry.IsIconLoaded)
+        {
+            AppEntry.EnsureIconLoaded();
+            return true;
+        }
+        if (FileEntry != null && !FileEntry.IsIconLoaded)
+        {
+            FileEntry.EnsureIconLoaded();
+            return true;
+        }
+        return false;
+    }
+
+    public void NotifyIconUpdated() => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Icon)));
 }
 
 public sealed class CuratedSettingEntry

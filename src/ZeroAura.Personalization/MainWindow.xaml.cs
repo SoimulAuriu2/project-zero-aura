@@ -161,6 +161,7 @@ public partial class MainWindow : Window
             WallpaperPageReveal.SetImageImmediate(null);
             _vm.ReleaseCachedPreviews();
             _startMenu?.ReleaseCachedIcons();
+            NativeStockIconExtractor.ClearDynamicIconCache();
             GC.Collect(2, GCCollectionMode.Optimized);
             GC.WaitForPendingFinalizers();
             using var proc = System.Diagnostics.Process.GetCurrentProcess();
@@ -285,7 +286,7 @@ public partial class MainWindow : Window
             if (_winKeyHook == null)
             {
                 _winKeyHook = new WindowsKeyHook(
-                    onWinKeyTap: () => Dispatcher.BeginInvoke(new Action(ToggleCustomStartMenu)),
+                    onWinKeyTap: () => Dispatcher.BeginInvoke(new Action(ToggleCustomStartMenu), DispatcherPriority.Send),
                     shouldSkip: () => _vm.AutoPauseInGames && DesktopOcclusionMonitor.IsFullscreenAppOrGameActive());
             }
             EnsureStartMenuPrewarmed();

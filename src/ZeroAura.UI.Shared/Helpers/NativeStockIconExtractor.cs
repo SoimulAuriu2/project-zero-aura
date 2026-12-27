@@ -204,6 +204,23 @@ public static class NativeStockIconExtractor
     private static readonly Dictionary<string, BitmapSource?> Cache = new(StringComparer.OrdinalIgnoreCase);
     private static readonly object CacheLock = new();
 
+    /// <summary>
+    /// Removes dynamic per-file/per-app extracted icon bitmaps while keeping the tiny reusable stock icons.
+    /// </summary>
+    public static void ClearDynamicIconCache()
+    {
+        lock (CacheLock)
+        {
+            var toRemove = Cache.Keys
+                .Where(k => k.StartsWith("FILE:", StringComparison.Ordinal) || k.StartsWith("SHELL:", StringComparison.Ordinal))
+                .ToList();
+            foreach (string key in toRemove)
+            {
+                Cache.Remove(key);
+            }
+        }
+    }
+
     public static BitmapSource? GetStockIcon(string iconKey)
     {
         if (string.IsNullOrWhiteSpace(iconKey)) return null;
