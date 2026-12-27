@@ -2,6 +2,7 @@ using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Interop;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
 
 namespace ZeroAura.UI.Shared.Helpers;
 
@@ -192,10 +193,94 @@ public static class AuraGlassBackdrop
         }
     }
 
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetDC(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern int ReleaseDC(IntPtr hWnd, IntPtr hDC);
+
+    [DllImport("gdi32.dll")]
+    private static extern IntPtr CreateCompatibleDC(IntPtr hDC);
+
+    [DllImport("gdi32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool DeleteDC(IntPtr hDC);
+
+    [DllImport("gdi32.dll")]
+    private static extern IntPtr CreateCompatibleBitmap(IntPtr hDC, int nWidth, int nHeight);
+
+    [DllImport("gdi32.dll")]
+    private static extern IntPtr SelectObject(IntPtr hDC, IntPtr hObj);
+
+    [DllImport("gdi32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool StretchBlt(
+        IntPtr hdcDest, int xDest, int yDest, int wDest, int hDest,
+        IntPtr hdcSrc, int xSrc, int ySrc, int wSrc, int hSrc, uint rop);
+
+    [DllImport("gdi32.dll")]
+    private static extern int SetStretchBltMode(IntPtr hdc, int mode);
+
+    private const uint SrcCopy = 0x00CC0020;
+    private const int ColorOnColor = 3;
+
     /// <summary>
-    /// Applies true low-alpha Windows 11 Acrylic Liquid Glass (ACCENT_ENABLE_ACRYLICBLURBEHIND with AccentFlags=2)
-    /// while disabling DWMWA_SYSTEMBACKDROP_TYPE's heavy ~80% opaque grey luminosity layer.
-    /// Keeps sub-pixel anti-aliased DWM rounded corners (DWMWCP_ROUND) and native shadow.
+    /// Captures a live desktop/screen region at 1/4 physical resolution (~120 KB) into a frozen opaque
+    /// Bgr32 BitmapSource so WPF can apply hardware-accelerated Gaussian blur for true Apple Liquid Glass
+    /// on Windows 11 24H2/25H2/26300 (where DWMSBT_TRANSIENTWINDOW is opaque grey and SWCA Acrylic is black).
+    /// </summary>
+    public static BitmapSource? CaptureLiveGlassBackdrop(int physX, int physY, int physW, int physH)
+    {
+        if (physW <= 0 || physH <= 0) return null;
+        int dw = Math.Max(64, physW / 4);
+        int dh = Math.Max(64, physH / 4);
+
+        IntPtr screenDc = IntPtr.Zero;
+        IntPtr memDc = IntPtr.Zero;
+        IntPtr hBmp = IntPtr.Zero;
+        IntPtr oldObj = IntPtr.Zero;
+        try
+        {
+            screenDc = GetDC(IntPtr.Zero);
+            if (screenDc == IntPtr.Zero) return null;
+            memDc = CreateCompatibleDC(screenDc);
+            if (memDc == IntPtr.Zero) return null;
+            hBmp = CreateCompatibleBitmap(screenDc, dw, dh);
+            if (hBmp == IntPtr.Zero) return null;
+            oldObj = SelectObject(memDc, hBmp);
+
+            SetStretchBltMode(memDc, ColorOnColor);
+            if (!StretchBlt(memDc, 0, 0, dw, dh, screenDc, physX, physY, physW, physH, SrcCopy))
+            {
+                return null;
+            }
+
+            var raw = Imaging.CreateBitmapSourceFromHBitmap(
+                hBmp,
+                IntPtr.Zero,
+                Int32Rect.Empty,
+                BitmapSizeOptions.FromEmptyOptions());
+            var opaque = new FormatConvertedBitmap(raw, PixelFormats.Bgr32, null, 0);
+            opaque.Freeze();
+            return opaque;
+        }
+        catch
+        {
+            return null;
+        }
+        finally
+        {
+            if (oldObj != IntPtr.Zero && memDc != IntPtr.Zero) SelectObject(memDc, oldObj);
+            if (hBmp != IntPtr.Zero) DeleteObject(hBmp);
+            if (memDc != IntPtr.Zero) DeleteDC(memDc);
+            if (screenDc != IntPtr.Zero) ReleaseDC(IntPtr.Zero, screenDc);
+        }
+    }
+
+    /// <summary>
+    /// Applies Windows 11 DWM backdrop/rounding attributes.
+    /// Note: AuraStartMenuWindow now uses CaptureLiveGlassBackdrop + GPU BlurEffect for guaranteed
+    /// translucent Liquid Glass across Windows 11 26300 where SWCA Acrylic renders black and DWMSBT is grey.
     /// </summary>
     public static void ApplyNativeLiquidGlass(Window window, bool isDark, bool reducedTransparency, double opacity = 0.88)
     {

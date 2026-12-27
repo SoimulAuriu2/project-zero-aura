@@ -125,12 +125,12 @@ public sealed class OptimizationAndStartMenuTests
         string path = Path.Combine(FindRepoRoot(), "src", "ZeroAura.UI.Shared", "Controls", "DesktopWallpaperTransitionWindow.cs");
         string src = File.ReadAllText(path);
 
-        Assert.Contains("AllowsTransparency = false;", src, StringComparison.Ordinal);
+        Assert.Contains("CreateWindowExW", src, StringComparison.Ordinal);
+        Assert.Contains("WsExLayered", src, StringComparison.Ordinal);
         Assert.Contains("SetLayeredWindowAttributes", src, StringComparison.Ordinal);
-        Assert.Contains("LwaAlpha", src, StringComparison.Ordinal);
-        Assert.Contains("SetWindowPos(bgWorker, hwnd", src, StringComparison.Ordinal);
-        Assert.Contains("overlay.Loaded", src, StringComparison.Ordinal);
-        Assert.Contains("DispatcherPriority.Loaded", src, StringComparison.Ordinal);
+        Assert.Contains("CreateDIBSection", src, StringComparison.Ordinal);
+        Assert.Contains("CreateEllipticRgn", src, StringComparison.Ordinal);
+        Assert.Contains("AlphaBlend", src, StringComparison.Ordinal);
         Assert.Contains("public static string? ResolveLiveWallpaperPath(", src, StringComparison.Ordinal);
         Assert.Contains("WsChild", src, StringComparison.Ordinal);
     }
@@ -141,13 +141,12 @@ public sealed class OptimizationAndStartMenuTests
         string path = Path.Combine(FindRepoRoot(), "src", "ZeroAura.UI.Shared", "Controls", "AuraStartMenuWindow.cs");
         string src = File.ReadAllText(path);
 
-        Assert.Contains("AuraGlassBackdrop.ApplyNativeLiquidGlass", src, StringComparison.Ordinal);
-        Assert.Contains("WindowChrome", src, StringComparison.Ordinal);
+        Assert.Contains("CaptureLiveGlassBackdrop", src, StringComparison.Ordinal);
+        Assert.Contains("BlurEffect", src, StringComparison.Ordinal);
         Assert.Contains("SettingsGearPath", src, StringComparison.Ordinal);
         Assert.Contains("AuraSpringAnimator", src, StringComparison.Ordinal);
         Assert.Contains("DismissAnimated", src, StringComparison.Ordinal);
         Assert.Contains("BitmapCache", src, StringComparison.Ordinal);
-        Assert.Contains("SetWindowPos", src, StringComparison.Ordinal);
         Assert.Contains("EvictIdleBitmaps", src, StringComparison.Ordinal);
         Assert.DoesNotContain("new ScrollViewer", src, StringComparison.Ordinal);
         Assert.DoesNotContain("FindTagged<", src, StringComparison.Ordinal);
@@ -156,12 +155,9 @@ public sealed class OptimizationAndStartMenuTests
 
         string glassPath = Path.Combine(FindRepoRoot(), "src", "ZeroAura.UI.Shared", "Helpers", "AuraGlassBackdrop.cs");
         string glassSrc = File.ReadAllText(glassPath);
-        Assert.Contains("~WsSysMenu", glassSrc, StringComparison.Ordinal);
-        Assert.Contains("SwpFrameChanged", glassSrc, StringComparison.Ordinal);
-        Assert.Contains("AccentEnableAcrylicBlurBehind", glassSrc, StringComparison.Ordinal);
-        Assert.Contains("AccentFlags = 2", glassSrc, StringComparison.Ordinal);
-        Assert.Contains("DwmsbtDisable", glassSrc, StringComparison.Ordinal);
-        Assert.Contains("DwmwcpRound", glassSrc, StringComparison.Ordinal);
+        Assert.Contains("CaptureLiveGlassBackdrop", glassSrc, StringComparison.Ordinal);
+        Assert.Contains("FormatConvertedBitmap", glassSrc, StringComparison.Ordinal);
+        Assert.Contains("PixelFormats.Bgr32", glassSrc, StringComparison.Ordinal);
 
         string springPath = Path.Combine(FindRepoRoot(), "src", "ZeroAura.UI.Shared", "Helpers", "AuraSpring.cs");
         string springSrc = File.ReadAllText(springPath);
