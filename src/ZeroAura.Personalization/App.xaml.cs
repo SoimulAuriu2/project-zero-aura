@@ -1,5 +1,7 @@
 using System.Threading;
+using System.Threading.Tasks;
 using System.Windows;
+using Microsoft.Win32;
 using ZeroAura.Personalization.Helpers;
 using ZeroAura.Personalization.ViewModels;
 using ZeroAura.ThemeEngine.Platform;
@@ -36,6 +38,39 @@ public partial class App : Application
         }
 
         bool isCapture = !string.IsNullOrWhiteSpace(captureDir);
+        bool restoreTaskbarOnly = false;
+        for (int i = 0; i < e.Args.Length; i++)
+        {
+            if (string.Equals(e.Args[i], "--restore-taskbar", StringComparison.OrdinalIgnoreCase))
+            {
+                restoreTaskbarOnly = true;
+            }
+        }
+
+        if (restoreTaskbarOnly)
+        {
+            WindowsShellNotifier.RestoreNativeTaskbarStatic();
+            Shutdown(0);
+            return;
+        }
+
+        DispatcherUnhandledException += (_, args) =>
+        {
+            if (!args.Handled)
+            {
+                WindowsShellNotifier.RestoreNativeTaskbarStatic();
+            }
+        };
+        AppDomain.CurrentDomain.UnhandledException += (_, _) =>
+        {
+            WindowsShellNotifier.RestoreNativeTaskbarStatic();
+        };
+        TaskScheduler.UnobservedTaskException += (_, args) =>
+        {
+            args.SetObserved();
+        };
+        SystemEvents.SessionEnding += OnSessionEnding;
+
         if (!isCapture)
         {
             bool createdNew;
@@ -114,8 +149,15 @@ public partial class App : Application
         }
     }
 
+    private static void OnSessionEnding(object? sender, SessionEndingEventArgs e)
+    {
+        WindowsShellNotifier.RestoreNativeTaskbarStatic();
+    }
+
     protected override void OnExit(ExitEventArgs e)
     {
+        try { SystemEvents.SessionEnding -= OnSessionEnding; } catch { }
+        try { WindowsShellNotifier.RestoreNativeTaskbarStatic(); } catch { }
         try { _listenCts?.Cancel(); } catch { }
         try { _showEvent?.Dispose(); } catch { }
         try

@@ -95,7 +95,7 @@ public partial class MainWindow : Window
             _trayHost = null;
             CloseAllWidgets();
             CloseFloatingDock();
-            new ZeroAura.ThemeEngine.Platform.WindowsShellNotifier().SetNativeTaskbarVisible(true);
+            ZeroAura.ThemeEngine.Platform.WindowsShellNotifier.RestoreNativeTaskbarStatic();
             if (!_isDemoCapture && Application.Current != null)
             {
                 Application.Current.Shutdown(0);
@@ -204,8 +204,7 @@ public partial class MainWindow : Window
 
     private static void OnProcessExitSafety(object? sender, EventArgs e)
     {
-        try { new ZeroAura.ThemeEngine.Platform.WindowsShellNotifier().SetNativeTaskbarVisible(true); }
-        catch { }
+        ZeroAura.ThemeEngine.Platform.WindowsShellNotifier.RestoreNativeTaskbarStatic();
     }
 
     private void OnLiveAccentPreview(string hex)

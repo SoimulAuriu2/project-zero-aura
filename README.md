@@ -53,7 +53,7 @@ ZERO AURA takes a cleaner approach. It runs as a lightweight per-user desktop co
 <p align="center">
   <img src="docs/screenshots/dock-closeup.png" alt="Floating Dock close-up" width="760" />
   <br />
-  <sub>Floating Dock close-up showing the unified Windows 11 logo, grounded wave magnification, tray popover button, Quick Settings, and clickable clock.</sub>
+  <sub>Floating Dock close-up showing the unified Windows 11 logo, grounded wave magnification, native Windows tray button, Quick Settings, and clickable clock.</sub>
 </p>
 
 <table>
@@ -90,8 +90,8 @@ ZERO AURA takes a cleaner approach. It runs as a lightweight per-user desktop co
 | Area | What it includes |
 | :--- | :--- |
 | **Themes & Appearance** | **Aura Dark**, **Aura Light**, and **Aura Lavender**, light/dark quick toggle, custom accent colors, typography choices, cursor schemes, and reduced-motion / reduced-transparency accessibility controls. |
-| **Floating Dock** | Pure anti-aliased WPF translucent glass capsule replacing the native Windows taskbar cleanly (restored on disable, quit, or crash safety). Includes unified Windows 11 Start logo, live Windows **Pin to taskbar** sync (`.lnk` + Store/UWP), grouped running apps, ~60ms `SetWinEventHook` app-close refresh, custom frosted tooltips, grounded critically damped wave magnification with horizontal parting, Quick Settings (`Win+A`), Notifications (`Win+N`), and a **Running apps & tray** popover to focus or close windows. |
-| **9 Desktop Widgets** | **Analog Clock**, **Digital Clock** (Serpantinum stacked `HH`/`mm` with bold date pill), **System Stats** (CPU, GPU 3D via native PDH, RAM, sparkline), **Calendar**, **Battery Pill** (smart throttled liquid wave), **Focus Timer** (Timer, Stopwatch, Pomodoro), **Now Playing** (live Windows 11 Global SMTC via `combase.dll`), **Quick Notes** (local only), and **Weather** (Open-Meteo, no API key, 20-minute cache, right-click city picker). |
+| **Floating Dock** | Pure anti-aliased WPF translucent glass capsule replacing the native Windows taskbar cleanly (automatically restored on disable, close, quit, session ending, or crash). Includes unified Windows 11 Start logo, live Windows **Pin to taskbar** sync (`.lnk` + Store/UWP), grouped running apps, ~60ms `SetWinEventHook` app-close refresh, custom frosted tooltips, grounded critically damped wave magnification with horizontal parting, exact native **Windows 11 system tray overflow** integration, Quick Settings (`Win+A`), and Notifications (`Win+N`). |
+| **9 Desktop Widgets** | **Analog Clock**, **Digital Clock** (Serpantinum stacked `HH`/`mm` with bold date pill), **System Stats** (CPU, GPU 3D via native PDH, RAM, sparkline), **Calendar**, **Battery Pill** (smart throttled liquid wave), **Focus Timer** (Timer, Stopwatch, Pomodoro), **Now Playing** (Serpantinum-inspired card with album art, timeline bar, and live Windows 11 Global SMTC via `combase.dll`), **Quick Notes** (local only), and **Weather** (Open-Meteo, no API key, 20-minute cache, right-click city picker). |
 | **0-100% Glass Opacity** | Custom slider and exact keyboard `%` input (`Enter` to apply, `Up`/`Down` arrows `±1%`, `Shift+Up/Down` `±5%`). Setting **`0%`** removes the dark card background, border, and shadow so widgets float cleanly right over your wallpaper. |
 | **Gaming & Daily Driver** | Desktop-only widgets pinned to `HWND_BOTTOM` with zero-idle occlusion sleep/wake. Exclusive and borderless-fullscreen game detection hides the Dock and pauses widgets automatically. Minimizes to system tray on close, supports silent `--tray` startup at login, and saves all preferences immediately. |
 | **Shareable Presets** | Export and import `.aurapreset` workspace bundles containing theme, wallpaper, transition, icons, tint, cursors, sounds, taskbar layout, font, and widget positions. Validated strictly with zero script execution. |
@@ -122,6 +122,27 @@ Optimization techniques used across the suite:
 
 ZERO AURA preserves Microsoft Defender, Windows Update, Microsoft Store, Secure Boot, BitLocker, Windows Hello, and UAC.
 
+### Does ZERO AURA modify DLLs or conflict with `sfc /scannow`?
+
+No. ZERO AURA does **not** patch, replace, or inject into any protected Windows system DLL (`explorer.exe`, `shell32.dll`, `imageres.dll`, or kernel/boot binaries). All changes live strictly in per-user locations:
+
+- Per-user registry values under `HKCU`
+- Local application data and cached assets under `%LocalAppData%\ZeroAura\`
+- Optional `desktop.ini` folder customization files
+- Read-only Win32/WinRT system APIs (SMTC media info, PDH GPU counters, UI Automation for the native Windows tray overflow)
+
+Because Windows Resource Protection (`sfc /scannow`) only scans protected OS system files, running `sfc /scannow` will pass without flagging, blocking, or deleting any ZERO AURA settings or files.
+
+### Emergency taskbar recovery
+
+If ZERO AURA is ever force-killed while replacing the native taskbar, you can restore the default Windows taskbar instantly by running:
+
+```powershell
+ZeroAuraPersonalization.exe --restore-taskbar
+```
+
+Normal close, quit, session ending, and unhandled crash paths also restore the native Windows taskbar automatically.
+
 - Before modifying Windows settings, the theme engine records exact previous registry values and installed files into a restoration snapshot under `%LocalAppData%\ZeroAura\snapshots\`.
 - **Restore latest** reverts the previous snapshot; **Reset to stock** clears ZERO AURA-owned overrides, restores the native taskbar, and preserves personal files and Project Zero installations.
 - Read the full policy in [SECURITY.md](SECURITY.md).
@@ -138,7 +159,7 @@ Requirements:
 # Restore and build all 10 projects in Release mode
 dotnet build "ZeroAura.sln" -c Release
 
-# Run the full xUnit test suite (89 tests)
+# Run the full xUnit test suite (99 tests)
 dotnet test "tests\ZeroAura.Tests\ZeroAura.Tests.csproj" -c Release --no-build
 ```
 
@@ -161,7 +182,7 @@ zero-aura/
 │   ├── ZeroAura.UI.Shared/      # Shared styles, spring physics, Dock, Widgets, SMTC, GPU, Weather, Pin watcher
 │   ├── ZeroAura.Personalization/# .NET 4.7.2 WPF Personalization Center & tray daemon
 │   └── ZeroAura.FirstRun/       # .NET 4.7.2 WPF First-Run Setup Wizard
-├── tests/ZeroAura.Tests/        # xUnit test suite (89 tests)
+├── tests/ZeroAura.Tests/        # xUnit test suite (99 tests)
 ├── tools/ZeroAura.AssetGen/     # Asset generation tooling
 ├── LICENSE                      # GNU General Public License v3.0
 └── SECURITY.md                  # Security design & vulnerability reporting

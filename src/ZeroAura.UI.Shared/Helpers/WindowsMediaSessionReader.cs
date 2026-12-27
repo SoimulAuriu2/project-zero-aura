@@ -11,23 +11,37 @@ public sealed class MediaSessionSnapshot
     public string Title { get; set; } = string.Empty;
     public string Artist { get; set; } = string.Empty;
     public string SourceApp { get; set; } = string.Empty;
+    public TimeSpan Position { get; set; }
+    public TimeSpan Duration { get; set; }
+    public byte[]? ThumbnailBytes { get; set; }
+    public bool ThumbnailFetched { get; set; }
+
+    public string TrackKey => $"{SourceApp}|{Title}|{Artist}";
 }
 
 /// <summary>
 /// Pure combase.dll WinRT COM vtable interop for Windows 11 Global System Media Transport Controls (SMTC).
+/// Reads title, artist, source app, playback state, timeline progress, and album art thumbnail.
 /// Works with Spotify (even minimized), browsers (YouTube, YouTube Music, Twitch), Apple Music, VLC, etc.
 /// Zero external NuGet packages; fully compatible with both net472 and net10.0-windows.
 /// </summary>
 public static class WindowsMediaSessionReader
 {
-    private const string RuntimeClassName = "Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager";
+    private const string ManagerClassName = "Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager";
+    private const string BufferClassName = "Windows.Storage.Streams.Buffer";
     private const int RoInitMultithreaded = 1;
     private const int AsyncStatusStarted = 0;
     private const int AsyncStatusCompleted = 1;
     private const int PlaybackStatusPlaying = 4;
+    private const ulong MaxThumbnailBytes = 2 * 1024 * 1024;
 
     private static readonly Guid IidManagerStatics = new("2050c4ee-11a0-57de-aed7-c97c70338245");
     private static readonly Guid IidAsyncInfo = new("00000036-0000-0000-C000-000000000046");
+    private static readonly Guid IidRandomAccessStream = new("905a0fe1-bc53-11df-8c49-001e4fc686da");
+    private static readonly Guid IidInputStream = new("905a0fe2-bc53-11df-8c49-001e4fc686da");
+    private static readonly Guid IidBufferFactory = new("71af914d-c10f-484b-bc50-14bc623b3a27");
+    private static readonly Guid IidBuffer = new("905a0fe0-bc53-11df-8c49-001e4fc686da");
+    private static readonly Guid IidBufferByteAccess = new("905a0fef-bc53-11df-8c49-001e4fc686da");
 
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
     private delegate int RequestAsyncDelegate(IntPtr self, out IntPtr asyncOp);
@@ -36,16 +50,46 @@ public static class WindowsMediaSessionReader
     private delegate int GetCurrentSessionDelegate(IntPtr self, out IntPtr session);
 
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate int GetSessionsDelegate(IntPtr self, out IntPtr sessionsVector);
+
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate int VectorGetSizeDelegate(IntPtr self, out uint size);
+
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate int VectorGetAtDelegate(IntPtr self, uint index, out IntPtr item);
+
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
     private delegate int GetHStringDelegate(IntPtr self, out IntPtr value);
 
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
     private delegate int TryGetMediaPropsDelegate(IntPtr self, out IntPtr asyncOp);
 
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
-    private delegate int GetPlaybackInfoDelegate(IntPtr self, out IntPtr playbackInfo);
+    private delegate int GetObjectDelegate(IntPtr self, out IntPtr obj);
 
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
     private delegate int GetInt32Delegate(IntPtr self, out int value);
+
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate int GetUInt32Delegate(IntPtr self, out uint value);
+
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate int GetInt64Delegate(IntPtr self, out long value);
+
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate int GetUInt64Delegate(IntPtr self, out ulong value);
+
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate int GetInputStreamAtDelegate(IntPtr self, ulong position, out IntPtr inputStream);
+
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate int BufferCreateDelegate(IntPtr self, uint capacity, out IntPtr buffer);
+
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate int InputStreamReadAsyncDelegate(IntPtr self, IntPtr buffer, uint count, uint options, out IntPtr asyncOp);
+
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate int BufferByteAccessDelegate(IntPtr self, out IntPtr dataPtr);
 
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
     private delegate int AsyncActionDelegate(IntPtr self, out IntPtr asyncOp);
@@ -74,14 +118,68 @@ public static class WindowsMediaSessionReader
     [DllImport("combase.dll", PreserveSig = true)]
     private static extern IntPtr WindowsGetStringRawBuffer(IntPtr hstring, out uint length);
 
-    public static Task<MediaSessionSnapshot> GetCurrentSessionAsync()
+    public static Task<MediaSessionSnapshot> GetCurrentSessionAsync(string? lastTrackKey = null)
     {
-        return Task.Run(GetCurrentSessionInternal);
+        return Task.Run(() => GetCurrentSessionInternal(lastTrackKey));
     }
 
-    public static bool TryTogglePlayPause() => RunSessionCommand(slot: 20);
+    public static bool TryTogglePlayPause()
+    {
+        IntPtr manager = IntPtr.Zero;
+        IntPtr session = IntPtr.Zero;
+        IntPtr info = IntPtr.Zero;
+        try
+        {
+            TryRoInitializeMta();
+            manager = AcquireSessionManager();
+            if (manager == IntPtr.Zero) return false;
+
+            session = AcquireBestSession(manager, out _);
+            if (session == IntPtr.Zero) return false;
+
+            if (RunSessionBoolCommand(session, slot: 20)) return true;
+
+            // Explicit Play/Pause fallback for players that reject TogglePlayPause.
+            bool isPlaying = false;
+            var getPlayback = GetVtblDelegate<GetObjectDelegate>(session, 9);
+            if (getPlayback(session, out info) == 0 && info != IntPtr.Zero)
+            {
+                var getStatus = GetVtblDelegate<GetInt32Delegate>(info, 7);
+                if (getStatus(info, out int pbStatus) == 0)
+                {
+                    isPlaying = pbStatus == PlaybackStatusPlaying;
+                }
+            }
+
+            return RunSessionBoolCommand(session, slot: isPlaying ? 11 : 10);
+        }
+        catch { return false; }
+        finally
+        {
+            ReleaseComPtr(info);
+            ReleaseComPtr(session);
+            ReleaseComPtr(manager);
+        }
+    }
+
     public static bool TrySkipNext() => RunSessionCommand(slot: 16);
     public static bool TrySkipPrevious() => RunSessionCommand(slot: 17);
+
+    /// <summary>
+    /// Formats a media timeline TimeSpan cleanly ("m:ss", or "h:mm:ss" when 1 hour or longer).
+    /// Pure helper for deterministic unit testing.
+    /// </summary>
+    public static string FormatMediaTime(TimeSpan time)
+    {
+        if (time <= TimeSpan.Zero) return "0:00";
+        int totalSeconds = (int)Math.Floor(time.TotalSeconds);
+        int hours = totalSeconds / 3600;
+        int minutes = (totalSeconds % 3600) / 60;
+        int seconds = totalSeconds % 60;
+        return hours > 0
+            ? $"{hours}:{minutes:00}:{seconds:00}"
+            : $"{minutes}:{seconds:00}";
+    }
 
     /// <summary>
     /// Formats a raw SourceAppUserModelId into a clean uppercase label for the Now Playing card.
@@ -117,12 +215,12 @@ public static class WindowsMediaSessionReader
         return string.IsNullOrEmpty(clean) ? "NOW PLAYING" : clean.ToUpperInvariant();
     }
 
-    private static MediaSessionSnapshot GetCurrentSessionInternal()
+    private static MediaSessionSnapshot GetCurrentSessionInternal(string? lastTrackKey)
     {
         var snapshot = new MediaSessionSnapshot();
         IntPtr manager = IntPtr.Zero;
         IntPtr session = IntPtr.Zero;
-        IntPtr info = IntPtr.Zero;
+        IntPtr timeline = IntPtr.Zero;
         IntPtr propsOp = IntPtr.Zero;
         IntPtr props = IntPtr.Zero;
 
@@ -132,10 +230,11 @@ public static class WindowsMediaSessionReader
             manager = AcquireSessionManager();
             if (manager == IntPtr.Zero) return snapshot;
 
-            var getSession = GetVtblDelegate<GetCurrentSessionDelegate>(manager, 6);
-            if (getSession(manager, out session) != 0 || session == IntPtr.Zero) return snapshot;
+            session = AcquireBestSession(manager, out bool isPlaying);
+            if (session == IntPtr.Zero) return snapshot;
 
             snapshot.HasSession = true;
+            snapshot.IsPlaying = isPlaying;
 
             var getSource = GetVtblDelegate<GetHStringDelegate>(session, 6);
             if (getSource(session, out IntPtr hSource) == 0 && hSource != IntPtr.Zero)
@@ -147,15 +246,26 @@ public static class WindowsMediaSessionReader
                 snapshot.SourceApp = "NOW PLAYING";
             }
 
-            var getPlayback = GetVtblDelegate<GetPlaybackInfoDelegate>(session, 9);
-            if (getPlayback(session, out info) == 0 && info != IntPtr.Zero)
+            // Read timeline properties (slot 8)
+            try
             {
-                var getStatus = GetVtblDelegate<GetInt32Delegate>(info, 7);
-                if (getStatus(info, out int pbStatus) == 0)
+                var getTimeline = GetVtblDelegate<GetObjectDelegate>(session, 8);
+                if (getTimeline(session, out timeline) == 0 && timeline != IntPtr.Zero)
                 {
-                    snapshot.IsPlaying = pbStatus == PlaybackStatusPlaying;
+                    var getStart = GetVtblDelegate<GetInt64Delegate>(timeline, 6);
+                    var getEnd = GetVtblDelegate<GetInt64Delegate>(timeline, 7);
+                    var getPos = GetVtblDelegate<GetInt64Delegate>(timeline, 10);
+                    long startTicks = 0, endTicks = 0, posTicks = 0;
+                    getStart(timeline, out startTicks);
+                    getEnd(timeline, out endTicks);
+                    getPos(timeline, out posTicks);
+                    long dur = Math.Max(0, endTicks - startTicks);
+                    long pos = Math.Max(0, Math.Min(dur > 0 ? dur : long.MaxValue, posTicks - startTicks));
+                    snapshot.Duration = TimeSpan.FromTicks(dur);
+                    snapshot.Position = TimeSpan.FromTicks(pos);
                 }
             }
+            catch { }
 
             var tryGetProps = GetVtblDelegate<TryGetMediaPropsDelegate>(session, 7);
             if (tryGetProps(session, out propsOp) == 0 && propsOp != IntPtr.Zero)
@@ -175,6 +285,14 @@ public static class WindowsMediaSessionReader
                         {
                             snapshot.Artist = ReadAndDeleteHString(hArtist);
                         }
+
+                        // Only decode album artwork when the active track changes.
+                        if (!string.IsNullOrWhiteSpace(snapshot.Title) &&
+                            !string.Equals(snapshot.TrackKey, lastTrackKey, StringComparison.Ordinal))
+                        {
+                            snapshot.ThumbnailFetched = true;
+                            snapshot.ThumbnailBytes = TryReadThumbnailBytes(props);
+                        }
                     }
                 }
                 CloseAsyncOp(propsOp);
@@ -185,7 +303,7 @@ public static class WindowsMediaSessionReader
         {
             ReleaseComPtr(props);
             ReleaseComPtr(propsOp);
-            ReleaseComPtr(info);
+            ReleaseComPtr(timeline);
             ReleaseComPtr(session);
             ReleaseComPtr(manager);
         }
@@ -193,25 +311,239 @@ public static class WindowsMediaSessionReader
         return snapshot;
     }
 
+    /// <summary>
+    /// Selects the most relevant SMTC session:
+    /// 1) First session actively playing
+    /// 2) Current session reported by Windows
+    /// 3) First available session with a non-empty pointer
+    /// </summary>
+    private static IntPtr AcquireBestSession(IntPtr manager, out bool isPlaying)
+    {
+        isPlaying = false;
+        IntPtr sessionsVec = IntPtr.Zero;
+        IntPtr currentSession = IntPtr.Zero;
+        IntPtr firstSession = IntPtr.Zero;
+
+        try
+        {
+            var getCurrent = GetVtblDelegate<GetCurrentSessionDelegate>(manager, 6);
+            getCurrent(manager, out currentSession);
+
+            if (currentSession != IntPtr.Zero && IsSessionPlaying(currentSession))
+            {
+                isPlaying = true;
+                IntPtr ret = currentSession;
+                currentSession = IntPtr.Zero;
+                return ret;
+            }
+
+            var getSessions = GetVtblDelegate<GetSessionsDelegate>(manager, 7);
+            if (getSessions(manager, out sessionsVec) == 0 && sessionsVec != IntPtr.Zero)
+            {
+                var getSize = GetVtblDelegate<VectorGetSizeDelegate>(sessionsVec, 7);
+                var getAt = GetVtblDelegate<VectorGetAtDelegate>(sessionsVec, 6);
+                if (getSize(sessionsVec, out uint count) == 0)
+                {
+                    uint limit = Math.Min(count, 16u);
+                    for (uint i = 0; i < limit; i++)
+                    {
+                        IntPtr candidate = IntPtr.Zero;
+                        if (getAt(sessionsVec, i, out candidate) != 0 || candidate == IntPtr.Zero) continue;
+
+                        if (IsSessionPlaying(candidate))
+                        {
+                            isPlaying = true;
+                            ReleaseComPtr(firstSession);
+                            firstSession = IntPtr.Zero;
+                            ReleaseComPtr(currentSession);
+                            currentSession = IntPtr.Zero;
+                            return candidate;
+                        }
+
+                        if (firstSession == IntPtr.Zero)
+                        {
+                            firstSession = candidate;
+                        }
+                        else
+                        {
+                            ReleaseComPtr(candidate);
+                        }
+                    }
+                }
+            }
+
+            if (currentSession != IntPtr.Zero)
+            {
+                IntPtr ret = currentSession;
+                currentSession = IntPtr.Zero;
+                return ret;
+            }
+
+            if (firstSession != IntPtr.Zero)
+            {
+                IntPtr ret = firstSession;
+                firstSession = IntPtr.Zero;
+                return ret;
+            }
+        }
+        catch { }
+        finally
+        {
+            ReleaseComPtr(firstSession);
+            ReleaseComPtr(currentSession);
+            ReleaseComPtr(sessionsVec);
+        }
+
+        return IntPtr.Zero;
+    }
+
+    private static bool IsSessionPlaying(IntPtr session)
+    {
+        IntPtr info = IntPtr.Zero;
+        try
+        {
+            var getPlayback = GetVtblDelegate<GetObjectDelegate>(session, 9);
+            if (getPlayback(session, out info) == 0 && info != IntPtr.Zero)
+            {
+                var getStatus = GetVtblDelegate<GetInt32Delegate>(info, 7);
+                if (getStatus(info, out int pbStatus) == 0)
+                {
+                    return pbStatus == PlaybackStatusPlaying;
+                }
+            }
+        }
+        catch { }
+        finally { ReleaseComPtr(info); }
+        return false;
+    }
+
+    private static byte[]? TryReadThumbnailBytes(IntPtr mediaProps)
+    {
+        IntPtr streamRef = IntPtr.Zero;
+        IntPtr openOp = IntPtr.Zero;
+        IntPtr streamWithType = IntPtr.Zero;
+        IntPtr ras = IntPtr.Zero;
+        IntPtr inputStream = IntPtr.Zero;
+        IntPtr hBufClass = IntPtr.Zero;
+        IntPtr bufFactory = IntPtr.Zero;
+        IntPtr buf = IntPtr.Zero;
+        IntPtr readOp = IntPtr.Zero;
+        IntPtr outBufObj = IntPtr.Zero;
+        IntPtr outBuf = IntPtr.Zero;
+        IntPtr byteAccess = IntPtr.Zero;
+
+        try
+        {
+            var getThumb = GetVtblDelegate<GetObjectDelegate>(mediaProps, 15);
+            if (getThumb(mediaProps, out streamRef) != 0 || streamRef == IntPtr.Zero) return null;
+
+            var openRead = GetVtblDelegate<AsyncActionDelegate>(streamRef, 6);
+            if (openRead(streamRef, out openOp) != 0 || openOp == IntPtr.Zero) return null;
+            if (!WaitForAsyncOperation(openOp, 900)) { CloseAsyncOp(openOp); return null; }
+
+            var getStream = GetVtblDelegate<AsyncGetResultsPtrDelegate>(openOp, 8);
+            getStream(openOp, out streamWithType);
+            CloseAsyncOp(openOp);
+            if (streamWithType == IntPtr.Zero) return null;
+
+            Guid rasIid = IidRandomAccessStream;
+            if (QueryInterfaceCompat(streamWithType, ref rasIid, out ras) != 0 || ras == IntPtr.Zero) return null;
+
+            var getSize = GetVtblDelegate<GetUInt64Delegate>(ras, 6);
+            if (getSize(ras, out ulong size) != 0 || size == 0 || size > MaxThumbnailBytes) return null;
+
+            var getInput = GetVtblDelegate<GetInputStreamAtDelegate>(ras, 8);
+            if (getInput(ras, 0, out inputStream) != 0 || inputStream == IntPtr.Zero) return null;
+
+            Guid inIid = IidInputStream;
+            IntPtr inputIface = IntPtr.Zero;
+            if (QueryInterfaceCompat(inputStream, ref inIid, out inputIface) != 0 || inputIface == IntPtr.Zero) return null;
+            ReleaseComPtr(inputStream);
+            inputStream = inputIface;
+
+            if (WindowsCreateString(BufferClassName, (uint)BufferClassName.Length, out hBufClass) != 0 || hBufClass == IntPtr.Zero) return null;
+            Guid bfIid = IidBufferFactory;
+            if (RoGetActivationFactory(hBufClass, ref bfIid, out bufFactory) != 0 || bufFactory == IntPtr.Zero) return null;
+
+            var createBuf = GetVtblDelegate<BufferCreateDelegate>(bufFactory, 6);
+            if (createBuf(bufFactory, (uint)size, out buf) != 0 || buf == IntPtr.Zero) return null;
+
+            var readAsync = GetVtblDelegate<InputStreamReadAsyncDelegate>(inputStream, 6);
+            if (readAsync(inputStream, buf, (uint)size, 0, out readOp) != 0 || readOp == IntPtr.Zero) return null;
+            if (!WaitForAsyncOperation(readOp, 1000)) { CloseAsyncOp(readOp); return null; }
+
+            var getBufRes = GetVtblDelegate<AsyncGetResultsPtrDelegate>(readOp, 8);
+            getBufRes(readOp, out outBufObj);
+            CloseAsyncOp(readOp);
+            if (outBufObj == IntPtr.Zero) return null;
+
+            Guid bIid = IidBuffer;
+            if (QueryInterfaceCompat(outBufObj, ref bIid, out outBuf) != 0 || outBuf == IntPtr.Zero) return null;
+
+            var getLen = GetVtblDelegate<GetUInt32Delegate>(outBuf, 7);
+            if (getLen(outBuf, out uint len) != 0 || len == 0 || len > MaxThumbnailBytes) return null;
+
+            Guid baIid = IidBufferByteAccess;
+            if (QueryInterfaceCompat(outBuf, ref baIid, out byteAccess) != 0 || byteAccess == IntPtr.Zero) return null;
+
+            var getPtr = GetVtblDelegate<BufferByteAccessDelegate>(byteAccess, 3);
+            if (getPtr(byteAccess, out IntPtr dataPtr) != 0 || dataPtr == IntPtr.Zero) return null;
+
+            var bytes = new byte[len];
+            Marshal.Copy(dataPtr, bytes, 0, (int)len);
+            return bytes;
+        }
+        catch { return null; }
+        finally
+        {
+            ReleaseComPtr(byteAccess);
+            ReleaseComPtr(outBuf);
+            ReleaseComPtr(outBufObj);
+            ReleaseComPtr(readOp);
+            ReleaseComPtr(buf);
+            ReleaseComPtr(bufFactory);
+            if (hBufClass != IntPtr.Zero) WindowsDeleteString(hBufClass);
+            ReleaseComPtr(inputStream);
+            ReleaseComPtr(ras);
+            ReleaseComPtr(streamWithType);
+            ReleaseComPtr(openOp);
+            ReleaseComPtr(streamRef);
+        }
+    }
+
     private static bool RunSessionCommand(int slot)
     {
         IntPtr manager = IntPtr.Zero;
         IntPtr session = IntPtr.Zero;
-        IntPtr op = IntPtr.Zero;
         try
         {
             TryRoInitializeMta();
             manager = AcquireSessionManager();
             if (manager == IntPtr.Zero) return false;
 
-            var getSession = GetVtblDelegate<GetCurrentSessionDelegate>(manager, 6);
-            if (getSession(manager, out session) != 0 || session == IntPtr.Zero) return false;
+            session = AcquireBestSession(manager, out _);
+            if (session == IntPtr.Zero) return false;
 
+            return RunSessionBoolCommand(session, slot);
+        }
+        catch { return false; }
+        finally
+        {
+            ReleaseComPtr(session);
+            ReleaseComPtr(manager);
+        }
+    }
+
+    private static bool RunSessionBoolCommand(IntPtr session, int slot)
+    {
+        IntPtr op = IntPtr.Zero;
+        try
+        {
             var action = GetVtblDelegate<AsyncActionDelegate>(session, slot);
             if (action(session, out op) != 0 || op == IntPtr.Zero) return false;
 
             bool ok = false;
-            if (WaitForAsyncOperation(op, 700))
+            if (WaitForAsyncOperation(op, 750))
             {
                 var getResults = GetVtblDelegate<AsyncGetResultsBoolDelegate>(op, 8);
                 if (getResults(op, out byte res) == 0)
@@ -226,8 +558,6 @@ public static class WindowsMediaSessionReader
         finally
         {
             ReleaseComPtr(op);
-            ReleaseComPtr(session);
-            ReleaseComPtr(manager);
         }
     }
 
@@ -238,7 +568,7 @@ public static class WindowsMediaSessionReader
         IntPtr op = IntPtr.Zero;
         try
         {
-            if (WindowsCreateString(RuntimeClassName, (uint)RuntimeClassName.Length, out hClass) != 0 || hClass == IntPtr.Zero)
+            if (WindowsCreateString(ManagerClassName, (uint)ManagerClassName.Length, out hClass) != 0 || hClass == IntPtr.Zero)
             {
                 return IntPtr.Zero;
             }
@@ -277,12 +607,7 @@ public static class WindowsMediaSessionReader
         try
         {
             Guid iid = IidAsyncInfo;
-#if NETCOREAPP
-            int qiHr = Marshal.QueryInterface(asyncOp, in iid, out asyncInfo);
-#else
-            int qiHr = Marshal.QueryInterface(asyncOp, ref iid, out asyncInfo);
-#endif
-            if (qiHr != 0 || asyncInfo == IntPtr.Zero)
+            if (QueryInterfaceCompat(asyncOp, ref iid, out asyncInfo) != 0 || asyncInfo == IntPtr.Zero)
             {
                 return false;
             }
@@ -311,12 +636,7 @@ public static class WindowsMediaSessionReader
         try
         {
             Guid iid = IidAsyncInfo;
-#if NETCOREAPP
-            int qiHr = Marshal.QueryInterface(asyncOp, in iid, out asyncInfo);
-#else
-            int qiHr = Marshal.QueryInterface(asyncOp, ref iid, out asyncInfo);
-#endif
-            if (qiHr == 0 && asyncInfo != IntPtr.Zero)
+            if (QueryInterfaceCompat(asyncOp, ref iid, out asyncInfo) == 0 && asyncInfo != IntPtr.Zero)
             {
                 var close = GetVtblDelegate<AsyncCloseDelegate>(asyncInfo, 10);
                 close(asyncInfo);
@@ -324,6 +644,15 @@ public static class WindowsMediaSessionReader
         }
         catch { }
         finally { ReleaseComPtr(asyncInfo); }
+    }
+
+    private static int QueryInterfaceCompat(IntPtr ptr, ref Guid iid, out IntPtr ppv)
+    {
+#if NETCOREAPP
+        return Marshal.QueryInterface(ptr, in iid, out ppv);
+#else
+        return Marshal.QueryInterface(ptr, ref iid, out ppv);
+#endif
     }
 
     private static string ReadAndDeleteHString(IntPtr hstr)

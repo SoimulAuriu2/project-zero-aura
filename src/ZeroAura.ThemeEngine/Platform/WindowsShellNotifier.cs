@@ -87,6 +87,14 @@ public sealed class WindowsShellNotifier : IShellNotifier
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
 
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int x, int y, int cx, int cy, uint uFlags);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SendNotifyMessageW(IntPtr hWnd, uint msg, UIntPtr wParam, string lParam);
+
     [DllImport("shell32.dll")]
     private static extern void SHChangeNotify(int wEventId, uint uFlags, IntPtr dwItem1, IntPtr dwItem2);
 
@@ -199,36 +207,81 @@ public sealed class WindowsShellNotifier : IShellNotifier
 
     public void SetNativeTaskbarVisible(bool visible)
     {
+        if (visible)
+        {
+            RestoreNativeTaskbarStatic();
+            return;
+        }
+
         try
         {
             const int SwHide = 0;
-            const int SwShow = 5;
-            int cmd = visible ? SwShow : SwHide;
 
-            if (!visible)
-            {
-                // Release reserved 48px work area FIRST so maximized apps and desktop icons reclaim the full screen.
-                SetTaskbarAutoHide(true);
-            }
+            // Release reserved 48px work area FIRST so maximized apps and desktop icons reclaim the full screen.
+            SetTaskbarAutoHide(true);
 
             IntPtr primary = FindWindowW("Shell_TrayWnd", null);
-            if (primary != IntPtr.Zero) ShowWindow(primary, cmd);
+            if (primary != IntPtr.Zero) ShowWindow(primary, SwHide);
 
             IntPtr sec = IntPtr.Zero;
             while ((sec = FindWindowExW(IntPtr.Zero, sec, "Shell_SecondaryTrayWnd", null)) != IntPtr.Zero)
             {
-                ShowWindow(sec, cmd);
-            }
-
-            if (visible)
-            {
-                // Restore reserved bottom work area AFTER taskbar windows are visible again.
-                SetTaskbarAutoHide(false);
+                ShowWindow(sec, SwHide);
             }
         }
         catch
         {
             // Non-fatal visibility toggle
+        }
+    }
+
+    /// <summary>
+    /// Allocation-minimal, exception-safe restoration of the native Windows taskbar(s).
+    /// Safe to invoke from exit handlers, unhandled exception handlers, and session ending hooks.
+    /// </summary>
+    public static void RestoreNativeTaskbarStatic()
+    {
+        try
+        {
+            const uint AbmSetState = 0x0000000A;
+            const int AbsAlwaysOnTop = 0x00000002;
+            const int SwShowNoActivate = 4;
+            const int SwShow = 5;
+            const uint SwpNoSize = 0x0001;
+            const uint SwpNoMove = 0x0002;
+            const uint SwpNoActivate = 0x0010;
+            const uint SwpShowWindow = 0x0040;
+            IntPtr hwndTopmost = new(-1);
+
+            IntPtr primary = FindWindowW("Shell_TrayWnd", null);
+            var abd = new AppBarData
+            {
+                cbSize = Marshal.SizeOf<AppBarData>(),
+                hWnd = primary,
+                lParam = new IntPtr(AbsAlwaysOnTop)
+            };
+            SHAppBarMessage(AbmSetState, ref abd);
+
+            if (primary != IntPtr.Zero)
+            {
+                ShowWindow(primary, SwShowNoActivate);
+                ShowWindow(primary, SwShow);
+                SetWindowPos(primary, hwndTopmost, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpShowWindow | SwpNoActivate);
+            }
+
+            IntPtr sec = IntPtr.Zero;
+            while ((sec = FindWindowExW(IntPtr.Zero, sec, "Shell_SecondaryTrayWnd", null)) != IntPtr.Zero)
+            {
+                ShowWindow(sec, SwShowNoActivate);
+                ShowWindow(sec, SwShow);
+                SetWindowPos(sec, hwndTopmost, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpShowWindow | SwpNoActivate);
+            }
+
+            SendNotifyMessageW(new IntPtr(0xFFFF), WmSettingChange, UIntPtr.Zero, "TraySettings");
+        }
+        catch
+        {
+            // Never throw from taskbar recovery path
         }
     }
 

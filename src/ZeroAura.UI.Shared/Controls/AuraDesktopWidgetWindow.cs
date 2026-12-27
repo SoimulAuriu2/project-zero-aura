@@ -1,6 +1,7 @@
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Documents;
@@ -56,7 +57,24 @@ public sealed class AuraDesktopWidgetWindow : Window
     private const byte VkMediaNextTrack = 0xB0;
     private const byte VkMediaPrevTrack = 0xB1;
     private const byte VkMediaPlayPause = 0xB3;
+    private const uint InputKeyboard = 1;
+    private const uint KeyEventFExtendedKey = 0x0001;
     private const uint KeyEventFKeyUp = 0x0002;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MediaInput { public uint type; public MediaInputUnion U; }
+
+    [StructLayout(LayoutKind.Explicit)]
+    private struct MediaInputUnion { [FieldOffset(0)] public MediaKeybdInput ki; [FieldOffset(0)] public MediaMouseInput mi; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MediaKeybdInput { public ushort wVk; public ushort wScan; public uint dwFlags; public uint time; public IntPtr dwExtraInfo; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MediaMouseInput { public int dx; public int dy; public uint mouseData; public uint dwFlags; public uint time; public IntPtr dwExtraInfo; }
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern uint SendInput(uint nInputs, MediaInput[] pInputs, int cbSize);
 
     private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
 
@@ -92,9 +110,6 @@ public sealed class AuraDesktopWidgetWindow : Window
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern int GetWindowTextW(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
-
-    [DllImport("user32.dll")]
-    private static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
 
     [DllImport("kernel32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
@@ -398,7 +413,7 @@ public sealed class AuraDesktopWidgetWindow : Window
         WidgetKind.Calendar => TimeSpan.FromMinutes(1),
         WidgetKind.Battery => TimeSpan.FromSeconds(10),
         WidgetKind.FocusTimer => TimeSpan.FromSeconds(1),
-        WidgetKind.MediaPlayer => TimeSpan.FromSeconds(2.5),
+        WidgetKind.MediaPlayer => TimeSpan.FromSeconds(1.5),
         WidgetKind.Weather => TimeSpan.FromMinutes(20),
         _ => TimeSpan.FromSeconds(60)
     };
@@ -442,6 +457,7 @@ public sealed class AuraDesktopWidgetWindow : Window
     {
         while (dep != null)
         {
+            if (dep is FrameworkElement fe && Equals(fe.Tag, "InteractiveWidgetControl")) return true;
             if (dep is Button or TextBox or System.Windows.Controls.Primitives.ButtonBase or AuraSlidingSegmentedControl) return true;
             dep = VisualTreeHelper.GetParent(dep);
         }
@@ -487,10 +503,10 @@ public sealed class AuraDesktopWidgetWindow : Window
             (WidgetKind.Battery, 32, 468, 226, 72, 36),
             (WidgetKind.SystemStats, 280, 34, 324, 184, 22),
             (WidgetKind.Calendar, 280, 236, 274, 266, 22),
-            (WidgetKind.FocusTimer, 626, 34, 286, 186, 22),
-            (WidgetKind.MediaPlayer, 626, 236, 286, 118, 22),
-            (WidgetKind.QuickNotes, 626, 370, 286, 186, 22),
-            (WidgetKind.Weather, 934, 300, 226, 122, 22)
+            (WidgetKind.FocusTimer, 624, 34, 286, 186, 22),
+            (WidgetKind.MediaPlayer, 624, 236, 338, 126, 22),
+            (WidgetKind.QuickNotes, 624, 378, 286, 186, 22),
+            (WidgetKind.Weather, 982, 300, 226, 122, 22)
         };
 
         var hosts = new List<WidgetFaceHost>();
@@ -547,8 +563,8 @@ public sealed class AuraDesktopWidgetWindow : Window
         specStack.Children.Add(new TextBlock { Text = "Desktop-only + Zero-idle", FontSize = 13.5, FontWeight = FontWeights.SemiBold, Foreground = Brushes.White, Margin = new Thickness(0, 0, 0, 4) });
         specStack.Children.Add(new TextBlock { Text = "Pinned to HWND_BOTTOM behind every app. Timers pause automatically when covered and wake instantly on Win+D.", FontSize = 12, TextWrapping = TextWrapping.Wrap, Foreground = new SolidColorBrush(Color.FromRgb(182, 194, 212)) });
         specPanel.Child = specStack;
-        specPanel.Width = 310;
-        Canvas.SetLeft(specPanel, 934);
+        specPanel.Width = 274;
+        Canvas.SetLeft(specPanel, 982);
         Canvas.SetTop(specPanel, 34);
         root.Children.Add(specPanel);
 
@@ -681,10 +697,26 @@ public sealed class AuraDesktopWidgetWindow : Window
         private TextBlock? _mediaTitle;
         private TextBlock? _mediaArtist;
         private TextBlock? _mediaSource;
+        private Ellipse? _mediaLiveDot;
+        private Border? _mediaArtTile;
+        private Image? _mediaArtImage;
+        private System.Windows.Shapes.Path? _mediaArtGlyph;
+        private Grid? _mediaProgressRow;
+        private Border? _mediaProgressTrack;
+        private Border? _mediaProgressFill;
+        private TextBlock? _mediaElapsedText;
+        private TextBlock? _mediaDurationText;
         private System.Windows.Shapes.Path? _mediaPlayIcon;
-        private bool _mediaQueryInFlight;
+        private Border? _mediaPrevBtn;
+        private Border? _mediaPlayBtn;
+        private Border? _mediaNextBtn;
+        private int _mediaQueryInFlight;
         private bool _mediaIsPlaying;
         private bool _demoMedia;
+        private string? _lastMediaTrackKey;
+        private DateTime _mediaLastPollUtc;
+        private TimeSpan _mediaLastPos;
+        private TimeSpan _mediaLastDur;
 
         private TextBox? _notesBox;
         private DispatcherTimer? _notesSaveTimer;
@@ -1158,31 +1190,166 @@ public sealed class AuraDesktopWidgetWindow : Window
 
         private FrameworkElement BuildMediaPlayer()
         {
-            _cardBorder = MakeGlassCard(286, 118, 22, new Thickness(18, 14, 18, 14));
+            // Serpantinum MusicFace-inspired layout: rounded album art cover on left,
+            // crisp source badge + live dot, bold title, artist, slim progress bar, and tactile square transport pills.
+            _cardBorder = MakeGlassCard(338, 126, 22, new Thickness(14, 13, 14, 13));
             var layout = new Grid();
+            layout.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(96) });
             layout.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            layout.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-            var meta = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 0) };
-            _mediaSource = new TextBlock { Text = "NOW PLAYING", FontSize = 10, FontWeight = FontWeights.SemiBold, Foreground = new SolidColorBrush(_accentColor) };
-            _mediaTitle = new TextBlock { Text = "Nothing playing", FontSize = 13.5, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(0, 4, 0, 0) };
-            _mediaArtist = new TextBlock { Text = string.Empty, FontSize = 11.5, TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(0, 2, 0, 0), Visibility = Visibility.Collapsed };
-            meta.Children.Add(_mediaSource);
+            // Left: 96x96 rounded album art cover with fallback gradient + music note vector
+            var artClip = new RectangleGeometry(new Rect(0, 0, 96, 96), 14, 14);
+            _mediaArtTile = new Border
+            {
+                Width = 96,
+                Height = 96,
+                CornerRadius = new CornerRadius(14),
+                Clip = artClip,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            var artLayer = new Grid { Width = 96, Height = 96 };
+            _mediaArtGlyph = new System.Windows.Shapes.Path
+            {
+                Data = Geometry.Parse("M 13,4 L 13,15.5 C 12.2,15 11.2,14.8 10.2,14.8 C 8.1,14.8 6.5,16.1 6.5,17.8 C 6.5,19.5 8.1,20.8 10.2,20.8 C 12.3,20.8 14,19.5 14,17.8 L 14,8 L 20,6.8 L 20,13.5 C 19.2,13 18.2,12.8 17.2,12.8 C 15.1,12.8 13.5,14.1 13.5,15.8 C 13.5,17.5 15.1,18.8 17.2,18.8 C 19.3,18.8 21,17.5 21,15.8 L 21,2.2 Z"),
+                Stretch = Stretch.Uniform,
+                Width = 34,
+                Height = 34,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+                Opacity = 0.88
+            };
+            _mediaArtImage = new Image
+            {
+                Width = 96,
+                Height = 96,
+                Stretch = Stretch.UniformToFill,
+                Visibility = Visibility.Collapsed
+            };
+            RenderOptions.SetBitmapScalingMode(_mediaArtImage, BitmapScalingMode.HighQuality);
+            artLayer.Children.Add(_mediaArtGlyph);
+            artLayer.Children.Add(_mediaArtImage);
+            _mediaArtTile.Child = artLayer;
+            layout.Children.Add(_mediaArtTile);
+
+            // Right column: source + title + artist, slim progress bar, transport buttons
+            var right = new Grid { Margin = new Thickness(14, 0, 0, 0) };
+            right.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            right.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+            right.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+            var meta = new StackPanel();
+            var sourceRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            _mediaLiveDot = new Ellipse
+            {
+                Width = 5.5,
+                Height = 5.5,
+                Margin = new Thickness(0, 0, 5, 0),
+                VerticalAlignment = VerticalAlignment.Center,
+                Visibility = Visibility.Collapsed
+            };
+            _mediaSource = new TextBlock { Text = "NOW PLAYING", FontSize = 9.5, FontWeight = FontWeights.Bold };
+            sourceRow.Children.Add(_mediaLiveDot);
+            sourceRow.Children.Add(_mediaSource);
+
+            _mediaTitle = new TextBlock { Text = "Nothing playing", FontSize = 14.5, FontWeight = FontWeights.Bold, TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(0, 2, 0, 0) };
+            _mediaArtist = new TextBlock { Text = string.Empty, FontSize = 11.5, FontWeight = FontWeights.Medium, TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(0, 1, 0, 0), Visibility = Visibility.Collapsed };
+            meta.Children.Add(sourceRow);
             meta.Children.Add(_mediaTitle);
             meta.Children.Add(_mediaArtist);
-            layout.Children.Add(meta);
+            right.Children.Add(meta);
 
-            var transport = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-            var prevBtn = MakeGlyphMediaButton("M 7,1 L 2,5 L 7,9 Z M 1,1 L 2,1 L 2,9 L 1,9 Z", () => TriggerMediaAction(0), isAccent: false, out _);
-            var playBtn = MakeGlyphMediaButton("M 2,1 L 9,5 L 2,9 Z", () => TriggerMediaAction(1), isAccent: true, out _mediaPlayIcon);
-            playBtn.Margin = new Thickness(6, 0, 6, 0);
-            var nextBtn = MakeGlyphMediaButton("M 2,1 L 7,5 L 2,9 Z M 7,1 L 8,1 L 8,9 L 7,9 Z", () => TriggerMediaAction(2), isAccent: false, out _);
-            transport.Children.Add(prevBtn); transport.Children.Add(playBtn); transport.Children.Add(nextBtn);
-            Grid.SetColumn(transport, 1);
-            layout.Children.Add(transport);
+            _mediaProgressRow = new Grid { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 4, 0, 4), Visibility = Visibility.Collapsed };
+            _mediaProgressRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            _mediaProgressRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            _mediaProgressRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            _mediaElapsedText = new TextBlock { Text = "0:00", FontSize = 9.5, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 0) };
+            Typography.SetNumeralAlignment(_mediaElapsedText, FontNumeralAlignment.Tabular);
+            _mediaDurationText = new TextBlock { Text = "0:00", FontSize = 9.5, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6, 0, 0, 0) };
+            Typography.SetNumeralAlignment(_mediaDurationText, FontNumeralAlignment.Tabular);
+
+            _mediaProgressFill = new Border { Height = 4, CornerRadius = new CornerRadius(2), HorizontalAlignment = HorizontalAlignment.Left, Width = 0 };
+            _mediaProgressTrack = new Border { Height = 4, CornerRadius = new CornerRadius(2), VerticalAlignment = VerticalAlignment.Center, Child = _mediaProgressFill };
+            Grid.SetColumn(_mediaProgressTrack, 1);
+            Grid.SetColumn(_mediaDurationText, 2);
+            _mediaProgressRow.Children.Add(_mediaElapsedText);
+            _mediaProgressRow.Children.Add(_mediaProgressTrack);
+            _mediaProgressRow.Children.Add(_mediaDurationText);
+            Grid.SetRow(_mediaProgressRow, 1);
+            right.Children.Add(_mediaProgressRow);
+
+            var transport = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Bottom };
+            _mediaPrevBtn = MakeMediaSquareButton("M 8,1.5 L 3,5.5 L 8,9.5 Z M 1.5,1.5 L 2.8,1.5 L 2.8,9.5 L 1.5,9.5 Z", () => TriggerMediaAction(0), isAccent: false, out _);
+            _mediaPlayBtn = MakeMediaSquareButton("M 2.2,1.2 L 9.4,5.5 L 2.2,9.8 Z", () => TriggerMediaAction(1), isAccent: true, out _mediaPlayIcon);
+            _mediaPlayBtn.Margin = new Thickness(7, 0, 7, 0);
+            _mediaNextBtn = MakeMediaSquareButton("M 2,1.5 L 7,5.5 L 2,9.5 Z M 7.2,1.5 L 8.5,1.5 L 8.5,9.5 L 7.2,9.5 Z", () => TriggerMediaAction(2), isAccent: false, out _);
+            transport.Children.Add(_mediaPrevBtn);
+            transport.Children.Add(_mediaPlayBtn);
+            transport.Children.Add(_mediaNextBtn);
+            Grid.SetRow(transport, 2);
+            right.Children.Add(transport);
+
+            Grid.SetColumn(right, 1);
+            layout.Children.Add(right);
 
             _cardBorder.Child = layout;
             return _cardBorder;
+        }
+
+        private Border MakeMediaSquareButton(string pathData, Action onClick, bool isAccent, out System.Windows.Shapes.Path glyphPath)
+        {
+            var scale = new ScaleTransform(1.0, 1.0);
+            glyphPath = new System.Windows.Shapes.Path
+            {
+                Data = Geometry.Parse(pathData),
+                Fill = FrozenBrush(isAccent ? (_isDark ? Color.FromRgb(0x0E, 0x12, 0x1A) : Colors.White) : _inkPrimary),
+                Stretch = Stretch.Uniform,
+                Width = 10.5,
+                Height = 10.5,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            var btn = new Border
+            {
+                Width = 28,
+                Height = 28,
+                CornerRadius = new CornerRadius(9),
+                Cursor = Cursors.Hand,
+                Tag = "InteractiveWidgetControl",
+                BorderThickness = new Thickness(isAccent ? 0 : 1),
+                BorderBrush = FrozenBrush(Color.FromArgb(_isDark ? (byte)46 : (byte)36, _isDark ? (byte)255 : (byte)15, _isDark ? (byte)255 : (byte)23, _isDark ? (byte)255 : (byte)42)),
+                Background = FrozenBrush(isAccent ? _accentColor : Color.FromArgb(_isDark ? (byte)38 : (byte)24, _isDark ? (byte)255 : (byte)15, _isDark ? (byte)255 : (byte)23, _isDark ? (byte)255 : (byte)42)),
+                Child = glyphPath,
+                RenderTransformOrigin = new Point(0.5, 0.5),
+                RenderTransform = scale
+            };
+            btn.MouseEnter += (_, _) =>
+            {
+                Color hoverBase = isAccent ? MixColor(_accentColor, Colors.White, 0.16) : Color.FromArgb(_isDark ? (byte)64 : (byte)40, _isDark ? (byte)255 : (byte)15, _isDark ? (byte)255 : (byte)23, _isDark ? (byte)255 : (byte)42);
+                btn.Background = FrozenBrush(hoverBase);
+            };
+            btn.MouseLeave += (_, _) =>
+            {
+                Color restBase = isAccent ? _accentColor : Color.FromArgb(_isDark ? (byte)38 : (byte)24, _isDark ? (byte)255 : (byte)15, _isDark ? (byte)255 : (byte)23, _isDark ? (byte)255 : (byte)42);
+                btn.Background = FrozenBrush(restBase);
+                scale.ScaleX = 1.0;
+                scale.ScaleY = 1.0;
+            };
+            // Handle PreviewMouseLeftButtonDown + MouseLeftButtonUp directly so clicks succeed reliably inside WS_EX_NOACTIVATE desktop widgets.
+            btn.PreviewMouseLeftButtonDown += (_, e) =>
+            {
+                scale.ScaleX = 0.90;
+                scale.ScaleY = 0.90;
+                e.Handled = true;
+            };
+            btn.MouseLeftButtonUp += (_, e) =>
+            {
+                scale.ScaleX = 1.0;
+                scale.ScaleY = 1.0;
+                e.Handled = true;
+                onClick();
+            };
+            return btn;
         }
 
         private FrameworkElement BuildQuickNotes()
@@ -1212,43 +1379,6 @@ public sealed class AuraDesktopWidgetWindow : Window
             Grid.SetRow(_notesBox, 1); layout.Children.Add(_notesBox);
             _cardBorder.Child = layout;
             return _cardBorder;
-        }
-
-        private Button MakeGlyphMediaButton(string pathData, Action onClick, bool isAccent, out System.Windows.Shapes.Path glyphPath)
-        {
-            glyphPath = new System.Windows.Shapes.Path
-            {
-                Data = Geometry.Parse(pathData),
-                Fill = new SolidColorBrush(isAccent ? (_isDark ? Color.FromRgb(0x0E, 0x12, 0x1A) : Colors.White) : _inkPrimary),
-                Stretch = Stretch.Uniform,
-                Width = 11,
-                Height = 11
-            };
-            var btn = new Button
-            {
-                Width = isAccent ? 36 : 30,
-                Height = isAccent ? 36 : 30,
-                Cursor = Cursors.Hand,
-                FocusVisualStyle = null,
-                BorderThickness = new Thickness(isAccent ? 0 : 1),
-                BorderBrush = FrozenBrush(Color.FromArgb(46, 255, 255, 255)),
-                Background = isAccent ? new SolidColorBrush(_accentColor) : new SolidColorBrush(Color.FromArgb(40, 255, 255, 255)),
-                Content = glyphPath
-            };
-            var tpl = new ControlTemplate(typeof(Button));
-            var bd = new FrameworkElementFactory(typeof(Border));
-            bd.SetValue(Border.CornerRadiusProperty, new CornerRadius(isAccent ? 18 : 15));
-            bd.SetBinding(Border.BackgroundProperty, new System.Windows.Data.Binding("Background") { RelativeSource = System.Windows.Data.RelativeSource.TemplatedParent });
-            bd.SetBinding(Border.BorderBrushProperty, new System.Windows.Data.Binding("BorderBrush") { RelativeSource = System.Windows.Data.RelativeSource.TemplatedParent });
-            bd.SetBinding(Border.BorderThicknessProperty, new System.Windows.Data.Binding("BorderThickness") { RelativeSource = System.Windows.Data.RelativeSource.TemplatedParent });
-            var cp = new FrameworkElementFactory(typeof(ContentPresenter));
-            cp.SetValue(HorizontalAlignmentProperty, HorizontalAlignment.Center);
-            cp.SetValue(VerticalAlignmentProperty, VerticalAlignment.Center);
-            bd.AppendChild(cp);
-            tpl.VisualTree = bd;
-            btn.Template = tpl;
-            btn.Click += (_, _) => onClick();
-            return btn;
         }
 
         private Button MakeMiniPillButton(string text, Action onClick)
@@ -1420,6 +1550,26 @@ public sealed class AuraDesktopWidgetWindow : Window
             if (_mediaTitle != null) { _mediaTitle.FontFamily = ff; _mediaTitle.Foreground = inkPrimBrush; _mediaTitle.Effect = textShadow; }
             if (_mediaArtist != null) { _mediaArtist.FontFamily = ff; _mediaArtist.Foreground = inkSecBrush; _mediaArtist.Effect = textShadow; }
             if (_mediaSource != null) { _mediaSource.FontFamily = ff; _mediaSource.Foreground = accentBrush; _mediaSource.Effect = textShadow; }
+            if (_mediaLiveDot != null) _mediaLiveDot.Fill = accentBrush;
+            if (_mediaElapsedText != null) { _mediaElapsedText.FontFamily = ff; _mediaElapsedText.Foreground = inkSecBrush; _mediaElapsedText.Effect = textShadow; }
+            if (_mediaDurationText != null) { _mediaDurationText.FontFamily = ff; _mediaDurationText.Foreground = inkSecBrush; _mediaDurationText.Effect = textShadow; }
+            if (_mediaProgressTrack != null) _mediaProgressTrack.Background = FrozenBrush(Color.FromArgb(_isDark ? (byte)54 : (byte)36, _inkPrimary.R, _inkPrimary.G, _inkPrimary.B));
+            if (_mediaProgressFill != null) _mediaProgressFill.Background = accentBrush;
+            if (_mediaArtTile != null)
+            {
+                var artGrad = new LinearGradientBrush { StartPoint = new Point(0, 0), EndPoint = new Point(1, 1) };
+                artGrad.GradientStops.Add(new GradientStop(Color.FromArgb(220, _accentColor.R, _accentColor.G, _accentColor.B), 0.0));
+                artGrad.GradientStops.Add(new GradientStop(Color.FromArgb(235, (byte)(_accentColor.R / 3 + 18), (byte)(_accentColor.G / 3 + 22), (byte)(_accentColor.B / 3 + 38)), 1.0));
+                artGrad.Freeze();
+                _mediaArtTile.Background = artGrad;
+            }
+            if (_mediaArtGlyph != null) _mediaArtGlyph.Fill = FrozenBrush(Color.FromArgb(228, 255, 255, 255));
+            if (_mediaPlayBtn != null) _mediaPlayBtn.Background = accentBrush;
+            if (_mediaPlayIcon != null) _mediaPlayIcon.Fill = FrozenBrush(_isDark ? Color.FromRgb(0x0E, 0x12, 0x1A) : Colors.White);
+            var sqBg = FrozenBrush(Color.FromArgb(_isDark ? (byte)38 : (byte)24, _isDark ? (byte)255 : (byte)15, _isDark ? (byte)255 : (byte)23, _isDark ? (byte)255 : (byte)42));
+            var sqBorder = FrozenBrush(Color.FromArgb(_isDark ? (byte)46 : (byte)36, _isDark ? (byte)255 : (byte)15, _isDark ? (byte)255 : (byte)23, _isDark ? (byte)255 : (byte)42));
+            if (_mediaPrevBtn != null) { _mediaPrevBtn.Background = sqBg; _mediaPrevBtn.BorderBrush = sqBorder; if (_mediaPrevBtn.Child is System.Windows.Shapes.Path gp) gp.Fill = inkPrimBrush; }
+            if (_mediaNextBtn != null) { _mediaNextBtn.Background = sqBg; _mediaNextBtn.BorderBrush = sqBorder; if (_mediaNextBtn.Child is System.Windows.Shapes.Path gn) gn.Fill = inkPrimBrush; }
             if (_weatherTemp != null) { _weatherTemp.FontFamily = ff; _weatherTemp.Foreground = inkPrimBrush; _weatherTemp.Effect = textShadow; }
             if (_weatherCond != null) { _weatherCond.FontFamily = ff; _weatherCond.Foreground = inkPrimBrush; _weatherCond.Effect = textShadow; }
             if (_weatherCityLine != null) { _weatherCityLine.FontFamily = ff; _weatherCityLine.Foreground = inkSecBrush; _weatherCityLine.Effect = textShadow; }
@@ -1503,6 +1653,11 @@ public sealed class AuraDesktopWidgetWindow : Window
         private void TriggerMediaAction(int kind)
         {
             if (_demoMedia) return;
+            if (kind == 1)
+            {
+                // Optimistic toggle for crisp instant feedback.
+                UpdatePlayPauseIcon(!_mediaIsPlaying);
+            }
             System.Threading.Tasks.Task.Run(() =>
             {
                 bool handled = kind switch
@@ -1519,7 +1674,11 @@ public sealed class AuraDesktopWidgetWindow : Window
                 }
             }).ContinueWith(_ =>
             {
-                System.Threading.Tasks.Task.Delay(250).ContinueWith(__ =>
+                System.Threading.Tasks.Task.Delay(220).ContinueWith(__ =>
+                {
+                    Root.Dispatcher.BeginInvoke(new Action(UpdateMediaInfo));
+                });
+                System.Threading.Tasks.Task.Delay(700).ContinueWith(__ =>
                 {
                     Root.Dispatcher.BeginInvoke(new Action(UpdateMediaInfo));
                 });
@@ -1538,14 +1697,27 @@ public sealed class AuraDesktopWidgetWindow : Window
                     _mediaArtist.Text = "Ambient Sessions";
                     _mediaArtist.Visibility = Visibility.Visible;
                 }
+                if (_mediaLiveDot != null) _mediaLiveDot.Visibility = Visibility.Visible;
+                UpdateMediaProgress(TimeSpan.FromSeconds(104), TimeSpan.FromSeconds(248));
                 UpdatePlayPauseIcon(isPlaying: true);
+                ApplyDemoAlbumArtwork();
                 return;
             }
 
-            if (_mediaQueryInFlight) return;
-            _mediaQueryInFlight = true;
+            if (Interlocked.CompareExchange(ref _mediaQueryInFlight, 1, 0) != 0)
+            {
+                // Smoothly advance elapsed time between async SMTC polls when playing.
+                if (_mediaIsPlaying && _mediaLastDur > TimeSpan.Zero)
+                {
+                    TimeSpan est = _mediaLastPos + (DateTime.UtcNow - _mediaLastPollUtc);
+                    if (est > _mediaLastDur) est = _mediaLastDur;
+                    UpdateMediaProgress(est, _mediaLastDur);
+                }
+                return;
+            }
 
-            WindowsMediaSessionReader.GetCurrentSessionAsync().ContinueWith(t =>
+            string? prevKey = _lastMediaTrackKey;
+            WindowsMediaSessionReader.GetCurrentSessionAsync(prevKey).ContinueWith(t =>
             {
                 MediaSessionSnapshot snap = t.Status == System.Threading.Tasks.TaskStatus.RanToCompletion
                     ? t.Result
@@ -1553,24 +1725,105 @@ public sealed class AuraDesktopWidgetWindow : Window
 
                 Root.Dispatcher.BeginInvoke(new Action(() =>
                 {
-                    _mediaQueryInFlight = false;
-                    if (snap.HasSession && !string.IsNullOrWhiteSpace(snap.Title))
+                    try
                     {
-                        _mediaSource.Text = string.IsNullOrWhiteSpace(snap.SourceApp) ? "NOW PLAYING" : snap.SourceApp;
-                        _mediaTitle.Text = snap.Title;
-                        if (_mediaArtist != null)
+                        if (snap.HasSession && !string.IsNullOrWhiteSpace(snap.Title))
                         {
-                            _mediaArtist.Text = snap.Artist ?? string.Empty;
-                            _mediaArtist.Visibility = string.IsNullOrWhiteSpace(snap.Artist) ? Visibility.Collapsed : Visibility.Visible;
+                            _mediaSource.Text = string.IsNullOrWhiteSpace(snap.SourceApp) ? "NOW PLAYING" : snap.SourceApp;
+                            _mediaTitle.Text = snap.Title;
+                            if (_mediaArtist != null)
+                            {
+                                _mediaArtist.Text = snap.Artist ?? string.Empty;
+                                _mediaArtist.Visibility = string.IsNullOrWhiteSpace(snap.Artist) ? Visibility.Collapsed : Visibility.Visible;
+                            }
+                            if (_mediaLiveDot != null) _mediaLiveDot.Visibility = snap.IsPlaying ? Visibility.Visible : Visibility.Collapsed;
+                            UpdatePlayPauseIcon(snap.IsPlaying);
+                            _mediaLastPollUtc = DateTime.UtcNow;
+                            _mediaLastPos = snap.Position;
+                            _mediaLastDur = snap.Duration;
+                            UpdateMediaProgress(snap.Position, snap.Duration);
+
+                            if (!string.Equals(_lastMediaTrackKey, snap.TrackKey, StringComparison.Ordinal))
+                            {
+                                _lastMediaTrackKey = snap.TrackKey;
+                                if (snap.ThumbnailFetched) ApplyAlbumArtBytes(snap.ThumbnailBytes);
+                            }
                         }
-                        UpdatePlayPauseIcon(snap.IsPlaying);
+                        else
+                        {
+                            _lastMediaTrackKey = null;
+                            _mediaLastDur = TimeSpan.Zero;
+                            ApplyWindowTitleMediaFallback();
+                        }
                     }
-                    else
+                    finally
                     {
-                        ApplyWindowTitleMediaFallback();
+                        Interlocked.Exchange(ref _mediaQueryInFlight, 0);
                     }
                 }));
             });
+        }
+
+        private void UpdateMediaProgress(TimeSpan position, TimeSpan duration)
+        {
+            if (_mediaProgressRow == null || _mediaProgressTrack == null || _mediaProgressFill == null || _mediaElapsedText == null || _mediaDurationText == null) return;
+            if (duration <= TimeSpan.Zero)
+            {
+                _mediaProgressRow.Visibility = Visibility.Collapsed;
+                return;
+            }
+            _mediaProgressRow.Visibility = Visibility.Visible;
+            _mediaElapsedText.Text = WindowsMediaSessionReader.FormatMediaTime(position);
+            _mediaDurationText.Text = WindowsMediaSessionReader.FormatMediaTime(duration);
+            double ratio = Math.Max(0.0, Math.Min(1.0, position.TotalSeconds / Math.Max(1.0, duration.TotalSeconds)));
+            double trackW = _mediaProgressTrack.ActualWidth > 10 ? _mediaProgressTrack.ActualWidth : 124.0;
+            _mediaProgressFill.Width = Math.Round(trackW * ratio);
+        }
+
+        private void ApplyAlbumArtBytes(byte[]? bytes)
+        {
+            if (_mediaArtImage == null || _mediaArtGlyph == null) return;
+            if (bytes == null || bytes.Length == 0)
+            {
+                _mediaArtImage.Source = null;
+                _mediaArtImage.Visibility = Visibility.Collapsed;
+                _mediaArtGlyph.Visibility = Visibility.Visible;
+                return;
+            }
+            try
+            {
+                using var ms = new MemoryStream(bytes);
+                var bi = new BitmapImage();
+                bi.BeginInit();
+                bi.StreamSource = ms;
+                bi.DecodePixelWidth = 192;
+                bi.CacheOption = BitmapCacheOption.OnLoad;
+                bi.EndInit();
+                bi.Freeze();
+                _mediaArtImage.Source = bi;
+                _mediaArtImage.Visibility = Visibility.Visible;
+                _mediaArtGlyph.Visibility = Visibility.Collapsed;
+            }
+            catch
+            {
+                _mediaArtImage.Source = null;
+                _mediaArtImage.Visibility = Visibility.Collapsed;
+                _mediaArtGlyph.Visibility = Visibility.Visible;
+            }
+        }
+
+        private void ApplyDemoAlbumArtwork()
+        {
+            if (_mediaArtTile == null || _mediaArtImage == null || _mediaArtGlyph == null) return;
+            _mediaArtImage.Source = null;
+            _mediaArtImage.Visibility = Visibility.Collapsed;
+            _mediaArtGlyph.Visibility = Visibility.Visible;
+            var grad = new LinearGradientBrush { StartPoint = new Point(0, 0), EndPoint = new Point(1, 1) };
+            grad.GradientStops.Add(new GradientStop(Color.FromRgb(0x4F, 0x6D, 0xA8), 0.0));
+            grad.GradientStops.Add(new GradientStop(Color.FromRgb(0x2B, 0x35, 0x5C), 0.55));
+            grad.GradientStops.Add(new GradientStop(Color.FromRgb(0x16, 0x1A, 0x2B), 1.0));
+            grad.Freeze();
+            _mediaArtTile.Background = grad;
         }
 
         private void ApplyWindowTitleMediaFallback()
@@ -1602,6 +1855,10 @@ public sealed class AuraDesktopWidgetWindow : Window
             _mediaSource.Text = foundSource;
             _mediaTitle.Text = string.IsNullOrWhiteSpace(foundTitle) ? "Nothing playing" : foundTitle;
             if (_mediaArtist != null) _mediaArtist.Visibility = Visibility.Collapsed;
+            if (_mediaLiveDot != null) _mediaLiveDot.Visibility = Visibility.Collapsed;
+            if (_mediaProgressRow != null) _mediaProgressRow.Visibility = Visibility.Collapsed;
+            if (_mediaArtImage != null) { _mediaArtImage.Source = null; _mediaArtImage.Visibility = Visibility.Collapsed; }
+            if (_mediaArtGlyph != null) _mediaArtGlyph.Visibility = Visibility.Visible;
             UpdatePlayPauseIcon(isPlaying: false);
         }
 
@@ -1609,12 +1866,20 @@ public sealed class AuraDesktopWidgetWindow : Window
         {
             if (_mediaPlayIcon == null || _mediaIsPlaying == isPlaying) return;
             _mediaIsPlaying = isPlaying;
-            _mediaPlayIcon.Data = Geometry.Parse(isPlaying ? "M 2,1 H 4.5 V 9 H 2 Z M 6.5,1 H 9 V 9 H 6.5 Z" : "M 2,1 L 9,5 L 2,9 Z");
+            _mediaPlayIcon.Data = Geometry.Parse(isPlaying ? "M 2,1.2 H 4.5 V 9.8 H 2 Z M 6.5,1.2 H 9 V 9.8 H 6.5 Z" : "M 2.2,1.2 L 9.4,5.5 L 2.2,9.8 Z");
         }
 
         private static void SendMediaKey(byte vk)
         {
-            try { keybd_event(vk, 0, 0, UIntPtr.Zero); keybd_event(vk, 0, KeyEventFKeyUp, UIntPtr.Zero); }
+            try
+            {
+                var inputs = new[]
+                {
+                    new MediaInput { type = InputKeyboard, U = new MediaInputUnion { ki = new MediaKeybdInput { wVk = vk, dwFlags = KeyEventFExtendedKey } } },
+                    new MediaInput { type = InputKeyboard, U = new MediaInputUnion { ki = new MediaKeybdInput { wVk = vk, dwFlags = KeyEventFExtendedKey | KeyEventFKeyUp } } }
+                };
+                SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<MediaInput>());
+            }
             catch { }
         }
 
