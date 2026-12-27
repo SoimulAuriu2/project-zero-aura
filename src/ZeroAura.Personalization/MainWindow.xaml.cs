@@ -220,7 +220,11 @@ public partial class MainWindow : Window
             Application.Current.Resources["AuraAccentBrush"] = new SolidColorBrush(c);
             Application.Current.Resources["AuraAccentHoverBrush"] = new SolidColorBrush(hover);
             Application.Current.Resources["AuraAccentSoftBrush"] = new SolidColorBrush(soft);
-            foreach (var w in _widgets.Values) w.ApplyThemeStyle(_vm.SelectedFontFamily, _vm.WidgetConfig.Opacity, _vm.ReducedTransparency);
+            foreach (var kv in _widgets)
+            {
+                double? ov = _vm.WidgetConfig.WidgetOpacities != null && _vm.WidgetConfig.WidgetOpacities.TryGetValue(kv.Key.ToString(), out double v) ? v : (double?)null;
+                kv.Value.ApplyThemeStyle(_vm.SelectedFontFamily, _vm.WidgetConfig.Opacity, _vm.ReducedTransparency, opacityOverride: ov, hasOverrideArg: true);
+            }
             _floatingDock?.ApplyThemeStyle(_vm.ReducedTransparency);
         }
         catch { }
@@ -274,9 +278,10 @@ public partial class MainWindow : Window
     private void OnThemeVisualSwapRequested(string themeId, bool reducedTransparency, bool reducedMotion)
     {
         AuraThemeManager.ApplyTheme(Application.Current.Resources, themeId, this, _vm.SelectedBackdropMode, reducedTransparency, reducedMotion);
-        foreach (var w in _widgets.Values)
+        foreach (var kv in _widgets)
         {
-            w.ApplyThemeStyle(_vm.SelectedFontFamily, _vm.WidgetConfig.Opacity, reducedTransparency);
+            double? ov = _vm.WidgetConfig.WidgetOpacities != null && _vm.WidgetConfig.WidgetOpacities.TryGetValue(kv.Key.ToString(), out double v) ? v : (double?)null;
+            kv.Value.ApplyThemeStyle(_vm.SelectedFontFamily, _vm.WidgetConfig.Opacity, reducedTransparency, opacityOverride: ov, hasOverrideArg: true);
         }
         _floatingDock?.ApplyThemeStyle(reducedTransparency);
     }
@@ -337,7 +342,8 @@ public partial class MainWindow : Window
                 })),
                 onRemoveWidget: k => Dispatcher.BeginInvoke(new Action(() => _vm.RemoveWidgetKind(k))),
                 onResetPositions: () => Dispatcher.BeginInvoke(new Action(() => _vm.ResetWidgetPositionsPublic())),
-                onWeatherCityChanged: c => Dispatcher.BeginInvoke(new Action(() => _vm.UpdateWeatherCity(c))));
+                onWeatherCityChanged: c => Dispatcher.BeginInvoke(new Action(() => _vm.UpdateWeatherCity(c))),
+                onOpacityOverrideChanged: (k, ov) => Dispatcher.BeginInvoke(new Action(() => _vm.UpdateWidgetOpacityOverride(k, ov))));
             _widgets[kind] = w;
             w.Show();
         }
@@ -346,7 +352,8 @@ public partial class MainWindow : Window
             var (tx, ty) = AuraDesktopWidgetWindow.GetPosition(cfg, kind);
             w.Left = tx;
             w.Top = ty;
-            w.ApplyThemeStyle(cfg.FontFamily, cfg.Opacity, _vm.ReducedTransparency, cfg.WeatherCity);
+            double? ov = cfg.WidgetOpacities != null && cfg.WidgetOpacities.TryGetValue(kind.ToString(), out double v) ? v : (double?)null;
+            w.ApplyThemeStyle(cfg.FontFamily, cfg.Opacity, _vm.ReducedTransparency, cfg.WeatherCity, opacityOverride: ov, hasOverrideArg: true);
         }
     }
 

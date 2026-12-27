@@ -98,6 +98,18 @@ public sealed class AuraWidgetConfig
     [DataMember(Name = "weatherCity", Order = 31)]
     public string WeatherCity { get; set; } = string.Empty;
 
+    [DataMember(Name = "widgetOpacities", Order = 32)]
+    public Dictionary<string, double> WidgetOpacities { get; set; } = new();
+
+    public double GetEffectiveOpacity(string kindKey)
+    {
+        if (WidgetOpacities != null && WidgetOpacities.TryGetValue(kindKey, out double ov))
+        {
+            return Math.Max(0.0, Math.Min(1.0, ov));
+        }
+        return Math.Max(0.0, Math.Min(1.0, Opacity));
+    }
+
     public AuraWidgetConfig Clone() => new()
     {
         Enabled = Enabled,
@@ -130,7 +142,8 @@ public sealed class AuraWidgetConfig
         ShowWeather = ShowWeather,
         WeatherX = WeatherX,
         WeatherY = WeatherY,
-        WeatherCity = WeatherCity
+        WeatherCity = WeatherCity,
+        WidgetOpacities = WidgetOpacities != null ? new Dictionary<string, double>(WidgetOpacities, StringComparer.OrdinalIgnoreCase) : new Dictionary<string, double>()
     };
 }
 

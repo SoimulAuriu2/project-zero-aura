@@ -1134,6 +1134,22 @@ public sealed class PersonalizationViewModel : ObservableObject
         PersistPrefs();
     }
 
+    public void UpdateWidgetOpacityOverride(ZeroAura.UI.Shared.Controls.AuraDesktopWidgetWindow.WidgetKind kind, double? opacity)
+    {
+        _widgetConfig.WidgetOpacities ??= new Dictionary<string, double>();
+        string key = kind.ToString();
+        if (opacity.HasValue)
+        {
+            _widgetConfig.WidgetOpacities[key] = Math.Max(0.0, Math.Min(1.0, opacity.Value));
+        }
+        else
+        {
+            _widgetConfig.WidgetOpacities.Remove(key);
+        }
+        WidgetsChanged?.Invoke(_widgetConfig);
+        PersistPrefs();
+    }
+
     public double WidgetOpacity
     {
         get => _widgetConfig.Opacity;

@@ -34,7 +34,12 @@ public sealed class DailyDriverTests
             WeatherCity = "Cluj-Napoca",
             WeatherX = 120,
             WeatherY = 240,
-            Opacity = 0.0
+            Opacity = 0.72,
+            WidgetOpacities = new Dictionary<string, double>
+            {
+                ["DigitalClock"] = 0.0,
+                ["Calendar"] = 0.85
+            }
         };
 
         var ser = new DataContractJsonSerializer(typeof(AuraWidgetConfig));
@@ -48,7 +53,10 @@ public sealed class DailyDriverTests
         Assert.Equal("Cluj-Napoca", roundTripped.WeatherCity);
         Assert.Equal(120, roundTripped.WeatherX);
         Assert.Equal(240, roundTripped.WeatherY);
-        Assert.Equal(0.0, roundTripped.Opacity);
+        Assert.Equal(0.72, roundTripped.Opacity);
+        Assert.Equal(0.0, roundTripped.GetEffectiveOpacity("DigitalClock"));
+        Assert.Equal(0.85, roundTripped.GetEffectiveOpacity("Calendar"));
+        Assert.Equal(0.72, roundTripped.GetEffectiveOpacity("Weather"));
     }
 
     [Theory]

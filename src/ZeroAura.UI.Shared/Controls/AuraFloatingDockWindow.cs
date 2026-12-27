@@ -76,9 +76,23 @@ public sealed class AuraFloatingDockWindow : Window
     private const uint EventObjectHide = 0x8003;
     private const uint WineventOutOfContext = 0x0000;
     private const uint WineventSkipOwnProcess = 0x0002;
+    private const int WhMouseLl = 14;
+    private const int WmLButtonDown = 0x0201;
+    private const int WmRButtonDown = 0x0204;
+    private const int WmMButtonDown = 0x0207;
 
     private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
     private delegate void WinEventDelegate(IntPtr hWinEventHook, uint eventType, IntPtr hwnd, int idObject, int idChild, uint dwEventThread, uint dwmsEventTime);
+    private delegate IntPtr LowLevelMouseProc(int nCode, IntPtr wParam, IntPtr lParam);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativePoint { public int X; public int Y; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativeRect { public int Left; public int Top; public int Right; public int Bottom; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MsllHookStruct { public NativePoint pt; public uint mouseData; public uint flags; public uint time; public IntPtr dwExtraInfo; }
 
     [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")]
     private static extern IntPtr GetWindowLongPtr64(IntPtr hWnd, int nIndex);
@@ -145,6 +159,23 @@ public sealed class AuraFloatingDockWindow : Window
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool UnhookWinEvent(IntPtr hWinEventHook);
 
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr SetWindowsHookExW(int idHook, LowLevelMouseProc lpfn, IntPtr hMod, uint dwThreadId);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool UnhookWindowsHookEx(IntPtr hhk);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr CallNextHookEx(IntPtr hhk, int nCode, IntPtr wParam, IntPtr lParam);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetWindowRect(IntPtr hWnd, out NativeRect lpRect);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+    private static extern IntPtr GetModuleHandleW(string? lpModuleName);
+
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern IntPtr OpenProcess(uint dwDesiredAccess, [MarshalAs(UnmanagedType.Bool)] bool bInheritHandle, uint dwProcessId);
 
@@ -172,6 +203,14 @@ public sealed class AuraFloatingDockWindow : Window
         public BitmapSource? Icon { get; set; }
         public bool IsActive { get; set; }
         public int WindowCount { get; set; } = 1;
+    }
+
+    private sealed class BackgroundTrayAppEntry
+    {
+        public string DisplayName { get; set; } = string.Empty;
+        public string ExePath { get; set; } = string.Empty;
+        public List<int> Pids { get; set; } = new();
+        public BitmapSource? Icon { get; set; }
     }
 
     private sealed class DockItemState : IDisposable
@@ -221,6 +260,10 @@ public sealed class AuraFloatingDockWindow : Window
     private readonly Popup _trayPopup;
     private readonly Border _trayPopupCard;
     private readonly StackPanel _trayPopupAppsList = new();
+    private readonly StackPanel _trayPopupBgList = new();
+    private IntPtr _mouseHook;
+    private LowLevelMouseProc? _mouseHookProc;
+    private bool _trayContextMenuOpen;
     private readonly TranslateTransform _entranceShift = new(0, 24);
     private readonly DispatcherTimer _refreshTimer;
     private readonly DispatcherTimer _fastEventDebounce;
@@ -355,6 +398,16 @@ public sealed class AuraFloatingDockWindow : Window
             PopupAnimation = PopupAnimation.Fade,
             Child = _trayPopupCard
         };
+        _trayPopup.Opened += (_, _) => InstallClickOutsideHook();
+        _trayPopup.Closed += (_, _) => UninstallClickOutsideHook();
+        _trayPopup.PreviewKeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Escape)
+            {
+                _trayPopup.IsOpen = false;
+                e.Handled = true;
+            }
+        };
         _trayButton.MouseLeftButtonUp += (_, _) =>
         {
             if (_trayPopup.IsOpen)
@@ -465,6 +518,7 @@ public sealed class AuraFloatingDockWindow : Window
             _fastEventDebounce.Stop();
             _pinDebounceTimer.Stop();
             _trayPopup.IsOpen = false;
+            UninstallClickOutsideHook();
             UninstallWinEventHooks();
             _pinWatcher.Dispose();
             DisposeItemStates(_pinnedItems);
@@ -499,12 +553,89 @@ public sealed class AuraFloatingDockWindow : Window
         _winEventProc = null;
     }
 
+    private void InstallClickOutsideHook()
+    {
+        if (_mouseHook != IntPtr.Zero) return;
+        _mouseHookProc = OnLowLevelMouseEvent;
+        IntPtr hMod = GetModuleHandleW(null);
+        _mouseHook = SetWindowsHookExW(WhMouseLl, _mouseHookProc, hMod, 0);
+    }
+
+    private void UninstallClickOutsideHook()
+    {
+        if (_mouseHook != IntPtr.Zero)
+        {
+            try { UnhookWindowsHookEx(_mouseHook); } catch { }
+            _mouseHook = IntPtr.Zero;
+        }
+        _mouseHookProc = null;
+        _trayContextMenuOpen = false;
+    }
+
+    private IntPtr OnLowLevelMouseEvent(int nCode, IntPtr wParam, IntPtr lParam)
+    {
+        if (nCode >= 0 && _trayPopup.IsOpen && !_trayContextMenuOpen)
+        {
+            int msg = wParam.ToInt32();
+            if (msg == WmLButtonDown || msg == WmRButtonDown || msg == WmMButtonDown)
+            {
+                var hook = Marshal.PtrToStructure<MsllHookStruct>(lParam);
+                int px = hook.pt.X;
+                int py = hook.pt.Y;
+                if (!IsPointInsideTrayPopupOrButton(px, py))
+                {
+                    Dispatcher.BeginInvoke(new Action(() =>
+                    {
+                        if (_trayPopup.IsOpen && !_trayContextMenuOpen) _trayPopup.IsOpen = false;
+                    }));
+                }
+            }
+        }
+        return CallNextHookEx(_mouseHook, nCode, wParam, lParam);
+    }
+
+    private bool IsPointInsideTrayPopupOrButton(int screenX, int screenY)
+    {
+        try
+        {
+            if (PresentationSource.FromVisual(_trayPopupCard) is HwndSource src && src.Handle != IntPtr.Zero)
+            {
+                if (GetWindowRect(src.Handle, out NativeRect pr))
+                {
+                    if (screenX >= pr.Left && screenX <= pr.Right && screenY >= pr.Top && screenY <= pr.Bottom) return true;
+                }
+            }
+        }
+        catch { }
+
+        try
+        {
+            if (_trayButton.ActualWidth > 0 && _trayButton.ActualHeight > 0)
+            {
+                Point tl = _trayButton.PointToScreen(new Point(0, 0));
+                Point br = _trayButton.PointToScreen(new Point(_trayButton.ActualWidth, _trayButton.ActualHeight));
+                if (screenX >= tl.X && screenX <= br.X && screenY >= tl.Y && screenY <= br.Y) return true;
+            }
+        }
+        catch { }
+
+        return false;
+    }
+
     private void OnWinEvent(IntPtr hWinEventHook, uint eventType, IntPtr hwnd, int idObject, int idChild, uint dwEventThread, uint dwmsEventTime)
     {
         // Strict filter before marshaling to UI Dispatcher (saves idle CPU on noisy shell events).
         if (idObject != 0 || idChild != 0 || hwnd == IntPtr.Zero || hwnd == _selfHwnd) return;
         Dispatcher.BeginInvoke(new Action(() =>
         {
+            if (eventType == EventSystemForeground && _trayPopup.IsOpen && !_trayContextMenuOpen)
+            {
+                GetWindowThreadProcessId(hwnd, out uint pid);
+                if (pid != (uint)Process.GetCurrentProcess().Id)
+                {
+                    _trayPopup.IsOpen = false;
+                }
+            }
             _fastEventDebounce.Stop();
             _fastEventDebounce.Start();
         }), DispatcherPriority.Background);
@@ -593,16 +724,62 @@ public sealed class AuraFloatingDockWindow : Window
             foreach (var app in running.Take(10))
             {
                 IntPtr hwnd = app.Hwnd;
+                uint appPid = app.Pid;
+                string exePath = app.ExePath;
                 var row = new Grid { Margin = new Thickness(0, 1, 0, 1) };
                 row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
                 row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+                var menu = new ContextMenu();
+                menu.Opened += (_, _) => _trayContextMenuOpen = true;
+                menu.Closed += (_, _) => _trayContextMenuOpen = false;
+
+                var focusMi = new MenuItem { Header = "Focus window" };
+                focusMi.Click += (_, _) => { _trayPopup.IsOpen = false; ToggleFocusWindow(hwnd); };
+                menu.Items.Add(focusMi);
+
+                var minMi = new MenuItem { Header = "Minimize" };
+                minMi.Click += (_, _) => { ShowWindow(hwnd, SwMinimize); };
+                menu.Items.Add(minMi);
+
+                menu.Items.Add(new Separator());
+
+                var closeMi = new MenuItem { Header = "Close window" };
+                closeMi.Click += (_, _) =>
+                {
+                    PostMessageW(hwnd, WmClose, IntPtr.Zero, IntPtr.Zero);
+                    _fastEventDebounce.Stop();
+                    _fastEventDebounce.Start();
+                };
+                menu.Items.Add(closeMi);
+
+                var killMi = new MenuItem { Header = "End task" };
+                killMi.Click += (_, _) =>
+                {
+                    try { using var p = Process.GetProcessById((int)appPid); p.Kill(); } catch { }
+                    _fastEventDebounce.Stop();
+                    _fastEventDebounce.Start();
+                };
+                menu.Items.Add(killMi);
+
+                if (!string.IsNullOrWhiteSpace(exePath) && File.Exists(exePath))
+                {
+                    var locMi = new MenuItem { Header = "Open file location" };
+                    locMi.Click += (_, _) =>
+                    {
+                        _trayPopup.IsOpen = false;
+                        try { Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{exePath}\"") { UseShellExecute = true }); } catch { }
+                    };
+                    menu.Items.Add(locMi);
+                }
 
                 var focusBtn = new Border
                 {
                     CornerRadius = new CornerRadius(8),
                     Padding = new Thickness(6, 5, 6, 5),
                     Background = Brushes.Transparent,
-                    Cursor = Cursors.Hand
+                    Cursor = Cursors.Hand,
+                    ContextMenu = menu
                 };
                 var info = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
                 var iconEl = app.Icon != null
@@ -663,7 +840,137 @@ public sealed class AuraFloatingDockWindow : Window
             }
         }
 
-        var scroll = new ScrollViewer { MaxHeight = 220, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = _trayPopupAppsList };
+        var bgApps = EnumerateBackgroundTrayApps(running);
+        _trayPopupBgList.Children.Clear();
+        var bodyStack = new StackPanel();
+        bodyStack.Children.Add(_trayPopupAppsList);
+
+        if (bgApps.Count > 0)
+        {
+            bodyStack.Children.Add(new TextBlock
+            {
+                Text = "Background tray apps",
+                FontSize = 11,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = new SolidColorBrush(muted),
+                Margin = new Thickness(6, 10, 6, 4)
+            });
+
+            foreach (var bg in bgApps.Take(10))
+            {
+                string exePath = bg.ExePath;
+                var pids = bg.Pids.ToList();
+                var bgRow = new Grid { Margin = new Thickness(0, 1, 0, 1) };
+                bgRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                bgRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+                var bgMenu = new ContextMenu();
+                bgMenu.Opened += (_, _) => _trayContextMenuOpen = true;
+                bgMenu.Closed += (_, _) => _trayContextMenuOpen = false;
+
+                var openMi = new MenuItem { Header = "Open app" };
+                openMi.Click += (_, _) =>
+                {
+                    _trayPopup.IsOpen = false;
+                    try { Process.Start(new ProcessStartInfo(exePath) { UseShellExecute = true }); } catch { }
+                };
+                bgMenu.Items.Add(openMi);
+
+                var quitMi = new MenuItem { Header = "Quit app" };
+                quitMi.Click += (_, _) =>
+                {
+                    QuitBackgroundApp(pids, force: false);
+                    _fastEventDebounce.Stop();
+                    _fastEventDebounce.Start();
+                };
+                bgMenu.Items.Add(quitMi);
+
+                var endMi = new MenuItem { Header = "End task" };
+                endMi.Click += (_, _) =>
+                {
+                    QuitBackgroundApp(pids, force: true);
+                    _fastEventDebounce.Stop();
+                    _fastEventDebounce.Start();
+                };
+                bgMenu.Items.Add(endMi);
+
+                var bgLocMi = new MenuItem { Header = "Open file location" };
+                bgLocMi.Click += (_, _) =>
+                {
+                    _trayPopup.IsOpen = false;
+                    try { Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{exePath}\"") { UseShellExecute = true }); } catch { }
+                };
+                bgMenu.Items.Add(bgLocMi);
+
+                var bgBtn = new Border
+                {
+                    CornerRadius = new CornerRadius(8),
+                    Padding = new Thickness(6, 5, 6, 5),
+                    Background = Brushes.Transparent,
+                    Cursor = Cursors.Hand,
+                    ContextMenu = bgMenu
+                };
+                var bgInfo = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+                var bgIconEl = bg.Icon != null
+                    ? (UIElement)new Image { Source = bg.Icon, Width = 18, Height = 18, Margin = new Thickness(0, 0, 9, 0) }
+                    : new Border { Width = 18, Height = 18, CornerRadius = new CornerRadius(4), Background = new SolidColorBrush(hoverBg), Margin = new Thickness(0, 0, 9, 0) };
+                bgInfo.Children.Add(bgIconEl);
+                bgInfo.Children.Add(new TextBlock
+                {
+                    Text = bg.DisplayName,
+                    FontSize = 12,
+                    Foreground = new SolidColorBrush(ink),
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                    MaxWidth = 190,
+                    VerticalAlignment = VerticalAlignment.Center
+                });
+                bgBtn.Child = bgInfo;
+                bgBtn.MouseEnter += (_, _) => bgBtn.Background = new SolidColorBrush(hoverBg);
+                bgBtn.MouseLeave += (_, _) => bgBtn.Background = Brushes.Transparent;
+                bgBtn.MouseLeftButtonUp += (_, _) =>
+                {
+                    _trayPopup.IsOpen = false;
+                    try { Process.Start(new ProcessStartInfo(exePath) { UseShellExecute = true }); } catch { }
+                };
+                bgRow.Children.Add(bgBtn);
+
+                var bgCloseBtn = new Border
+                {
+                    Width = 24,
+                    Height = 24,
+                    CornerRadius = new CornerRadius(6),
+                    Background = Brushes.Transparent,
+                    Cursor = Cursors.Hand,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Margin = new Thickness(4, 0, 0, 0),
+                    ToolTip = "Quit background app",
+                    Child = new TextBlock
+                    {
+                        Text = "×",
+                        FontSize = 14,
+                        Foreground = new SolidColorBrush(muted),
+                        HorizontalAlignment = HorizontalAlignment.Center,
+                        VerticalAlignment = VerticalAlignment.Center,
+                        Margin = new Thickness(0, -1, 0, 0)
+                    }
+                };
+                bgCloseBtn.MouseEnter += (_, _) => bgCloseBtn.Background = new SolidColorBrush(Color.FromArgb(65, 224, 90, 90));
+                bgCloseBtn.MouseLeave += (_, _) => bgCloseBtn.Background = Brushes.Transparent;
+                bgCloseBtn.MouseLeftButtonUp += (_, _) =>
+                {
+                    QuitBackgroundApp(pids, force: false);
+                    _fastEventDebounce.Stop();
+                    _fastEventDebounce.Start();
+                };
+                Grid.SetColumn(bgCloseBtn, 1);
+                bgRow.Children.Add(bgCloseBtn);
+
+                _trayPopupBgList.Children.Add(bgRow);
+            }
+            bodyStack.Children.Add(_trayPopupBgList);
+        }
+
+        var scroll = new ScrollViewer { MaxHeight = 280, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = bodyStack };
         root.Children.Add(scroll);
         root.Children.Add(new Border { Height = 1, Background = new SolidColorBrush(divColor), Margin = new Thickness(4, 8, 4, 8) });
 
@@ -694,6 +1001,111 @@ public sealed class AuraFloatingDockWindow : Window
         root.Children.Add(actions);
 
         _trayPopupCard.Child = root;
+    }
+
+    private static readonly string[] TrayNoiseKeywords = new[]
+    {
+        "msedgewebview2", "crashpad", "updater", "broker", "host", "helper", "agent",
+        "service", "installer", "widget", "webview", "conhost", "dotnet", "node", "python"
+    };
+
+    private static List<BackgroundTrayAppEntry> EnumerateBackgroundTrayApps(List<RunningAppEntry> openWindows)
+    {
+        var openExes = new HashSet<string>(
+            openWindows.Where(w => !string.IsNullOrWhiteSpace(w.ExePath)).Select(w => w.ExePath),
+            StringComparer.OrdinalIgnoreCase);
+
+        int mySession = Process.GetCurrentProcess().SessionId;
+        int myPid = Process.GetCurrentProcess().Id;
+        string winDir = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+        var byExe = new Dictionary<string, BackgroundTrayAppEntry>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var proc in Process.GetProcesses())
+        {
+            try
+            {
+                if (proc.Id == myPid || proc.SessionId != mySession) continue;
+                if (proc.MainWindowHandle != IntPtr.Zero) continue;
+
+                string pName = proc.ProcessName ?? string.Empty;
+                if (string.IsNullOrWhiteSpace(pName)) continue;
+                if (pName.IndexOf("ZeroAura", StringComparison.OrdinalIgnoreCase) >= 0) continue;
+
+                bool noisy = false;
+                for (int i = 0; i < TrayNoiseKeywords.Length; i++)
+                {
+                    if (pName.IndexOf(TrayNoiseKeywords[i], StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        noisy = true;
+                        break;
+                    }
+                }
+                if (noisy) continue;
+
+                string exePath = TryGetProcessExePath((uint)proc.Id);
+                if (string.IsNullOrWhiteSpace(exePath) || !File.Exists(exePath)) continue;
+                if (!string.IsNullOrWhiteSpace(winDir) && exePath.StartsWith(winDir, StringComparison.OrdinalIgnoreCase)) continue;
+                if (openExes.Contains(exePath)) continue;
+
+                if (byExe.TryGetValue(exePath, out var existing))
+                {
+                    existing.Pids.Add(proc.Id);
+                    continue;
+                }
+
+                string label = System.IO.Path.GetFileNameWithoutExtension(exePath);
+                try
+                {
+                    var vi = FileVersionInfo.GetVersionInfo(exePath);
+                    if (!string.IsNullOrWhiteSpace(vi.FileDescription)) label = vi.FileDescription!.Trim();
+                    else if (!string.IsNullOrWhiteSpace(vi.ProductName)) label = vi.ProductName!.Trim();
+                }
+                catch { }
+
+                byExe[exePath] = new BackgroundTrayAppEntry
+                {
+                    DisplayName = label,
+                    ExePath = exePath,
+                    Pids = new List<int> { proc.Id },
+                    Icon = NativeStockIconExtractor.GetFileIcon(exePath)
+                };
+            }
+            catch { }
+            finally { try { proc.Dispose(); } catch { } }
+        }
+
+        return byExe.Values.OrderBy(b => b.DisplayName, StringComparer.OrdinalIgnoreCase).ToList();
+    }
+
+    private static void QuitBackgroundApp(List<int> pids, bool force)
+    {
+        if (pids == null || pids.Count == 0) return;
+        if (!force)
+        {
+            var pidSet = new HashSet<int>(pids);
+            bool sentClose = false;
+            EnumWindows((hwnd, _) =>
+            {
+                GetWindowThreadProcessId(hwnd, out uint wpid);
+                if (pidSet.Contains((int)wpid))
+                {
+                    PostMessageW(hwnd, WmClose, IntPtr.Zero, IntPtr.Zero);
+                    sentClose = true;
+                }
+                return true;
+            }, IntPtr.Zero);
+            if (sentClose) return;
+        }
+
+        foreach (int pid in pids)
+        {
+            try
+            {
+                using var p = Process.GetProcessById(pid);
+                p.Kill();
+            }
+            catch { }
+        }
     }
 
     private static Border MakeTrayActionButton(string label, Color fg, Color hoverBg, Action onClick)

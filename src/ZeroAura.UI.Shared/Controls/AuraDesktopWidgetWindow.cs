@@ -114,6 +114,7 @@ public sealed class AuraDesktopWidgetWindow : Window
     private readonly Action<WidgetKind>? _onRemoveWidget;
     private readonly Action? _onResetPositions;
     private readonly Action<string>? _onWeatherCityChanged;
+    private readonly Action<WidgetKind, double?>? _onOpacityOverrideChanged;
     private readonly DispatcherTimer _timer;
     private readonly WidgetFaceHost _face;
     private HwndSource? _hwndSource;
@@ -122,6 +123,9 @@ public sealed class AuraDesktopWidgetWindow : Window
     private Point _grabOffset;
     private bool _isSleeping;
     private bool _reducedTransparency;
+    private double? _opacityOverride;
+    private double _globalOpacity;
+    private string? _lastFontFamily;
 
     public WidgetKind Kind => _kind;
 
@@ -133,7 +137,8 @@ public sealed class AuraDesktopWidgetWindow : Window
         Action? onAddMoreWidgets = null,
         Action<WidgetKind>? onRemoveWidget = null,
         Action? onResetPositions = null,
-        Action<string>? onWeatherCityChanged = null)
+        Action<string>? onWeatherCityChanged = null,
+        Action<WidgetKind, double?>? onOpacityOverrideChanged = null)
     {
         _kind = kind;
         _onPositionChanged = onPositionChanged;
@@ -141,7 +146,14 @@ public sealed class AuraDesktopWidgetWindow : Window
         _onRemoveWidget = onRemoveWidget;
         _onResetPositions = onResetPositions;
         _onWeatherCityChanged = onWeatherCityChanged;
+        _onOpacityOverrideChanged = onOpacityOverrideChanged;
         _reducedTransparency = reducedTransparency;
+        _globalOpacity = cfg.Opacity;
+        _lastFontFamily = cfg.FontFamily;
+        if (cfg.WidgetOpacities != null && cfg.WidgetOpacities.TryGetValue(kind.ToString(), out double ov))
+        {
+            _opacityOverride = Math.Max(0.0, Math.Min(1.0, ov));
+        }
 
         Title = $"Zero Aura Widget - {kind}";
         WindowStyle = WindowStyle.None;
@@ -155,7 +167,7 @@ public sealed class AuraDesktopWidgetWindow : Window
 
         (Left, Top) = GetPosition(cfg, kind);
 
-        _face = new WidgetFaceHost(kind, cfg.FontFamily, cfg.Opacity, interactive: true, weatherCity: cfg.WeatherCity);
+        _face = new WidgetFaceHost(kind, cfg.FontFamily, cfg.GetEffectiveOpacity(kind.ToString()), interactive: true, weatherCity: cfg.WeatherCity);
         _face.Root.ContextMenu = BuildWidgetContextMenu();
         _face.Root.MouseLeftButtonDown += OnDragStart;
         _face.Root.MouseMove += OnDragMove;
@@ -248,11 +260,23 @@ public sealed class AuraDesktopWidgetWindow : Window
         }
     }
 
-    public void ApplyThemeStyle(string? fontFamily, double opacity, bool reducedTransparency = false, string? weatherCity = null)
+    public void ApplyThemeStyle(string? fontFamily, double opacity, bool reducedTransparency = false, string? weatherCity = null, double? opacityOverride = null, bool hasOverrideArg = false)
     {
+        _lastFontFamily = fontFamily;
+        _globalOpacity = opacity;
+        if (hasOverrideArg) _opacityOverride = opacityOverride;
         _reducedTransparency = reducedTransparency;
         if (weatherCity != null) _face.SetWeatherCity(weatherCity, refreshNow: false);
-        _face.ApplyTheme(fontFamily, opacity, reducedTransparency);
+        double effective = _opacityOverride.HasValue ? _opacityOverride.Value : _globalOpacity;
+        _face.ApplyTheme(fontFamily, effective, reducedTransparency);
+    }
+
+    private void SelectLocalOpacityOverride(double? overrideVal)
+    {
+        _opacityOverride = overrideVal;
+        double effective = _opacityOverride.HasValue ? _opacityOverride.Value : _globalOpacity;
+        _face.ApplyTheme(_lastFontFamily, effective, _reducedTransparency);
+        _onOpacityOverrideChanged?.Invoke(_kind, overrideVal);
     }
 
     private ContextMenu BuildWidgetContextMenu()
@@ -268,6 +292,35 @@ public sealed class AuraDesktopWidgetWindow : Window
             menu.Items.Add(refreshItem);
             menu.Items.Add(new Separator());
         }
+
+        var bgMenu = new MenuItem { Header = "Background" };
+        var presets = new (string Label, double? Val)[]
+        {
+            ("Use global opacity", null),
+            ("Transparent (0%)", 0.0),
+            ("Airy glass (35%)", 0.35),
+            ("Frosted glass (75%)", 0.75),
+            ("Solid glass (95%)", 0.95)
+        };
+        var bgItems = new List<(MenuItem Item, double? Val)>();
+        foreach (var (label, val) in presets)
+        {
+            var mi = new MenuItem { Header = label, IsCheckable = true };
+            double? captured = val;
+            mi.Click += (_, _) => SelectLocalOpacityOverride(captured);
+            bgMenu.Items.Add(mi);
+            bgItems.Add((mi, captured));
+        }
+        menu.Opened += (_, _) =>
+        {
+            foreach (var (mi, val) in bgItems)
+            {
+                mi.IsChecked = (!val.HasValue && !_opacityOverride.HasValue) ||
+                               (val.HasValue && _opacityOverride.HasValue && Math.Abs(val.Value - _opacityOverride.Value) < 0.01);
+            }
+        };
+        menu.Items.Add(bgMenu);
+        menu.Items.Add(new Separator());
         if (_onAddMoreWidgets != null)
         {
             var addItem = new MenuItem { Header = "Add more widgets..." };
@@ -1177,6 +1230,8 @@ public sealed class AuraDesktopWidgetWindow : Window
                 Height = isAccent ? 36 : 30,
                 Cursor = Cursors.Hand,
                 FocusVisualStyle = null,
+                BorderThickness = new Thickness(isAccent ? 0 : 1),
+                BorderBrush = FrozenBrush(Color.FromArgb(46, 255, 255, 255)),
                 Background = isAccent ? new SolidColorBrush(_accentColor) : new SolidColorBrush(Color.FromArgb(40, 255, 255, 255)),
                 Content = glyphPath
             };
@@ -1184,6 +1239,8 @@ public sealed class AuraDesktopWidgetWindow : Window
             var bd = new FrameworkElementFactory(typeof(Border));
             bd.SetValue(Border.CornerRadiusProperty, new CornerRadius(isAccent ? 18 : 15));
             bd.SetBinding(Border.BackgroundProperty, new System.Windows.Data.Binding("Background") { RelativeSource = System.Windows.Data.RelativeSource.TemplatedParent });
+            bd.SetBinding(Border.BorderBrushProperty, new System.Windows.Data.Binding("BorderBrush") { RelativeSource = System.Windows.Data.RelativeSource.TemplatedParent });
+            bd.SetBinding(Border.BorderThicknessProperty, new System.Windows.Data.Binding("BorderThickness") { RelativeSource = System.Windows.Data.RelativeSource.TemplatedParent });
             var cp = new FrameworkElementFactory(typeof(ContentPresenter));
             cp.SetValue(HorizontalAlignmentProperty, HorizontalAlignment.Center);
             cp.SetValue(VerticalAlignmentProperty, VerticalAlignment.Center);
@@ -1199,13 +1256,16 @@ public sealed class AuraDesktopWidgetWindow : Window
             var btn = new Button
             {
                 Content = text, FontSize = 11.5, FontWeight = FontWeights.SemiBold, Padding = new Thickness(10, 5, 10, 5),
-                Cursor = Cursors.Hand, FocusVisualStyle = null, BorderThickness = new Thickness(0),
+                Cursor = Cursors.Hand, FocusVisualStyle = null, BorderThickness = new Thickness(1),
+                BorderBrush = FrozenBrush(Color.FromArgb(40, 255, 255, 255)),
                 Background = new SolidColorBrush(Color.FromArgb(30, 255, 255, 255)), Foreground = new SolidColorBrush(_inkPrimary)
             };
             var tpl = new ControlTemplate(typeof(Button));
             var border = new FrameworkElementFactory(typeof(Border));
             border.SetValue(Border.CornerRadiusProperty, new CornerRadius(8));
             border.SetBinding(Border.BackgroundProperty, new System.Windows.Data.Binding("Background") { RelativeSource = System.Windows.Data.RelativeSource.TemplatedParent });
+            border.SetBinding(Border.BorderBrushProperty, new System.Windows.Data.Binding("BorderBrush") { RelativeSource = System.Windows.Data.RelativeSource.TemplatedParent });
+            border.SetBinding(Border.BorderThicknessProperty, new System.Windows.Data.Binding("BorderThickness") { RelativeSource = System.Windows.Data.RelativeSource.TemplatedParent });
             border.SetBinding(Border.PaddingProperty, new System.Windows.Data.Binding("Padding") { RelativeSource = System.Windows.Data.RelativeSource.TemplatedParent });
             var cp = new FrameworkElementFactory(typeof(ContentPresenter));
             cp.SetValue(HorizontalAlignmentProperty, HorizontalAlignment.Center);
@@ -1252,6 +1312,21 @@ public sealed class AuraDesktopWidgetWindow : Window
             if (_weatherIconHost != null) _weatherIconHost.Child = BuildWeatherIcon(iconKind);
         }
 
+        private static DropShadowEffect MakeLegibilityShadow()
+        {
+            var eff = new DropShadowEffect
+            {
+                Color = Colors.Black,
+                BlurRadius = 6,
+                ShadowDepth = 1.5,
+                Direction = 270,
+                Opacity = 0.65,
+                RenderingBias = RenderingBias.Performance
+            };
+            eff.Freeze();
+            return eff;
+        }
+
         public void ApplyTheme(string? fontFamily, double opacity, bool reducedTransparency)
         {
             if (!string.IsNullOrWhiteSpace(fontFamily)) _fontFamily = fontFamily!;
@@ -1260,11 +1335,22 @@ public sealed class AuraDesktopWidgetWindow : Window
             ResolvePalette();
             var ff = new FontFamily(_fontFamily);
             bool zeroBg = !_reducedTrans && _opacity <= 0.01;
+            bool lowBg = !_reducedTrans && _opacity <= 0.18;
+            DropShadowEffect? textShadow = lowBg ? MakeLegibilityShadow() : null;
 
             if (_cardBorder != null)
             {
                 _cardBorder.Background = GlassFill();
-                _cardBorder.BorderBrush = zeroBg ? Brushes.Transparent : MakeGlassRimBrush(_isDark);
+                if (zeroBg && _kind == WidgetKind.Battery)
+                {
+                    _cardBorder.BorderThickness = new Thickness(1.5);
+                    _cardBorder.BorderBrush = FrozenBrush(Color.FromArgb(115, _inkPrimary.R, _inkPrimary.G, _inkPrimary.B));
+                }
+                else
+                {
+                    _cardBorder.BorderThickness = new Thickness(1);
+                    _cardBorder.BorderBrush = zeroBg ? Brushes.Transparent : MakeGlassRimBrush(_isDark);
+                }
                 _cardBorder.Opacity = 1.0;
                 _cardBorder.Effect = (_interactive && !zeroBg) ? MakeCardShadow(_isDark, _opacity) : null;
             }
@@ -1289,8 +1375,8 @@ public sealed class AuraDesktopWidgetWindow : Window
                     _analogDial.Stroke = MakeGlassRimBrush(_isDark);
                     if (_interactive) _analogDial.Effect = MakeCardShadow(_isDark, _opacity);
                 }
-                if (_hourHand != null) _hourHand.Fill = FrozenBrush(_inkPrimary);
-                if (_minHand != null) _minHand.Fill = FrozenBrush(_accentColor);
+                if (_hourHand != null) { _hourHand.Fill = FrozenBrush(_inkPrimary); _hourHand.Effect = textShadow; }
+                if (_minHand != null) { _minHand.Fill = FrozenBrush(_accentColor); _minHand.Effect = textShadow; }
                 if (_secPill != null) _secPill.Background = FrozenBrush(MixColor(_accentColor, Colors.White, 0.35));
             }
 
@@ -1300,21 +1386,21 @@ public sealed class AuraDesktopWidgetWindow : Window
 
             if (_digHour != null) { _digHour.FontFamily = ff; _digHour.Foreground = inkPrimBrush; }
             if (_digMin != null) { _digMin.FontFamily = ff; _digMin.Foreground = FrozenBrush(MixColor(_accentColor, Colors.White, _isDark ? 0.16 : 0.0)); }
-            if (_digDate != null) { _digDate.FontFamily = ff; _digDate.Foreground = FrozenBrush(MixColor(_accentColor, _isDark ? Colors.White : _inkPrimary, _isDark ? 0.28 : 0.08)); }
+            if (_digDate != null) { _digDate.FontFamily = ff; _digDate.Foreground = FrozenBrush(MixColor(_accentColor, _isDark ? Colors.White : _inkPrimary, _isDark ? 0.28 : 0.08)); _digDate.Effect = textShadow; }
             if (_digDatePill != null) { _digDatePill.Background = zeroBg ? Brushes.Transparent : FrozenBrush(Color.FromArgb((byte)Math.Round((_isDark ? 52 : 36) * _opacity), _accentColor.R, _accentColor.G, _accentColor.B)); }
 
-            var trackBrush = FrozenBrush(Color.FromArgb(46, _inkPrimary.R, _inkPrimary.G, _inkPrimary.B));
-            if (_cpuText != null) { _cpuText.FontFamily = ff; _cpuText.Foreground = inkPrimBrush; }
-            if (_gpuText != null) { _gpuText.FontFamily = ff; _gpuText.Foreground = inkPrimBrush; }
-            if (_ramText != null) { _ramText.FontFamily = ff; _ramText.Foreground = inkPrimBrush; }
-            if (_ramSubText != null) { _ramSubText.FontFamily = ff; _ramSubText.Foreground = inkPrimBrush; }
+            var trackBrush = FrozenBrush(Color.FromArgb(lowBg ? (byte)76 : (byte)46, _inkPrimary.R, _inkPrimary.G, _inkPrimary.B));
+            if (_cpuText != null) { _cpuText.FontFamily = ff; _cpuText.Foreground = inkPrimBrush; _cpuText.Effect = textShadow; }
+            if (_gpuText != null) { _gpuText.FontFamily = ff; _gpuText.Foreground = inkPrimBrush; _gpuText.Effect = textShadow; }
+            if (_ramText != null) { _ramText.FontFamily = ff; _ramText.Foreground = inkPrimBrush; _ramText.Effect = textShadow; }
+            if (_ramSubText != null) { _ramSubText.FontFamily = ff; _ramSubText.Foreground = inkPrimBrush; _ramSubText.Effect = textShadow; }
             if (_cpuTrack != null) _cpuTrack.Stroke = trackBrush;
             if (_gpuTrack != null) _gpuTrack.Stroke = trackBrush;
             if (_ramTrack != null) _ramTrack.Stroke = trackBrush;
-            if (_cpuRing != null) _cpuRing.Stroke = accentBrush;
-            if (_gpuRing != null) _gpuRing.Stroke = FrozenBrush(Color.FromRgb(0x5E, 0xB8, 0x8A));
-            if (_ramRing != null) _ramRing.Stroke = FrozenBrush(MixColor(_accentColor, Color.FromRgb(0xA4, 0x8F, 0xE2), 0.45));
-            if (_sparkLine != null) _sparkLine.Stroke = accentBrush;
+            if (_cpuRing != null) { _cpuRing.Stroke = accentBrush; _cpuRing.Effect = textShadow; }
+            if (_gpuRing != null) { _gpuRing.Stroke = FrozenBrush(Color.FromRgb(0x5E, 0xB8, 0x8A)); _gpuRing.Effect = textShadow; }
+            if (_ramRing != null) { _ramRing.Stroke = FrozenBrush(MixColor(_accentColor, Color.FromRgb(0xA4, 0x8F, 0xE2), 0.45)); _ramRing.Effect = textShadow; }
+            if (_sparkLine != null) { _sparkLine.Stroke = accentBrush; _sparkLine.Effect = textShadow; }
             if (_sparkFill != null)
             {
                 var sg = new LinearGradientBrush(Color.FromArgb(88, _accentColor.R, _accentColor.G, _accentColor.B), Color.FromArgb(0, _accentColor.R, _accentColor.G, _accentColor.B), 90);
@@ -1322,22 +1408,23 @@ public sealed class AuraDesktopWidgetWindow : Window
                 _sparkFill.Fill = sg;
             }
 
-            if (_calMonth != null) { _calMonth.FontFamily = ff; _calMonth.Foreground = inkPrimBrush; }
-            if (_calYear != null) { _calYear.FontFamily = ff; _calYear.Foreground = accentBrush; }
-            if (_calYearBadge != null) _calYearBadge.Background = FrozenBrush(Color.FromArgb(44, _accentColor.R, _accentColor.G, _accentColor.B));
+            if (_calMonth != null) { _calMonth.FontFamily = ff; _calMonth.Foreground = inkPrimBrush; _calMonth.Effect = textShadow; }
+            if (_calYear != null) { _calYear.FontFamily = ff; _calYear.Foreground = accentBrush; _calYear.Effect = textShadow; }
+            if (_calYearBadge != null) _calYearBadge.Background = zeroBg ? Brushes.Transparent : FrozenBrush(Color.FromArgb(44, _accentColor.R, _accentColor.G, _accentColor.B));
             _calRenderedDay = -1;
 
-            if (_batPct != null) { _batPct.FontFamily = ff; _batPct.Foreground = inkPrimBrush; }
-            if (_batSub != null) { _batSub.FontFamily = ff; _batSub.Foreground = inkSecBrush; }
-            if (_timerDisplay != null) { _timerDisplay.FontFamily = ff; _timerDisplay.Foreground = inkPrimBrush; }
-            if (_timerLabel != null) { _timerLabel.FontFamily = ff; _timerLabel.Foreground = inkSecBrush; }
-            if (_mediaTitle != null) { _mediaTitle.FontFamily = ff; _mediaTitle.Foreground = inkPrimBrush; }
-            if (_mediaArtist != null) { _mediaArtist.FontFamily = ff; _mediaArtist.Foreground = inkSecBrush; }
-            if (_mediaSource != null) { _mediaSource.FontFamily = ff; _mediaSource.Foreground = accentBrush; }
-            if (_weatherTemp != null) { _weatherTemp.FontFamily = ff; _weatherTemp.Foreground = inkPrimBrush; }
-            if (_weatherCond != null) { _weatherCond.FontFamily = ff; _weatherCond.Foreground = inkPrimBrush; }
-            if (_weatherCityLine != null) { _weatherCityLine.FontFamily = ff; _weatherCityLine.Foreground = inkSecBrush; }
-            if (_notesBox != null) { _notesBox.FontFamily = ff; _notesBox.Foreground = inkPrimBrush; _notesBox.CaretBrush = accentBrush; }
+            if (_batPct != null) { _batPct.FontFamily = ff; _batPct.Foreground = inkPrimBrush; _batPct.Effect = textShadow; }
+            if (_batSub != null) { _batSub.FontFamily = ff; _batSub.Foreground = inkSecBrush; _batSub.Effect = textShadow; }
+            if (_timerDisplay != null) { _timerDisplay.FontFamily = ff; _timerDisplay.Foreground = inkPrimBrush; _timerDisplay.Effect = textShadow; }
+            if (_timerLabel != null) { _timerLabel.FontFamily = ff; _timerLabel.Foreground = inkSecBrush; _timerLabel.Effect = textShadow; }
+            if (_mediaTitle != null) { _mediaTitle.FontFamily = ff; _mediaTitle.Foreground = inkPrimBrush; _mediaTitle.Effect = textShadow; }
+            if (_mediaArtist != null) { _mediaArtist.FontFamily = ff; _mediaArtist.Foreground = inkSecBrush; _mediaArtist.Effect = textShadow; }
+            if (_mediaSource != null) { _mediaSource.FontFamily = ff; _mediaSource.Foreground = accentBrush; _mediaSource.Effect = textShadow; }
+            if (_weatherTemp != null) { _weatherTemp.FontFamily = ff; _weatherTemp.Foreground = inkPrimBrush; _weatherTemp.Effect = textShadow; }
+            if (_weatherCond != null) { _weatherCond.FontFamily = ff; _weatherCond.Foreground = inkPrimBrush; _weatherCond.Effect = textShadow; }
+            if (_weatherCityLine != null) { _weatherCityLine.FontFamily = ff; _weatherCityLine.Foreground = inkSecBrush; _weatherCityLine.Effect = textShadow; }
+            if (_weatherIconHost != null) _weatherIconHost.Effect = textShadow;
+            if (_notesBox != null) { _notesBox.FontFamily = ff; _notesBox.Foreground = inkPrimBrush; _notesBox.CaretBrush = accentBrush; _notesBox.Effect = textShadow; }
 
             TickUpdate();
         }
