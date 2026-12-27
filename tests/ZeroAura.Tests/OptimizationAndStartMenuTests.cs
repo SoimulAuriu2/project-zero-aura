@@ -126,9 +126,24 @@ public sealed class OptimizationAndStartMenuTests
         string src = File.ReadAllText(path);
 
         Assert.Contains("AllowsTransparency = false;", src, StringComparison.Ordinal);
-        Assert.DoesNotContain("WsExLayered", src, StringComparison.Ordinal);
+        Assert.Contains("SetLayeredWindowAttributes", src, StringComparison.Ordinal);
+        Assert.Contains("LwaAlpha", src, StringComparison.Ordinal);
+        Assert.Contains("SetWindowPos(bgWorker, hwnd", src, StringComparison.Ordinal);
+        Assert.Contains("overlay.Loaded", src, StringComparison.Ordinal);
+        Assert.Contains("DispatcherPriority.Loaded", src, StringComparison.Ordinal);
         Assert.Contains("public static string? ResolveLiveWallpaperPath(", src, StringComparison.Ordinal);
         Assert.Contains("WsChild", src, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void StartMenu_UsesDirectElementStylingAndAcrylicBlur_NoScrollViewerVisualTreeTrap()
+    {
+        string path = Path.Combine(FindRepoRoot(), "src", "ZeroAura.UI.Shared", "Controls", "AuraStartMenuWindow.cs");
+        string src = File.ReadAllText(path);
+
+        Assert.Contains("AuraGlassBackdrop.ApplyAcrylic", src, StringComparison.Ordinal);
+        Assert.DoesNotContain("new ScrollViewer", src, StringComparison.Ordinal);
+        Assert.DoesNotContain("FindTagged<", src, StringComparison.Ordinal);
     }
 
     [Fact]

@@ -86,7 +86,8 @@ public sealed class AuraWallpaperRevealControl : Grid
         AuraWallpaperTransition transition,
         Point normalizedOrigin,
         Action? onMidpoint = null,
-        Action? onCompleted = null)
+        Action? onCompleted = null,
+        double? customResponse = null)
     {
         if (newImage == null)
         {
@@ -125,11 +126,11 @@ public sealed class AuraWallpaperRevealControl : Grid
 
         if (_activeTransition == AuraWallpaperTransition.Fade)
         {
-            _spring.Configure(dampingRatio: 1.0, response: AuraMotion.ShouldReduceMotion ? 0.22 : 0.34, epsilon: 0.006);
+            _spring.Configure(dampingRatio: 1.0, response: AuraMotion.ShouldReduceMotion ? 0.22 : (customResponse ?? 0.34), epsilon: 0.006);
         }
         else
         {
-            _spring.Configure(dampingRatio: 1.0, response: 0.48, epsilon: 0.004);
+            _spring.Configure(dampingRatio: 1.0, response: customResponse ?? 0.48, epsilon: 0.004);
         }
 
         _spring.SnapTo(0.0);

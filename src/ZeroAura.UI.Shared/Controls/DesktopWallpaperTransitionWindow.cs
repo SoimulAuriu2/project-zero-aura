@@ -12,18 +12,20 @@ using ZeroAura.UI.Shared.Helpers;
 namespace ZeroAura.UI.Shared.Controls;
 
 /// <summary>
-/// Transient, click-through, non-activating opaque child window positioned directly behind desktop
-/// icons (SHELLDLL_DefView inside Progman on Windows 11 24H2/25H2/26300, or sibling WorkerW on
-/// earlier builds) to play Hyprland swww-style wallpaper transitions underneath icons with zero
-/// persistent daemon. Always detaches from the desktop shell before closing.
+/// Transient, click-through, non-activating child window positioned directly behind desktop icons
+/// (SHELLDLL_DefView) and in front of WorkerW inside Progman on Windows 11 24H2/25H2/26300
+/// (WS_EX_NOREDIRECTIONBITMAP), or sibling WorkerW on earlier builds.
+/// Always waits for Loaded/layout before starting the spring reveal so ActualWidth is never 0.
 /// </summary>
 public sealed class DesktopWallpaperTransitionWindow : Window
 {
     private const int GwlExStyle = -20;
     private const int GwlStyle = -16;
     private const int WsExTransparent = 0x00000020;
+    private const int WsExLayered = 0x00080000;
     private const int WsExToolWindow = 0x00000080;
     private const int WsExNoActivate = 0x08000000;
+    private const uint LwaAlpha = 0x02;
     private const long WsPopup = 0x80000000L;
     private const long WsChild = 0x40000000L;
 
@@ -46,6 +48,8 @@ public sealed class DesktopWallpaperTransitionWindow : Window
     private const uint RdwAllChildren = 0x0080;
     private const uint RdwUpdateNow = 0x0100;
 
+    private static readonly IntPtr HwndBottom = new(1);
+
     private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
 
     [StructLayout(LayoutKind.Sequential)]
@@ -62,6 +66,10 @@ public sealed class DesktopWallpaperTransitionWindow : Window
 
     [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW", SetLastError = true)]
     private static extern IntPtr SetWindowLongPtr64(IntPtr hWnd, int nIndex, IntPtr dwNewLong);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetLayeredWindowAttributes(IntPtr hWnd, uint crKey, byte bAlpha, uint dwFlags);
 
     [DllImport("user32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
@@ -107,8 +115,8 @@ public sealed class DesktopWallpaperTransitionWindow : Window
         Title = "Zero Aura Wallpaper Transition";
         WindowStyle = WindowStyle.None;
         ResizeMode = ResizeMode.NoResize;
-        // Opaque hardware-accelerated surface is required because DWM on Windows 11 24H2/25H2/26300
-        // does not composite WS_EX_LAYERED child windows inside Progman.
+        // Keep WPF surface opaque (D3D accelerated) and apply Win32 WS_EX_LAYERED with alpha=255
+        // so Windows 11 24H2/25H2/26300 WS_EX_NOREDIRECTIONBITMAP Progman composites us cleanly.
         AllowsTransparency = false;
         Background = Brushes.Black;
         ShowInTaskbar = false;
@@ -136,8 +144,9 @@ public sealed class DesktopWallpaperTransitionWindow : Window
             if (hwnd == IntPtr.Zero) return;
 
             long exStyle = GetWindowLongPtr64(hwnd, GwlExStyle).ToInt64();
-            exStyle |= WsExTransparent | WsExToolWindow | WsExNoActivate;
+            exStyle |= WsExTransparent | WsExLayered | WsExToolWindow | WsExNoActivate;
             SetWindowLongPtr64(hwnd, GwlExStyle, new IntPtr(exStyle));
+            SetLayeredWindowAttributes(hwnd, 0, 255, LwaAlpha);
 
             if (TryAttachBehindDesktopIcons(hwnd))
             {
@@ -145,15 +154,8 @@ public sealed class DesktopWallpaperTransitionWindow : Window
                 return;
             }
 
-            // Path C: safe fallback directly behind the owner Personalization window
-            if (_ownerRef != null)
-            {
-                IntPtr ownerHwnd = new WindowInteropHelper(_ownerRef).Handle;
-                if (ownerHwnd != IntPtr.Zero)
-                {
-                    SetWindowPos(hwnd, ownerHwnd, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpNoActivate | SwpShowWindow);
-                }
-            }
+            // Path C fallback: keep behind every normal app window so it still animates beneath apps.
+            SetWindowPos(hwnd, HwndBottom, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpNoActivate | SwpShowWindow);
         }
         catch
         {
@@ -190,6 +192,7 @@ public sealed class DesktopWallpaperTransitionWindow : Window
             if (bgWorker == IntPtr.Zero)
             {
                 SendMessageTimeoutW(progman, WmSpawnWorker, IntPtr.Zero, IntPtr.Zero, SmtoNormal, 500, out _);
+                bgWorker = FindWindowExW(progman, IntPtr.Zero, "WorkerW", null);
             }
 
             long style = GetWindowLongPtr64(hwnd, GwlStyle).ToInt64();
@@ -209,12 +212,17 @@ public sealed class DesktopWallpaperTransitionWindow : Window
                 y = vy - pr.Top;
             }
 
-            // Place directly AFTER (behind) SHELLDLL_DefView so icons stay crisply above the transition.
+            // Explicit Z-order: SHELLDLL_DefView (icons) -> hwnd (transition) -> bgWorker (wallpaper).
             bool ok = SetWindowPos(hwnd, defView, x, y, vw, vh, SwpNoActivate | SwpShowWindow | SwpFrameChanged);
             if (!ok)
             {
                 SetParent(hwnd, IntPtr.Zero);
                 return false;
+            }
+
+            if (bgWorker != IntPtr.Zero)
+            {
+                SetWindowPos(bgWorker, hwnd, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpNoActivate);
             }
 
             RedrawWindow(defView, IntPtr.Zero, IntPtr.Zero, RdwInvalidate | RdwAllChildren | RdwUpdateNow);
@@ -357,6 +365,10 @@ public sealed class DesktopWallpaperTransitionWindow : Window
         }
 
         bool applied = false;
+        bool closed = false;
+        bool started = false;
+        DispatcherTimer? safetyTimer = null;
+
         void EnsureApplied()
         {
             if (applied) return;
@@ -364,41 +376,75 @@ public sealed class DesktopWallpaperTransitionWindow : Window
             try { applyRealWallpaperAction(); } catch { }
         }
 
+        DesktopWallpaperTransitionWindow? overlay = null;
+        void CloseOverlay()
+        {
+            if (closed) return;
+            closed = true;
+            safetyTimer?.Stop();
+            try
+            {
+                overlay?.DetachFromDesktopShell();
+                overlay?.Close();
+            }
+            catch { }
+            onFinished?.Invoke();
+        }
+
         try
         {
-            var overlay = new DesktopWallpaperTransitionWindow(ownerWindow);
-            overlay.Closed += (_, _) => EnsureApplied();
-            overlay._reveal.SetImageImmediate(oldBmp);
-            overlay.Show();
+            overlay = new DesktopWallpaperTransitionWindow(ownerWindow);
+            overlay.Closed += (_, _) =>
+            {
+                safetyTimer?.Stop();
+                EnsureApplied();
+            };
 
-            overlay._reveal.TransitionTo(
-                newBmp,
-                transition,
-                normalizedOrigin,
-                onMidpoint: EnsureApplied,
-                onCompleted: () =>
+            safetyTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(3500) };
+            safetyTimer.Tick += (_, _) =>
+            {
+                EnsureApplied();
+                CloseOverlay();
+            };
+
+            // Wait for Loaded + layout pass so _reveal.ActualWidth > 1 (prevents frame-0 snap skip!).
+            overlay.Loaded += (_, _) =>
+            {
+                if (started || overlay == null) return;
+                started = true;
+                overlay.UpdateLayout();
+                overlay.Dispatcher.BeginInvoke(new Action(() =>
                 {
-                    EnsureApplied();
-                    // Hold the opaque final frame briefly while SystemParametersInfoW updates the desktop behind us.
-                    var hold = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(220) };
-                    hold.Tick += (_, _) =>
-                    {
-                        hold.Stop();
-                        try
+                    if (closed || overlay == null) return;
+                    overlay.UpdateLayout();
+                    overlay._reveal.TransitionTo(
+                        newBmp,
+                        transition,
+                        normalizedOrigin,
+                        onMidpoint: EnsureApplied,
+                        onCompleted: () =>
                         {
-                            overlay.DetachFromDesktopShell();
-                            overlay.Close();
-                        }
-                        catch { }
-                        onFinished?.Invoke();
-                    };
-                    hold.Start();
-                });
+                            EnsureApplied();
+                            var hold = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(260) };
+                            hold.Tick += (_, _) =>
+                            {
+                                hold.Stop();
+                                CloseOverlay();
+                            };
+                            hold.Start();
+                        },
+                        customResponse: 0.62);
+                }), DispatcherPriority.Loaded);
+            };
+
+            overlay._reveal.SetImageImmediate(oldBmp);
+            safetyTimer.Start();
+            overlay.Show();
         }
         catch
         {
             EnsureApplied();
-            onFinished?.Invoke();
+            CloseOverlay();
         }
     }
 
