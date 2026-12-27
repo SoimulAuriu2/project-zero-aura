@@ -8,6 +8,7 @@ All notable changes to **ZERO AURA** are documented in this file. Every released
 - **Live-blur Liquid Glass Start Menu**: Rebuilt the optional 2-pane Start Menu with real live-blur Acrylic glass, a working live opacity slider, uncapped Apps/Files listings, and automatic Windows account photo loading.
 - **Win32 layered GDI wallpaper transitions**: Upgraded behind-icon wallpaper reveal animations with smoother layered GDI rendering, fixed the wallpaper Replay animation, and persisted/restored the selected wallpaper across app restarts.
 - **Startup App identity**: Added proper Startup App identity registration for clean Windows Task Manager / Startup Apps display.
+- **Widget menu & input styling**: Added rounded `AuraTextBoxStyle` styling and styled `MenuItem` submenu `Popup` templates for the widget Background menu.
 
 ### Performance
 - Eliminated Start Menu typing lag using async icon loading, cached blur frames, and `Send`-priority Win-key focus handling.
