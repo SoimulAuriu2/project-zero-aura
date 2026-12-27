@@ -72,4 +72,42 @@ public sealed class NativeTrayAndMediaTests
         Assert.Contains("RestoreNativeTaskbarStatic", src, StringComparison.Ordinal);
         Assert.Contains("--restore-taskbar", src, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void NativeTrayHelper_UsesZeroFlashFastPath_AndRestoresLayeredStyleOnColdStart()
+    {
+        string path = Path.Combine(FindRepoRoot(), "src", "ZeroAura.UI.Shared", "Helpers", "NativeWindowsTrayHelper.cs");
+        string src = File.ReadAllText(path);
+
+        Assert.Contains("WsExLayered", src, StringComparison.Ordinal);
+        Assert.Contains("SetLayeredWindowAttributes", src, StringComparison.Ordinal);
+        Assert.Contains("SetWindowLongPtr64(shellTray, GwlExStyle, origEx)", src, StringComparison.Ordinal);
+        int fastPathIdx = src.IndexOf("if (existingOv != IntPtr.Zero)", StringComparison.Ordinal);
+        int coldStartIdx = src.IndexOf("IntPtr shellTray = FindWindowW", StringComparison.Ordinal);
+        Assert.True(fastPathIdx > 0 && coldStartIdx > fastPathIdx);
+    }
+
+    [Fact]
+    public void FloatingDock_AnimatesTrayChevron_AndGuardsNativeTaskbarOnWinEvent()
+    {
+        string path = Path.Combine(FindRepoRoot(), "src", "ZeroAura.UI.Shared", "Controls", "AuraFloatingDockWindow.cs");
+        string src = File.ReadAllText(path);
+
+        Assert.Contains("_trayChevronRotate", src, StringComparison.Ordinal);
+        Assert.Contains("180.0", src, StringComparison.Ordinal);
+        Assert.Contains("_trayWasOpenOnMouseDown", src, StringComparison.Ordinal);
+        Assert.Contains("EventObjectShow", src, StringComparison.Ordinal);
+        Assert.Contains("SetTrayChevronState", src, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void StartMenu_RebuildsItemStyleOnThemeChange_AndGuardsDeactivateToggleRace()
+    {
+        string path = Path.Combine(FindRepoRoot(), "src", "ZeroAura.UI.Shared", "Controls", "AuraStartMenuWindow.cs");
+        string src = File.ReadAllText(path);
+
+        Assert.Contains("_lastDeactivatedUtc", src, StringComparison.Ordinal);
+        Assert.Contains("_appsList.ItemContainerStyle = BuildListItemStyle();", src, StringComparison.Ordinal);
+        Assert.Contains("_hoverBrush", src, StringComparison.Ordinal);
+    }
 }

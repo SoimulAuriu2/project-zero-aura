@@ -852,6 +852,7 @@ public sealed class PersonalizationViewModel : ObservableObject
             {
                 OnPropertyChanged(nameof(IsIconTintAvailable));
                 OnPropertyChanged(nameof(IconPreviewModeCaption));
+                OnPropertyChanged(nameof(ActiveCursorAndIconSummaryText));
                 RefreshIconPreviewGrid();
                 PersistPrefs();
             }
@@ -919,6 +920,7 @@ public sealed class PersonalizationViewModel : ObservableObject
         {
             if (SetProperty(ref _selectedCursorScheme, value))
             {
+                OnPropertyChanged(nameof(ActiveCursorAndIconSummaryText));
                 PersistPrefs();
             }
         }
@@ -967,6 +969,7 @@ public sealed class PersonalizationViewModel : ObservableObject
                         OnPropertyChanged(nameof(FloatingDockEnabled));
                         FloatingDockChanged?.Invoke(wantDock, _autoHideNativeTaskbar);
                     }
+                    OnPropertyChanged(nameof(ActiveDockSummaryText));
                     PersistPrefs();
                 }
             }
@@ -1021,6 +1024,7 @@ public sealed class PersonalizationViewModel : ObservableObject
                     }
                 }
                 FloatingDockChanged?.Invoke(value, _autoHideNativeTaskbar);
+                OnPropertyChanged(nameof(ActiveDockSummaryText));
                 PersistPrefs();
             }
         }

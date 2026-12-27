@@ -56,6 +56,8 @@ public sealed class AuraStartMenuWindow : Window
     private Color _accentColor = Color.FromRgb(0x82, 0xAC, 0xD9);
     private Color _inkPrimary = Color.FromRgb(0xF5, 0xF7, 0xFB);
     private Color _inkSecondary = Color.FromRgb(0xB4, 0xBE, 0xCE);
+    private Brush _hoverBrush = Brushes.Transparent;
+    private DateTime _lastDeactivatedUtc = DateTime.MinValue;
 
     public AuraStartMenuWindow(IList<AuraDockAppItem>? pinnedApps = null, bool reducedTransparency = false)
     {
@@ -201,6 +203,8 @@ public sealed class AuraStartMenuWindow : Window
         powerContent.Children.Add(powerGlyph);
         powerContent.Children.Add(new TextBlock { Text = "Power", FontSize = 12, FontWeight = FontWeights.Medium, Tag = "InkLabel" });
         _powerButton.Child = powerContent;
+        _powerButton.MouseEnter += (_, _) => _powerButton.Background = _hoverBrush;
+        _powerButton.MouseLeave += (_, _) => _powerButton.Background = Brushes.Transparent;
         _powerButton.MouseLeftButtonUp += (_, _) =>
         {
             var menu = BuildPowerMenu();
@@ -247,6 +251,7 @@ public sealed class AuraStartMenuWindow : Window
         PreviewKeyDown += OnPreviewKeyDown;
         Deactivated += (_, _) =>
         {
+            _lastDeactivatedUtc = DateTime.UtcNow;
             if (IsVisible) Hide();
         };
 
@@ -301,9 +306,8 @@ public sealed class AuraStartMenuWindow : Window
         foreach (TextBlock tb in FindTagged<TextBlock>(_card, "InkLabel")) tb.Foreground = inkBrush;
         if (_powerButton.Child is StackPanel psp && psp.Children[0] is System.Windows.Shapes.Path pg) pg.Stroke = inkBrush;
 
-        var hoverBg = FrozenBrush(Color.FromArgb(_isDark ? (byte)28 : (byte)18, _isDark ? (byte)255 : (byte)15, _isDark ? (byte)255 : (byte)23, _isDark ? (byte)255 : (byte)42));
-        _powerButton.MouseEnter += (_, _) => _powerButton.Background = hoverBg;
-        _powerButton.MouseLeave += (_, _) => _powerButton.Background = Brushes.Transparent;
+        _hoverBrush = FrozenBrush(Color.FromArgb(_isDark ? (byte)28 : (byte)18, _isDark ? (byte)255 : (byte)15, _isDark ? (byte)255 : (byte)23, _isDark ? (byte)255 : (byte)42));
+        _appsList.ItemContainerStyle = BuildListItemStyle();
 
         RebuildPinnedGrid();
         RebuildFooterFolders();
@@ -314,6 +318,10 @@ public sealed class AuraStartMenuWindow : Window
         if (IsVisible)
         {
             Hide();
+            return;
+        }
+        if ((DateTime.UtcNow - _lastDeactivatedUtc).TotalMilliseconds < 240)
+        {
             return;
         }
 
@@ -594,7 +602,7 @@ public sealed class AuraStartMenuWindow : Window
         tpl.VisualTree = bd;
 
         var hover = new Trigger { Property = IsMouseOverProperty, Value = true };
-        hover.Setters.Add(new Setter(Border.BackgroundProperty, FrozenBrush(Color.FromArgb(24, 255, 255, 255)), "RowBd"));
+        hover.Setters.Add(new Setter(Border.BackgroundProperty, _hoverBrush, "RowBd"));
         tpl.Triggers.Add(hover);
 
         var sel = new Trigger { Property = ListBoxItem.IsSelectedProperty, Value = true };

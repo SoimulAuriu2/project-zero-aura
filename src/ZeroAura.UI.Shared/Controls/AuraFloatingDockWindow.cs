@@ -112,6 +112,10 @@ public sealed class AuraFloatingDockWindow : Window
 
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool IsWindow(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool IsIconic(IntPtr hWnd);
 
     [DllImport("user32.dll")]
@@ -217,9 +221,13 @@ public sealed class AuraFloatingDockWindow : Window
     private readonly Border _clockButton;
     private readonly TextBlock _clockText = new() { FontSize = 12.5, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center };
     private readonly System.Windows.Shapes.Path _trayChevron;
+    private readonly RotateTransform _trayChevronRotate = new(0);
     private readonly System.Windows.Shapes.Path _qsGlyph;
     private readonly DispatcherTimer _nativeTrayWatchTimer;
     private volatile bool _nativeTrayGuard;
+    private bool _trayOverflowOpen;
+    private bool _trayWasOpenOnMouseDown;
+    private IntPtr _shellTrayHwnd;
     private readonly TranslateTransform _entranceShift = new(0, 24);
     private readonly DispatcherTimer _refreshTimer;
     private readonly DispatcherTimer _fastEventDebounce;
@@ -246,7 +254,6 @@ public sealed class AuraFloatingDockWindow : Window
     private SolidColorBrush? _cachedAccentBrush;
 
     private static readonly int CurrentPid = Process.GetCurrentProcess().Id;
-    private static readonly SolidColorBrush HoverOverlayBrush = CreateFrozenBrush(Color.FromArgb(0x20, 0xFF, 0xFF, 0xFF));
     private static readonly SolidColorBrush DarkHoverPillBrush = CreateFrozenBrush(Color.FromArgb(0x1E, 0xFF, 0xFF, 0xFF));
     private static readonly SolidColorBrush LightHoverPillBrush = CreateFrozenBrush(Color.FromArgb(0x14, 0x0F, 0x17, 0x2A));
     private static readonly SolidColorBrush DarkDefaultDotBrush = CreateFrozenBrush(Color.FromRgb(0x82, 0xAC, 0xD9));
@@ -343,9 +350,13 @@ public sealed class AuraFloatingDockWindow : Window
             Height = 8,
             Stretch = Stretch.Uniform,
             HorizontalAlignment = HorizontalAlignment.Center,
-            VerticalAlignment = VerticalAlignment.Center
+            VerticalAlignment = VerticalAlignment.Center,
+            RenderTransformOrigin = new Point(0.5, 0.5),
+            RenderTransform = _trayChevronRotate
         };
         _trayButton = MakeCompactTrayIconButton(_trayChevron, "Show hidden icons (Windows tray)", isDark: true);
+        _trayButton.MouseEnter += (_, _) => _trayButton.Background = _isDark ? DarkHoverPillBrush : LightHoverPillBrush;
+        _trayButton.MouseLeave += (_, _) => _trayButton.Background = _trayOverflowOpen ? (_isDark ? DarkHoverPillBrush : LightHoverPillBrush) : Brushes.Transparent;
 
         _qsGlyph = new System.Windows.Shapes.Path
         {
@@ -360,6 +371,8 @@ public sealed class AuraFloatingDockWindow : Window
             VerticalAlignment = VerticalAlignment.Center
         };
         _quickSettingsButton = MakeCompactTrayIconButton(_qsGlyph, "Quick settings (Win+A)", isDark: true);
+        _quickSettingsButton.MouseEnter += (_, _) => _quickSettingsButton.Background = _isDark ? DarkHoverPillBrush : LightHoverPillBrush;
+        _quickSettingsButton.MouseLeave += (_, _) => _quickSettingsButton.Background = Brushes.Transparent;
         _quickSettingsButton.MouseLeftButtonUp += (_, _) => SendWinChord(VkA);
 
         _clockButton = new Border
@@ -375,17 +388,17 @@ public sealed class AuraFloatingDockWindow : Window
         _clockButton.ToolTip = MakeCustomToolTip("Notifications & calendar (Win+N)", true);
         ToolTipService.SetInitialShowDelay(_clockButton, 180);
         ToolTipService.SetBetweenShowDelay(_clockButton, 0);
-        _clockButton.MouseEnter += (_, _) => _clockButton.Background = new SolidColorBrush(Color.FromArgb(_isDark ? (byte)0x1E : (byte)0x14, _isDark ? (byte)255 : (byte)15, _isDark ? (byte)255 : (byte)23, _isDark ? (byte)255 : (byte)42));
+        _clockButton.MouseEnter += (_, _) => _clockButton.Background = _isDark ? DarkHoverPillBrush : LightHoverPillBrush;
         _clockButton.MouseLeave += (_, _) => _clockButton.Background = Brushes.Transparent;
         _clockButton.MouseLeftButtonUp += (_, _) => SendWinChord(VkN);
 
         _trayPanel.Children.Add(_trayButton);
         _trayPanel.Children.Add(_quickSettingsButton);
 
-        _nativeTrayWatchTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(180) };
+        _nativeTrayWatchTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(120) };
         _nativeTrayWatchTimer.Tick += (_, _) =>
         {
-            if (!_nativeTrayGuard)
+            if (!_trayOverflowOpen && !_nativeTrayGuard)
             {
                 _nativeTrayWatchTimer.Stop();
                 return;
@@ -393,12 +406,20 @@ public sealed class AuraFloatingDockWindow : Window
             if (!NativeWindowsTrayHelper.IsOverflowVisible())
             {
                 _nativeTrayWatchTimer.Stop();
-                _nativeTrayGuard = false;
-                if (_replacingNativeTaskbar) EnforceNativeTaskbarHidden();
+                SetTrayChevronState(false);
+                if (_nativeTrayGuard)
+                {
+                    _nativeTrayGuard = false;
+                    if (_replacingNativeTaskbar) EnforceNativeTaskbarHidden();
+                }
             }
         };
 
-        _trayButton.MouseLeftButtonUp += (_, _) => OpenNativeWindowsTrayOverflow();
+        _trayButton.PreviewMouseLeftButtonDown += (_, _) =>
+        {
+            _trayWasOpenOnMouseDown = _trayOverflowOpen || NativeWindowsTrayHelper.IsOverflowVisible();
+        };
+        _trayButton.MouseLeftButtonUp += (_, _) => OpenNativeWindowsTrayOverflow(_trayWasOpenOnMouseDown);
 
         _iconRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         _iconRow.Children.Add(_pinnedPanel);
@@ -539,7 +560,33 @@ public sealed class AuraFloatingDockWindow : Window
         _winEventProc = null;
     }
 
-    private void OpenNativeWindowsTrayOverflow()
+    private void SetTrayChevronState(bool isOpen)
+    {
+        if (_trayOverflowOpen == isOpen) return;
+        _trayOverflowOpen = isOpen;
+
+        double targetAngle = isOpen ? 180.0 : 0.0;
+        if (AuraMotion.ShouldReduceMotion)
+        {
+            _trayChevronRotate.BeginAnimation(RotateTransform.AngleProperty, null);
+            _trayChevronRotate.Angle = targetAngle;
+        }
+        else
+        {
+            _trayChevronRotate.BeginAnimation(
+                RotateTransform.AngleProperty,
+                new DoubleAnimation(targetAngle, TimeSpan.FromMilliseconds(160))
+                {
+                    EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
+                });
+        }
+
+        _trayButton.Background = isOpen ? (_isDark ? DarkHoverPillBrush : LightHoverPillBrush) : Brushes.Transparent;
+        if (isOpen) _nativeTrayWatchTimer.Start();
+        else _nativeTrayWatchTimer.Stop();
+    }
+
+    private void OpenNativeWindowsTrayOverflow(bool wasAlreadyOpen)
     {
         Point chevronCenterPx = new(SystemParameters.PrimaryScreenWidth * 0.5, SystemParameters.PrimaryScreenHeight - 40);
         int dockTopPx = (int)Math.Round(SystemParameters.PrimaryScreenHeight - 72);
@@ -560,14 +607,14 @@ public sealed class AuraFloatingDockWindow : Window
             chevronCenterPx,
             dockTopPx,
             _replacingNativeTaskbar,
+            wasAlreadyOpen,
             guard =>
             {
                 _nativeTrayGuard = guard;
-                Dispatcher.BeginInvoke(new Action(() =>
-                {
-                    if (guard) _nativeTrayWatchTimer.Start();
-                    else _nativeTrayWatchTimer.Stop();
-                }));
+            },
+            isOpen =>
+            {
+                Dispatcher.BeginInvoke(new Action(() => SetTrayChevronState(isOpen)));
             });
     }
 
@@ -575,6 +622,34 @@ public sealed class AuraFloatingDockWindow : Window
     {
         // Strict filter before marshaling to UI Dispatcher (saves idle CPU on noisy shell events).
         if (idObject != 0 || idChild != 0 || hwnd == IntPtr.Zero || hwnd == _selfHwnd) return;
+
+        // Instant re-hide if Explorer tries to pop Shell_TrayWnd or Shell_SecondaryTrayWnd back up while Dock replaces it.
+        if (_replacingNativeTaskbar && !_nativeTrayGuard && (eventType == EventObjectShow || eventType == EventSystemForeground))
+        {
+            if (_shellTrayHwnd == IntPtr.Zero || !IsWindow(_shellTrayHwnd))
+            {
+                _shellTrayHwnd = FindWindowW("Shell_TrayWnd", null);
+            }
+
+            bool isNativeTaskbar = hwnd == _shellTrayHwnd;
+            if (!isNativeTaskbar)
+            {
+                var clsSb = new StringBuilder(32);
+                if (GetClassNameW(hwnd, clsSb, clsSb.Capacity) > 0)
+                {
+                    string c = clsSb.ToString();
+                    isNativeTaskbar = string.Equals(c, "Shell_TrayWnd", StringComparison.Ordinal) ||
+                                      string.Equals(c, "Shell_SecondaryTrayWnd", StringComparison.Ordinal);
+                }
+            }
+
+            if (isNativeTaskbar)
+            {
+                ShowWindow(hwnd, SwHide);
+                return;
+            }
+        }
+
         Dispatcher.BeginInvoke(new Action(() =>
         {
             _fastEventDebounce.Stop();
@@ -644,8 +719,6 @@ public sealed class AuraFloatingDockWindow : Window
         btn.ToolTip = MakeCustomToolTip(tooltip, isDark);
         ToolTipService.SetInitialShowDelay(btn, 180);
         ToolTipService.SetBetweenShowDelay(btn, 0);
-        btn.MouseEnter += (_, _) => btn.Background = HoverOverlayBrush;
-        btn.MouseLeave += (_, _) => btn.Background = Brushes.Transparent;
         return btn;
     }
 

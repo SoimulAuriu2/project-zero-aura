@@ -10,12 +10,17 @@ namespace ZeroAura.UI.Shared.Helpers;
 /// <summary>
 /// Opens and positions the exact native Windows 11 system tray overflow window
 /// (TopLevelWindowForOverflowXamlIsland) right above the Floating Dock chevron.
-/// Zero background process scraping, zero low-level mouse hooks, zero UI-thread stalls.
+/// Fast path shows the existing overflow directly without EVER touching Shell_TrayWnd
+/// (eliminating the white taskbar flash). Cold-start bootstrap makes Shell_TrayWnd
+/// temporarily layered/transparent (alpha=0) and always restores its original style in finally.
 /// </summary>
 public static class NativeWindowsTrayHelper
 {
     private const string OverflowClassWin11 = "TopLevelWindowForOverflowXamlIsland";
     private const string OverflowClassLegacy = "NotifyIconOverflowWindow";
+    private const int GwlExStyle = -20;
+    private const long WsExLayered = 0x00080000L;
+    private const uint LwaAlpha = 0x02;
     private const int SwHide = 0;
     private const int SwShowNoActivate = 4;
     private const int SwShow = 5;
@@ -39,6 +44,15 @@ public static class NativeWindowsTrayHelper
 
     [StructLayout(LayoutKind.Sequential)]
     private struct NativeRect { public int Left; public int Top; public int Right; public int Bottom; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MonitorInfo
+    {
+        public int cbSize;
+        public NativeRect rcMonitor;
+        public NativeRect rcWork;
+        public uint dwFlags;
+    }
 
     [StructLayout(LayoutKind.Sequential)]
     private struct AppBarData
@@ -112,11 +126,25 @@ public static class NativeWindowsTrayHelper
 
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetForegroundWindow(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int x, int y, int cx, int cy, uint uFlags);
 
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool GetWindowRect(IntPtr hWnd, out NativeRect lpRect);
+
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")]
+    private static extern IntPtr GetWindowLongPtr64(IntPtr hWnd, int nIndex);
+
+    [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")]
+    private static extern IntPtr SetWindowLongPtr64(IntPtr hWnd, int nIndex, IntPtr dwNewLong);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetLayeredWindowAttributes(IntPtr hWnd, uint crKey, byte bAlpha, uint dwFlags);
 
     [DllImport("user32.dll")]
     private static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint dwFlags);
@@ -124,15 +152,6 @@ public static class NativeWindowsTrayHelper
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool GetMonitorInfoW(IntPtr hMonitor, ref MonitorInfo lpmi);
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct MonitorInfo
-    {
-        public int cbSize;
-        public NativeRect rcMonitor;
-        public NativeRect rcWork;
-        public uint dwFlags;
-    }
 
     [DllImport("user32.dll", SetLastError = true)]
     private static extern uint SendInput(uint nInputs, Input[] pInputs, int cbSize);
@@ -214,13 +233,17 @@ public static class NativeWindowsTrayHelper
 
     /// <summary>
     /// Toggles the real Windows 11 system tray overflow flyout off the UI thread.
-    /// Repositions the flyout directly above the dock chevron while keeping Shell_TrayWnd hidden.
+    /// Zero-flash fast path shows existing TopLevelWindowForOverflowXamlIsland directly
+    /// without ever showing Shell_TrayWnd. Cold-start bootstrap keeps Shell_TrayWnd
+    /// layered at alpha=0 and always restores its original extended style in finally.
     /// </summary>
     public static Task ToggleOverflowAsync(
         Point chevronCenterPx,
         int dockTopPx,
         bool dockHidesNativeTaskbar,
-        Action<bool> setTaskbarGuard)
+        bool wasAlreadyOpen,
+        Action<bool> setTaskbarGuard,
+        Action<bool> onStateChanged)
     {
         if (Interlocked.CompareExchange(ref _toggleInFlight, 1, 0) != 0)
         {
@@ -229,82 +252,98 @@ public static class NativeWindowsTrayHelper
 
         return Task.Run(() =>
         {
-            bool keepGuard = false;
             try
             {
                 IntPtr existingOv = FindOverflowWindow();
-                if (existingOv != IntPtr.Zero && IsWindowVisible(existingOv))
+                if (wasAlreadyOpen || (existingOv != IntPtr.Zero && IsWindowVisible(existingOv)))
                 {
-                    ShowWindow(existingOv, SwHide);
-                    if (dockHidesNativeTaskbar)
-                    {
-                        HideShellTrayOnly();
-                    }
+                    if (existingOv != IntPtr.Zero) ShowWindow(existingOv, SwHide);
+                    onStateChanged(false);
                     return;
                 }
 
+                // FAST PATH (99.9% of clicks): Show existing overflow directly — ZERO touch on Shell_TrayWnd, ZERO white flash!
+                if (existingOv != IntPtr.Zero)
+                {
+                    PositionOverflowAboveChevron(existingOv, chevronCenterPx, dockTopPx);
+                    ShowWindow(existingOv, SwShow);
+                    SetWindowPos(existingOv, HwndTopmost, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpShowWindow);
+                    SetForegroundWindow(existingOv);
+                    if (IsWindowVisible(existingOv))
+                    {
+                        onStateChanged(true);
+                        return;
+                    }
+                }
+
+                // COLD-START PATH: Only on very first click after boot before Explorer creates the overflow XAML island.
                 IntPtr shellTray = FindWindowW("Shell_TrayWnd", null);
                 bool wasHidden = shellTray != IntPtr.Zero && !IsWindowVisible(shellTray);
+                IntPtr origEx = IntPtr.Zero;
+                bool madeLayered = false;
 
                 if (wasHidden)
                 {
                     setTaskbarGuard(true);
-                    keepGuard = true;
-                    ShowWindow(shellTray, SwShowNoActivate);
-                    Thread.Sleep(40);
-                }
-
-                bool invoked = TryInvokeTrayChevronUia(shellTray);
-                if (!invoked)
-                {
-                    SendWinBThenEnter();
-                }
-
-                IntPtr ov = IntPtr.Zero;
-                for (int i = 0; i < 18; i++)
-                {
-                    Thread.Sleep(25);
-                    ov = FindOverflowWindow();
-                    if (ov != IntPtr.Zero && IsWindowVisible(ov)) break;
-                }
-
-                if (ov != IntPtr.Zero && IsWindowVisible(ov))
-                {
-                    if (dockHidesNativeTaskbar)
+                    origEx = GetWindowLongPtr64(shellTray, GwlExStyle);
+                    long exVal = origEx.ToInt64();
+                    if ((exVal & WsExLayered) == 0)
                     {
-                        HideShellTrayOnly();
-                        Thread.Sleep(20);
-                        // If Windows kept the overflow alive independently, position it cleanly above the dock.
-                        if (IsWindowVisible(ov))
-                        {
-                            PositionOverflowAboveChevron(ov, chevronCenterPx, dockTopPx);
-                            keepGuard = false;
-                        }
-                        else
-                        {
-                            // Fallback if a future Windows build couples overflow lifetime to Shell_TrayWnd.
-                            ShowWindow(shellTray, SwShowNoActivate);
-                            keepGuard = true;
-                        }
+                        SetWindowLongPtr64(shellTray, GwlExStyle, new IntPtr(exVal | WsExLayered));
+                        madeLayered = true;
+                    }
+                    SetLayeredWindowAttributes(shellTray, 0, 0, LwaAlpha);
+                    ShowWindow(shellTray, SwShowNoActivate);
+                    Thread.Sleep(35);
+                }
+
+                try
+                {
+                    bool invoked = TryInvokeTrayChevronUia(shellTray);
+                    if (!invoked)
+                    {
+                        SendWinBThenEnter();
+                    }
+
+                    IntPtr ov = IntPtr.Zero;
+                    for (int i = 0; i < 16; i++)
+                    {
+                        Thread.Sleep(25);
+                        ov = FindOverflowWindow();
+                        if (ov != IntPtr.Zero && IsWindowVisible(ov)) break;
+                    }
+
+                    if (ov != IntPtr.Zero && IsWindowVisible(ov))
+                    {
+                        PositionOverflowAboveChevron(ov, chevronCenterPx, dockTopPx);
+                        SetForegroundWindow(ov);
+                        onStateChanged(true);
                     }
                     else
                     {
-                        PositionOverflowAboveChevron(ov, chevronCenterPx, dockTopPx);
+                        onStateChanged(false);
                     }
                 }
-                else if (dockHidesNativeTaskbar && wasHidden)
+                finally
                 {
-                    HideShellTrayOnly();
-                    keepGuard = false;
+                    if (wasHidden)
+                    {
+                        if (dockHidesNativeTaskbar) HideShellTrayOnly();
+                        if (madeLayered)
+                        {
+                            SetWindowLongPtr64(shellTray, GwlExStyle, origEx);
+                        }
+                        setTaskbarGuard(false);
+                    }
                 }
             }
             catch
             {
-                if (dockHidesNativeTaskbar && !keepGuard) HideShellTrayOnly();
+                setTaskbarGuard(false);
+                onStateChanged(false);
             }
             finally
             {
-                if (!keepGuard) setTaskbarGuard(false);
                 Interlocked.Exchange(ref _toggleInFlight, 0);
             }
         });
@@ -341,7 +380,6 @@ public static class NativeWindowsTrayHelper
             {
                 string name = string.Empty;
                 try { name = btn.Current.Name ?? string.Empty; } catch { }
-                // Match "Show Hidden Icons" (English) or localized chevron buttons that exclude the input indicator.
                 if (name.IndexOf("Hidden", StringComparison.OrdinalIgnoreCase) >= 0 ||
                     name.IndexOf("Overflow", StringComparison.OrdinalIgnoreCase) >= 0 ||
                     name.IndexOf("Chevron", StringComparison.OrdinalIgnoreCase) >= 0 ||
@@ -355,7 +393,6 @@ public static class NativeWindowsTrayHelper
                 }
             }
 
-            // Fallback: first SystemTray.NormalButton is the overflow chevron on Windows 11.
             if (buttons.Count > 0)
             {
                 AutomationElement first = buttons[0];
