@@ -149,6 +149,12 @@ public partial class App : Application
 
         var vm = new PersonalizationViewModel(manager, catalog, sync, snapshots, logger, paths, presets, deferLists: startInTray);
         var window = new MainWindow(vm, isDemoCapture: isCapture);
+        // Written off the UI thread: the log is rewritten as a whole.
+        window.StartMenuReport = (wrong, line) => System.Threading.Tasks.Task.Run(() =>
+        {
+            if (wrong) logger.Warning("StartMenu", line);
+            else logger.Info("StartMenu", line);
+        });
 
         AuraThemeManager.ApplyTheme(
             Resources,

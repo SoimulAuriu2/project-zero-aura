@@ -28,6 +28,7 @@ public partial class MainWindow : Window
     private readonly Dictionary<string, AuraFloatingDockWindow> _secondaryDocks = new();
     private IEnumerable<AuraFloatingDockWindow> AllDocks => (_floatingDock == null ? Enumerable.Empty<AuraFloatingDockWindow>() : new[] { _floatingDock }).Concat(_secondaryDocks.Values).ToList();
     private AuraStartMenuWindow? _startMenu;
+    internal Action<bool, string>? StartMenuReport { get; set; }
     private AuraSystemTrayHost? _trayHost;
     private WindowsKeyHook? _winKeyHook;
     private bool _backgroundInitialized;
@@ -345,6 +346,7 @@ public partial class MainWindow : Window
                 NavigateTo(6, fromKeyboard: false);
             })));
         sm.ApplyThemeStyle(_vm.ReducedTransparency, _vm.SelectedFontFamily, BuildStartMenuOptions());
+        sm.Report = (wrong, line) => StartMenuReport?.Invoke(wrong, line);
         // Alt+F4 closes it for good; the next press needs a new one.
         sm.Closed += (_, _) => { if (ReferenceEquals(_startMenu, sm)) _startMenu = null; };
         sm.IsVisibleChanged += (_, _) => { foreach (var dock in AllDocks) dock.HoldOpen = sm.IsVisible && !sm.IsWarmingUp; };

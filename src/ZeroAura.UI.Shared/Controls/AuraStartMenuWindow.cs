@@ -1195,6 +1195,24 @@ public sealed class AuraStartMenuWindow : Window
 
     public bool IsWarmingUp { get; private set; }
 
+    /// <summary>Receives how each opening turned out; true when something is wrong.</summary>
+    public Action<bool, string>? Report { get; set; }
+
+    // An invisible menu raises no error, so look at it a moment after opening and write down what is there.
+    private void ReportOpening()
+    {
+        var timer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(500) };
+        timer.Tick += (_, _) =>
+        {
+            timer.Stop();
+            bool open = IsVisible && !_isClosing;
+            bool wrong = open && (_outerHost.Opacity < 0.99 || ActualWidth <= 0);
+            Report?.Invoke(wrong, FormattableString.Invariant(
+                $"{(!open ? "closed again within 0.5s" : wrong ? "NOT SHOWING" : "shown")}; opacity={_outerHost.Opacity:0.##} spring={_openSpring.Value:0.##}->{_openSpring.Target} running={_openSpring.IsRunning} active={IsActive} at={Left:0},{Top:0} size={ActualWidth:0}x{ActualHeight:0} renderTier={RenderCapability.Tier >> 16} glass={!_reducedTransparency}"));
+        };
+        timer.Start();
+    }
+
     /// <summary>Shows the menu once outside every screen, so the first real opening is as quick as the later ones.</summary>
     private void WarmUp()
     {
@@ -1291,6 +1309,7 @@ public sealed class AuraStartMenuWindow : Window
             _outerHost.CacheMode ??= new BitmapCache(_dpiScaleX);
         }
 
+        ReportOpening();
         if (!interruptingClose)
         {
             _openSpring.SnapTo(0.0);
