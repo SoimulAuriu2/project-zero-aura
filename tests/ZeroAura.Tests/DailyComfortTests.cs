@@ -130,6 +130,24 @@ public sealed class DailyComfortTests
         finally { System.Globalization.CultureInfo.CurrentCulture = before; }
     }
 
+    [Theory]
+    [InlineData(60)]
+    [InlineData(144)]
+    [InlineData(240)]
+    public void StartMenu_ArrivesQuickly_WithoutBouncing(int hz)
+    {
+        var s = new SpringState(0.0, AuraStartMenuWindow.OpenKick);
+        double peak = 0.0, arrived = 0.0;
+        for (int i = 1; i <= hz; i++)
+        {
+            s = AuraSpringMath.Step(s, 1.0, 1.0 / hz, AuraStartMenuWindow.OpenDamping, AuraStartMenuWindow.OpenResponse);
+            peak = Math.Max(peak, s.Value);
+            if (arrived == 0.0 && s.Value >= 0.996) arrived = (double)i / hz;
+        }
+        Assert.InRange(arrived, 0.1, 0.3);
+        Assert.InRange(peak, 0.996, 1.01);
+    }
+
     [Fact]
     public void HiddenErrors_AreDescribedOnce()
     {

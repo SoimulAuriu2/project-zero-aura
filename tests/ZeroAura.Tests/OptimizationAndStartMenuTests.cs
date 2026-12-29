@@ -197,7 +197,7 @@ public sealed class OptimizationAndStartMenuTests
 
         string csprojSrc = File.ReadAllText(Path.Combine(FindRepoRoot(), "src", "ZeroAura.Personalization", "ZeroAura.Personalization.csproj"));
         Assert.Contains("<AssemblyTitle>ZERO AURA</AssemblyTitle>", csprojSrc, StringComparison.Ordinal);
-        Assert.Contains("<Version>1.6.3</Version>", csprojSrc, StringComparison.Ordinal);
+        Assert.Contains("<Version>1.6.4</Version>", csprojSrc, StringComparison.Ordinal);
 
         string appCs = File.ReadAllText(Path.Combine(FindRepoRoot(), "src", "ZeroAura.Personalization", "App.xaml.cs"));
         Assert.Contains("vm.CustomStartMenuEnabled", appCs, StringComparison.Ordinal);
@@ -220,7 +220,7 @@ public sealed class OptimizationAndStartMenuTests
         string springSrc = File.ReadAllText(springPath);
         Assert.Contains("ActiveAnimators", springSrc, StringComparison.Ordinal);
         Assert.Contains("OnSharedRendering", springSrc, StringComparison.Ordinal);
-        Assert.Contains("_justStarted", springSrc, StringComparison.Ordinal);
+        Assert.Contains("_framesSinceStart", springSrc, StringComparison.Ordinal);
 
         string dockPath = Path.Combine(FindRepoRoot(), "src", "ZeroAura.UI.Shared", "Controls", "AuraFloatingDockWindow.cs");
         string dockSrc = File.ReadAllText(dockPath);

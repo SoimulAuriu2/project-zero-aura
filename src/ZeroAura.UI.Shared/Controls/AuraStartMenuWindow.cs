@@ -90,8 +90,14 @@ public sealed class AuraStartMenuWindow : Window
     // caret blink. Clipped to the outside so the see-through glass never shows it.
     private readonly Border _shadowCaster = new() { CornerRadius = new CornerRadius(CornerRadiusPx), Background = Brushes.Black };
     private readonly Grid _shadowHost = new() { IsHitTestVisible = false, CacheMode = new BitmapCache() };
-    private readonly TranslateTransform _openShift = new(0, 14);
-    private readonly ScaleTransform _openScale = new(0.962, 0.962);
+    public const double OpenResponse = 0.26;
+    // At this speed the stepped spring settles cleanly at 0.88; 1.0 would creep through the last pixels.
+    public const double OpenDamping = 0.88;
+    public const double OpenKick = 0.6 * 2.0 * Math.PI / OpenResponse;
+    private const double OpenRise = 22.0; // must stay inside ShadowMargin, or the window cuts the bottom edge off
+    private const double OpenShrink = 0.06;
+    private readonly TranslateTransform _openShift = new(0, OpenRise);
+    private readonly ScaleTransform _openScale = new(1.0 - OpenShrink, 1.0 - OpenShrink);
     private readonly AuraSpringAnimator _openSpring;
     private readonly AuraSpringAnimator _scrollSpring;
     private ScrollViewer? _resultsScrollViewer;
@@ -230,7 +236,7 @@ public sealed class AuraStartMenuWindow : Window
         ShowInTaskbar = false;
         Topmost = true;
 
-        _openSpring = new AuraSpringAnimator(0.0, OnOpenSpringFrame, dampingRatio: 1.0, response: 0.24, epsilon: 0.004);
+        _openSpring = new AuraSpringAnimator(0.0, OnOpenSpringFrame, dampingRatio: 1.0, response: OpenResponse, epsilon: 0.004);
         _scrollSpring = new AuraSpringAnimator(0.0, v => _resultsScrollViewer?.ScrollToVerticalOffset(v), dampingRatio: 1.0, response: 0.15, epsilon: 0.5);
 
         _idleEvictTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(30) };
@@ -1074,7 +1080,9 @@ public sealed class AuraStartMenuWindow : Window
 
     private void OnOpenSpringFrame(double progress)
     {
-        double t = Math.Max(0.0, Math.Min(1.0, progress));
+        // The last 0.4% is a quarter of a pixel; drawing it would take as long as the visible part.
+        bool arrived = !_isClosing && progress >= 0.996;
+        double t = arrived ? 1.0 : Math.Max(0.0, Math.Min(1.0, progress));
         if (AuraMotion.ShouldReduceMotion)
         {
             _openShift.Y = 0.0;
@@ -1084,11 +1092,11 @@ public sealed class AuraStartMenuWindow : Window
         }
         else
         {
-            double s = 0.962 + 0.038 * t;
+            double s = 1.0 - OpenShrink * (1.0 - t);
             _openScale.ScaleX = s;
             _openScale.ScaleY = s;
-            _openShift.Y = 14.0 * (1.0 - t);
-            _outerHost.Opacity = Math.Min(1.0, t * 1.4);
+            _openShift.Y = OpenRise * (1.0 - t);
+            _outerHost.Opacity = Math.Min(1.0, t * 1.5);
         }
 
         if (_isClosing && t <= 0.02)
@@ -1100,8 +1108,9 @@ public sealed class AuraStartMenuWindow : Window
             Hide();
             RestartIdleEvictTimer();
         }
-        else if (!_isClosing && progress >= 0.996)
+        else if (arrived)
         {
+            _openSpring.Stop();
             _outerHost.CacheMode = null;
         }
     }
@@ -1287,8 +1296,8 @@ public sealed class AuraStartMenuWindow : Window
         _ = RefreshMediaAsync();
 
         _openSpring.Configure(
-            dampingRatio: 1.0,
-            response: AuraMotion.ShouldReduceMotion ? 0.12 : 0.24,
+            dampingRatio: OpenDamping,
+            response: AuraMotion.ShouldReduceMotion ? 0.12 : OpenResponse,
             epsilon: 0.004);
         if (interruptingClose)
         {
@@ -1299,7 +1308,8 @@ public sealed class AuraStartMenuWindow : Window
             // Kick off spring on Render priority so frame-0 paint finishes before frame 1 steps.
             Dispatcher.BeginInvoke(new Action(() =>
             {
-                if (IsVisible && !_isClosing) _openSpring.SetTarget(1.0);
+                // Already moving on the first frame, so it answers the click at once and lands softly.
+                if (IsVisible && !_isClosing) _openSpring.SetTarget(1.0, injectVelocity: OpenKick);
             }), DispatcherPriority.Render);
         }
     }

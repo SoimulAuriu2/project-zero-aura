@@ -2,6 +2,11 @@
 
 All notable changes to **ZERO AURA** are documented in this file. Every released version is listed individually from newest to oldest.
 
+## [1.6.4] - 2026-12-29
+
+### Changed
+- The Start menu rises further, starts moving at once and lands softly, in about a quarter less time and without slow or uneven frames.
+
 ## [1.6.3] - 2026-12-29
 
 ### Added
