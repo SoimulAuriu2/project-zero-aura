@@ -26,7 +26,8 @@ public sealed class WindowsKeyHook : IDisposable
     private const uint LlkhfInjected = 0x10;
     private const uint InputKeyboard = 1;
     private const uint KeyEventFKeyUp = 0x0002;
-    private const long TriggerDebounceTicks = 180 * TimeSpan.TicksPerMillisecond;
+    // Only a worn key switch repeats this fast; people tapping quickly manage about 80 ms.
+    private const long TriggerDebounceTicks = 40 * TimeSpan.TicksPerMillisecond;
 
     private delegate IntPtr LowLevelKeyboardProc(int nCode, IntPtr wParam, IntPtr lParam);
 
@@ -93,6 +94,7 @@ public sealed class WindowsKeyHook : IDisposable
 
     private readonly Action _onWinKeyTap;
     private readonly Func<bool>? _shouldSkip;
+    private readonly Action? _onWinKeyDown;
     private readonly LowLevelKeyboardProc _proc;
     private IntPtr _hookId;
     private bool _winDown;
@@ -101,10 +103,11 @@ public sealed class WindowsKeyHook : IDisposable
     private bool _disposed;
     private Dispatcher? _hookDispatcher;
 
-    public WindowsKeyHook(Action onWinKeyTap, Func<bool>? shouldSkip = null)
+    public WindowsKeyHook(Action onWinKeyTap, Func<bool>? shouldSkip = null, Action? onWinKeyDown = null)
     {
         _onWinKeyTap = onWinKeyTap ?? throw new ArgumentNullException(nameof(onWinKeyTap));
         _shouldSkip = shouldSkip;
+        _onWinKeyDown = onWinKeyDown;
         _proc = HookCallback;
 
         // Windows silently removes a low-level hook whose thread answers too slowly, so it must not share the UI thread.
@@ -183,6 +186,7 @@ public sealed class WindowsKeyHook : IDisposable
                         {
                             _winDown = true;
                             _comboUsed = _shouldSkip?.Invoke() == true;
+                            if (!_comboUsed) _onWinKeyDown?.Invoke();
                         }
                     }
                     else if (isKeyUp)

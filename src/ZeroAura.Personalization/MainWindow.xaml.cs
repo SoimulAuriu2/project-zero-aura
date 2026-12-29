@@ -296,7 +296,8 @@ public partial class MainWindow : Window
             {
                 _winKeyHook = new WindowsKeyHook(
                     onWinKeyTap: () => Dispatcher.BeginInvoke(new Action(() => ToggleCustomStartMenu()), DispatcherPriority.Send),
-                    shouldSkip: () => _vm.AutoPauseInGames && DesktopOcclusionMonitor.IsFullscreenAppOrGameActive());
+                    shouldSkip: () => _vm.AutoPauseInGames && DesktopOcclusionMonitor.IsFullscreenAppOrGameActive(),
+                    onWinKeyDown: () => Dispatcher.BeginInvoke(new Action(() => _startMenu?.PrepareToOpen(StartMenuAnchor())), DispatcherPriority.Send));
             }
             EnsureStartMenuPrewarmed();
         }
@@ -357,7 +358,7 @@ public partial class MainWindow : Window
 
     private void PreviewStartMenu_Click(object sender, RoutedEventArgs e)
     {
-        ToggleCustomStartMenu();
+        ToggleCustomStartMenu(DateTime.UtcNow);
     }
 
     private void OnDockStartClick(AuraFloatingDockWindow? dock) => ToggleCustomStartMenu(dock?.StartPressedUtc, ReferenceEquals(dock, _floatingDock) ? null : dock?.Screen);
@@ -368,7 +369,7 @@ public partial class MainWindow : Window
         {
             _startMenu = CreateStartMenuWindow();
         }
-        else
+        else if (!_startMenu.IsVisible || _startMenu.IsWarmingUp) // restyling a moving menu would make it stutter
         {
             _startMenu.ApplyThemeStyle(_vm.ReducedTransparency, _vm.SelectedFontFamily, BuildStartMenuOptions());
         }
@@ -381,13 +382,14 @@ public partial class MainWindow : Window
             return;
         }
 
-        double anchorBottom = (_vm.FloatingDockEnabled && _vm.AutoHideNativeTaskbar)
-            ? SystemParameters.PrimaryScreenHeight - 78.0
-            : (_vm.FloatingDockEnabled
-                ? SystemParameters.WorkArea.Bottom - 74.0
-                : SystemParameters.WorkArea.Bottom - 10.0);
-        _startMenu.ToggleNearBottomCenter(anchorBottom, pressedUtc);
+        _startMenu.ToggleNearBottomCenter(StartMenuAnchor(), pressedUtc);
     }
+
+    private double StartMenuAnchor() => (_vm.FloatingDockEnabled && _vm.AutoHideNativeTaskbar)
+        ? SystemParameters.PrimaryScreenHeight - 78.0
+        : (_vm.FloatingDockEnabled
+            ? SystemParameters.WorkArea.Bottom - 74.0
+            : SystemParameters.WorkArea.Bottom - 10.0);
 
     private void CloseStartMenu()
     {

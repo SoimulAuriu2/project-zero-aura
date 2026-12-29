@@ -149,6 +149,30 @@ public sealed class DailyComfortTests
     }
 
     [Fact]
+    public void SoftBlur_SpreadsLight_AndKeepsFlatColors()
+    {
+        const int w = 60, h = 40;
+        var px = Enumerable.Repeat((byte)90, w * h * 4).ToArray();
+        System.Windows.Media.Imaging.BitmapSource Pic() => System.Windows.Media.Imaging.BitmapSource.Create(w, h, 96, 96, System.Windows.Media.PixelFormats.Bgr32, null, px, w * 4);
+        byte At(System.Windows.Media.Imaging.BitmapSource b, int x, int y)
+        {
+            var o = new byte[4];
+            b.CopyPixels(new System.Windows.Int32Rect(x, y, 1, 1), o, 4, 0);
+            return o[1];
+        }
+
+        var flat = SoftBlur.Apply(Pic(), 10);
+        Assert.Equal(90, At(flat, 0, 0));
+        Assert.Equal(90, At(flat, w - 1, h - 1));
+
+        for (int y = 18; y < 22; y++) for (int x = 28; x < 32; x++) px[(y * w + x) * 4 + 1] = 250;
+        var soft = SoftBlur.Apply(Pic(), 10);
+        Assert.InRange(At(soft, 30, 20), 95, 200);
+        Assert.InRange(At(soft, 34, 20), 91, 199);
+        Assert.Equal(90, At(soft, 5, 5));
+    }
+
+    [Fact]
     public void HiddenErrors_AreDescribedOnce()
     {
         static string? Hit(Exception ex) => HandledErrorLog.Describe(ex, new System.Diagnostics.StackTrace());

@@ -6,6 +6,10 @@ All notable changes to **ZERO AURA** are documented in this file. Every released
 
 ### Changed
 - The Start menu rises further, starts moving at once and lands softly, in about a quarter less time and without slow or uneven frames.
+- The glass behind the Start menu is prepared while the Windows key is still down, so the menu starts moving sooner. The first opening after starting the app is quicker too.
+
+### Fixed
+- Pressing the Windows key or the dock's Start button quickly several times ignored some presses. Every press now counts, and one during the animation turns it around.
 
 ## [1.6.3] - 2026-12-29
 

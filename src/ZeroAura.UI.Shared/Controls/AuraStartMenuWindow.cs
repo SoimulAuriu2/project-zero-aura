@@ -861,9 +861,11 @@ public sealed class AuraStartMenuWindow : Window
         PreviewKeyDown += OnPreviewKeyDown;
         Deactivated += (_, _) =>
         {
-            _lastDeactivatedUtc = DateTime.UtcNow;
             HidePowerConfirm();
-            if (IsVisible && !_isClosing) DismissAnimated();
+            // Hiding the menu ourselves also ends up here and must not block the next press.
+            if (!IsVisible || _isClosing) return;
+            _lastDeactivatedUtc = DateTime.UtcNow;
+            DismissAnimated();
         };
 
         ApplyThemeStyle(_reducedTransparency, options: _options);
@@ -1105,6 +1107,7 @@ public sealed class AuraStartMenuWindow : Window
             _openSpring.Stop();
             _outerHost.CacheMode = null;
             _backdropImage.Source = null;
+            _hiddenUtc = DateTime.UtcNow;
             Hide();
             RestartIdleEvictTimer();
         }
@@ -1135,6 +1138,7 @@ public sealed class AuraStartMenuWindow : Window
         _openSpring.Stop();
         _outerHost.CacheMode = null;
         _backdropImage.Source = null;
+        _hiddenUtc = DateTime.UtcNow;
         Hide();
         RestartIdleEvictTimer();
     }
@@ -1151,25 +1155,49 @@ public sealed class AuraStartMenuWindow : Window
         foreach (var f in _userFiles) f.UnloadIcon();
         _mediaArtImage.Source = null;
         _lastMediaTrackKey = string.Empty;
+        _glass = null;
     }
 
-    /// <summary>Blurs the small screenshot once, so nothing has to blur it again while the menu is open.</summary>
-    private static BitmapSource? Blur(BitmapSource? shot, double shownWidth)
+    private Task<BitmapSource?>? _glass;
+    private Int32Rect _glassArea;
+    private DateTime _glassUtc, _hiddenUtc;
+
+    /// <summary>Photographs and blurs what is behind the menu, away from the UI thread.</summary>
+    private void CaptureGlass(Int32Rect area)
     {
-        if (shot == null) return null;
-        var image = new Image
+        double radius = SharedGlassBlur.Radius / (_menuWidth + 48.0);
+        _glassArea = area;
+        _glassUtc = DateTime.UtcNow;
+        _glass = Task.Run(() =>
         {
-            Source = shot,
-            Stretch = Stretch.Fill,
-            Effect = new BlurEffect { Radius = SharedGlassBlur.Radius * shot.PixelWidth / shownWidth, KernelType = KernelType.Gaussian }
-        };
-        var area = new Rect(0, 0, shot.PixelWidth, shot.PixelHeight);
-        image.Measure(area.Size);
-        image.Arrange(area);
-        var done = new RenderTargetBitmap(shot.PixelWidth, shot.PixelHeight, 96, 96, PixelFormats.Pbgra32);
-        done.Render(image);
-        done.Freeze();
-        return done;
+            var shot = AuraGlassBackdrop.CaptureLiveGlassBackdrop(area.X, area.Y, area.Width, area.Height);
+            return shot == null ? null : (BitmapSource?)SoftBlur.Apply(shot, radius * shot.PixelWidth);
+        });
+    }
+
+    /// <summary>Called when the Windows key goes down, so the glass is ready by the time it is released.</summary>
+    public void PrepareToOpen(double anchorBottomDip)
+    {
+        // Right after closing, the last frame of the menu may still be on screen; the glass from before is better.
+        if (IsVisible || _reducedTransparency || (DateTime.UtcNow - _hiddenUtc).TotalMilliseconds < 200) return;
+        CaptureGlass(Place(anchorBottomDip, null));
+    }
+
+    /// <summary>Moves the window to its place and returns the area behind it in pixels.</summary>
+    private Int32Rect Place(double anchorBottomDip, Rect? workArea)
+    {
+        var work = workArea ?? SystemParameters.WorkArea;
+        Left = work.Left + (work.Width - _menuWidth) * 0.5 - ShadowMargin;
+        Top = Math.Max(work.Top + 10, anchorBottomDip - _menuHeight - 12) - ShadowMargin;
+
+        var dpi = VisualTreeHelper.GetDpi(this);
+        _dpiScaleX = dpi.DpiScaleX > 0 ? dpi.DpiScaleX : 1.0;
+        _dpiScaleY = dpi.DpiScaleY > 0 ? dpi.DpiScaleY : 1.0;
+        return new Int32Rect(
+            (int)Math.Round((Left + ShadowMargin - 24.0) * _dpiScaleX),
+            (int)Math.Round((Top + ShadowMargin - 24.0) * _dpiScaleY),
+            (int)Math.Round((_menuWidth + 48.0) * _dpiScaleX),
+            (int)Math.Round((_menuHeight + 48.0) * _dpiScaleY));
     }
 
     public bool IsWarmingUp { get; private set; }
@@ -1180,25 +1208,31 @@ public sealed class AuraStartMenuWindow : Window
         if (IsVisible || new WindowInteropHelper(this).Handle != IntPtr.Zero) return;
         IsWarmingUp = true;
         ShowActivated = false;
+        if (!_reducedTransparency) CaptureGlass(Place(SystemParameters.WorkArea.Bottom, null));
+        _outerHost.CacheMode = new BitmapCache(_dpiScaleX);
+        OnOpenSpringFrame(0.5); // an invisible menu would skip the drawing this is for
         Left = SystemParameters.VirtualScreenLeft - Width - 200.0;
         Top = SystemParameters.VirtualScreenTop - Height - 200.0;
         Show();
-        Dispatcher.BeginInvoke(new Action(() =>
+        var timer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(150) };
+        timer.Tick += (_, _) =>
         {
+            timer.Stop();
             // Opened for real meanwhile.
             if (!IsWarmingUp) return;
-            Hide();
+            HideImmediate();
             IsWarmingUp = false;
             ShowActivated = true;
-            RestartIdleEvictTimer();
-        }), DispatcherPriority.ApplicationIdle);
+        };
+        timer.Start();
     }
 
     /// <param name="pressedUtc">When the button behind this call was pressed. Pressing it takes focus, which already closes an open menu.</param>
     public void ToggleNearBottomCenter(double anchorBottomDip, DateTime? pressedUtc = null, Rect? workArea = null)
     {
-        if (pressedUtc is DateTime pressed && pressed >= _lastDeactivatedUtc && (pressed - _lastDeactivatedUtc).TotalMilliseconds < 150)
+        if (pressedUtc is DateTime pressed && pressed >= _lastDeactivatedUtc && (pressed - _lastDeactivatedUtc).TotalMilliseconds < 200)
         {
+            _lastDeactivatedUtc = DateTime.MinValue; // only this press closed it; the next one opens it again
             return;
         }
         if (IsWarmingUp)
@@ -1210,10 +1244,6 @@ public sealed class AuraStartMenuWindow : Window
         if (IsVisible && !_isClosing)
         {
             DismissAnimated();
-            return;
-        }
-        if (!_isClosing && (DateTime.UtcNow - _lastDeactivatedUtc).TotalMilliseconds < 200)
-        {
             return;
         }
 
@@ -1246,21 +1276,14 @@ public sealed class AuraStartMenuWindow : Window
         if (needPills) RebuildCategoryPills();
         if (_defaultRightView.Visibility != Visibility.Visible) UpdateRightPaneView();
 
-        var work = workArea ?? SystemParameters.WorkArea;
-        Left = work.Left + (work.Width - _menuWidth) * 0.5 - ShadowMargin;
-        Top = Math.Max(work.Top + 10, anchorBottomDip - _menuHeight - 12) - ShadowMargin;
-
-        var dpi = VisualTreeHelper.GetDpi(this);
-        _dpiScaleX = dpi.DpiScaleX > 0 ? dpi.DpiScaleX : 1.0;
-        _dpiScaleY = dpi.DpiScaleY > 0 ? dpi.DpiScaleY : 1.0;
+        var area = Place(anchorBottomDip, workArea);
 
         if (!interruptingClose && !_reducedTransparency)
         {
-            int sx = (int)Math.Round((Left + ShadowMargin - 24.0) * _dpiScaleX);
-            int sy = (int)Math.Round((Top + ShadowMargin - 24.0) * _dpiScaleY);
-            int sw = (int)Math.Round((_menuWidth + 48.0) * _dpiScaleX);
-            int sh = (int)Math.Round((_menuHeight + 48.0) * _dpiScaleY);
-            _backdropImage.Source = Blur(AuraGlassBackdrop.CaptureLiveGlassBackdrop(sx, sy, sw, sh), _menuWidth + 48.0);
+            // Tapping quickly reuses the glass for longer: a new photo would hold up the menu and catch its own last frame.
+            double keep = (DateTime.UtcNow - _hiddenUtc).TotalMilliseconds < 300 ? 10.0 : 1.0;
+            if (_glass == null || _glassArea != area || (DateTime.UtcNow - _glassUtc).TotalSeconds > keep) CaptureGlass(area);
+            _backdropImage.Source = _glass!.GetAwaiter().GetResult();
             _backdropImage.Visibility = _backdropImage.Source != null ? Visibility.Visible : Visibility.Collapsed;
             if (FitTintToBackdrop()) ApplyThemeStyle(_reducedTransparency);
         }
