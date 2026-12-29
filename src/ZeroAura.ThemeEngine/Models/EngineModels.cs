@@ -34,6 +34,13 @@ public sealed class ThemeApplyOptions
     public string? CursorSchemeOverride { get; set; }
     public string? FontFamilyOverride { get; set; }
     public bool DryRun { get; set; }
+
+    /// <summary>Name shown in the restore list; made from the options when empty.</summary>
+    public string? Description { get; set; }
+    /// <summary>Settings before the change, for callers that save their new choices before applying them.</summary>
+    public AuraUserState? PreviousState { get; set; }
+    /// <summary>The change also replaced widgets and dock.</summary>
+    public bool ChangesLayout { get; set; }
 }
 
 public sealed class ThemeApplyProgress
@@ -194,6 +201,13 @@ public sealed class AuraUserState
 
     [DataMember(Name = "startMenuShowAllApps", Order = 32)]
     public bool? StartMenuShowAllApps { get; set; }
+
+    /// <summary>The page ZERO AURA was on last, so it opens there again.</summary>
+    [DataMember(Name = "lastPage", Order = 33)]
+    public int LastPage { get; set; }
+
+    [DataMember(Name = "dockHideWhenCovered", Order = 34)]
+    public bool? DockHideWhenCovered { get; set; }
 }
 
 public sealed class ThemeDiscoveryItem

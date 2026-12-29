@@ -1,5 +1,8 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using System.Threading;
+using System.Windows.Threading;
+using Microsoft.Win32;
 
 namespace ZeroAura.UI.Shared.Helpers;
 
@@ -96,6 +99,7 @@ public sealed class WindowsKeyHook : IDisposable
     private bool _comboUsed;
     private long _lastTriggerTicks;
     private bool _disposed;
+    private Dispatcher? _hookDispatcher;
 
     public WindowsKeyHook(Action onWinKeyTap, Func<bool>? shouldSkip = null)
     {
@@ -103,6 +107,40 @@ public sealed class WindowsKeyHook : IDisposable
         _shouldSkip = shouldSkip;
         _proc = HookCallback;
 
+        // Windows silently removes a low-level hook whose thread answers too slowly, so it must not share the UI thread.
+        using var ready = new ManualResetEventSlim();
+        var thread = new Thread(() =>
+        {
+            InstallHook();
+            if (IsInstalled) _hookDispatcher = Dispatcher.CurrentDispatcher;
+            ready.Set();
+            if (_hookDispatcher == null) return;
+            Dispatcher.Run();
+            try { UnhookWindowsHookEx(_hookId); } catch { }
+            _hookId = IntPtr.Zero;
+        })
+        {
+            IsBackground = true,
+            Name = "ZeroAura Win-key hook",
+            Priority = ThreadPriority.AboveNormal
+        };
+        thread.Start();
+        ready.Wait();
+        SystemEvents.SessionSwitch += OnSessionSwitch;
+    }
+
+    /// <summary>Key releases on the lock screen never reach the hook, so a Win key tracked as held is stale.</summary>
+    private void OnSessionSwitch(object sender, SessionSwitchEventArgs e)
+    {
+        _hookDispatcher?.BeginInvoke(new Action(() =>
+        {
+            _winDown = false;
+            _comboUsed = false;
+        }));
+    }
+
+    private void InstallHook()
+    {
         try
         {
             using var proc = Process.GetCurrentProcess();
@@ -214,11 +252,8 @@ public sealed class WindowsKeyHook : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
-        if (_hookId != IntPtr.Zero)
-        {
-            try { UnhookWindowsHookEx(_hookId); } catch { }
-            _hookId = IntPtr.Zero;
-        }
+        SystemEvents.SessionSwitch -= OnSessionSwitch;
+        _hookDispatcher?.BeginInvokeShutdown(DispatcherPriority.Send);
         GC.SuppressFinalize(this);
     }
 

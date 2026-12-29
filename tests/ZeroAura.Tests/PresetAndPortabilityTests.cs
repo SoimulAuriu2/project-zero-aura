@@ -1,9 +1,11 @@
 using System.IO.Compression;
+using System.Windows;
 using ZeroAura.Core.Models;
 using ZeroAura.Tests.Fakes;
 using ZeroAura.ThemeEngine.Appliers;
 using ZeroAura.ThemeEngine.Models;
 using ZeroAura.ThemeEngine.Services;
+using ZeroAura.UI.Shared.Controls;
 
 namespace ZeroAura.Tests;
 
@@ -109,21 +111,68 @@ public sealed class PresetAndPortabilityTests
     }
 
     [Fact]
-    public void BundledCommunityPresets_AllFiveValidateCleanly()
+    public void BundledCommunityPresets_ValidateCleanly()
     {
         using var fs = new IsolatedTestFileSystem();
         string assetsRoot = ThemeManifestValidationTests.GetAssetsRoot();
         var paths = new AuraPaths(fs.DataRoot, fs.SharedLockScreenDir, fs.ProjectZeroInstallDir, fs.ProjectZeroIconsDir);
         var svc = new PresetService(paths, assetsRoot);
 
+        var catalog = new ThemeCatalogService(fs, assetsRoot, paths);
+        var wallIds = catalog.LoadWallpaperCatalog()!.Wallpapers.Select(w => w.Id).ToList();
+        var themeIds = catalog.LoadAllThemes().Themes.Select(t => t.Manifest.Id).ToList();
         var community = svc.LoadCommunityPresets();
-        Assert.True(community.Count >= 5, $"Expected >= 5 community presets, found {community.Count}.");
+        Assert.Equal(8, community.Count);
+        Assert.Equal(8, community.Select(p => p.Manifest.WallpaperId).Distinct().Count());
         foreach (var p in community)
         {
             Assert.False(string.IsNullOrWhiteSpace(p.Manifest.Name));
             Assert.NotNull(p.PreviewBytes);
             Assert.Equal("Community", p.Manifest.Source);
+
+            // Everything the preset switches to must exist in this build.
+            Assert.Contains(p.Manifest.WallpaperId, wallIds);
+            Assert.Contains(p.Manifest.ThemeId, themeIds);
+            Assert.Equal(p.Manifest.Taskbar.Style == "FloatingDock", p.Manifest.Taskbar.FloatingDockEnabled);
+            Assert.Empty(p.Manifest.Taskbar.PinnedApps); // Applying one must not replace the user's pins.
+            Assert.True(p.Manifest.Widgets.LayoutWidth > 0);
+
+            // Widgets never overlap and stay on screen, on the design screen and on smaller and larger ones.
+            foreach (var (w, h) in new[] { (1536.0, 864.0), (1280.0, 720.0), (1366.0, 768.0), (2560.0, 1440.0), (3440.0, 1440.0) })
+            {
+                var cfg = p.Manifest.Widgets.Clone();
+                AuraDesktopWidgetWindow.FitLayoutToScreen(cfg, w, h);
+                var faces = AuraDesktopWidgetWindow.ShownFaces(cfg).Select(f => f.Face).ToList();
+                Assert.NotEmpty(faces);
+                for (int i = 0; i < faces.Count; i++)
+                {
+                    Assert.True(new Rect(0, 0, w, h - 80).Contains(faces[i]), $"{p.Manifest.Id} at {w}x{h}: {faces[i]}");
+                    for (int j = i + 1; j < faces.Count; j++) Assert.False(faces[i].IntersectsWith(faces[j]), $"{p.Manifest.Id}: overlap");
+                }
+            }
+            Assert.NotNull(svc.ExtractWallpaperFromPreset(p.ArchivePath, Path.Combine(fs.DataRoot, "Walls")));
+            Assert.Equal(p.Manifest.Name, svc.CloneCommunityToPersonal(p.ArchivePath).Manifest.Name);
         }
+    }
+
+    [Fact]
+    public void ApplyingBundledWallpaper_RemembersItsCatalogPath()
+    {
+        using var fs = new IsolatedTestFileSystem();
+        var reg = new FakeRegistryStore();
+        var paths = new AuraPaths(fs.DataRoot, fs.SharedLockScreenDir, fs.ProjectZeroInstallDir, fs.ProjectZeroIconsDir);
+        var catalog = new ThemeCatalogService(fs, ThemeManifestValidationTests.GetAssetsRoot(), paths);
+        var manager = new ThemeTransactionManager(reg, fs, new FakeShellNotifier(), paths, catalog, new SnapshotRepository(fs, paths), new AuraDiagnosticsLogger(fs, paths));
+        var theme = catalog.LoadAllThemes().Themes.Single(t => t.Manifest.Id == "aura-dark").Manifest;
+        string wall = Path.Combine(catalog.AssetsRoot, "wallpapers", "4k", "aura-dark-azure-folds.png");
+
+        Assert.True(manager.ApplyTheme(theme, new ThemeApplyOptions { ApplyWallpaper = true, WallpaperPathOverride = wall }).Succeeded);
+        Assert.Equal(wall, manager.LoadUserState().ActiveWallpaperPath);
+
+        string own = Path.Combine(fs.DataRoot, "own.png");
+        File.Copy(wall, own);
+        Assert.True(manager.ApplyTheme(theme, new ThemeApplyOptions { ApplyWallpaper = true, WallpaperPathOverride = own }).Succeeded);
+        Assert.StartsWith(paths.InstalledWallpapersDir, manager.LoadUserState().ActiveWallpaperPath);
     }
 
     [Fact]

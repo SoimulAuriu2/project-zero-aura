@@ -33,9 +33,13 @@ public static class WallpaperApplier
         }
 
         fs.CreateDirectory(paths.InstalledWallpapersDir);
-        string destName = $"{manifest.Id}-wallpaper{ext}";
-        string destPath = Path.Combine(paths.InstalledWallpapersDir, destName);
-        recorder.StageFile(sourcePath, destPath);
+        // One file per image: Restore needs the previous wallpaper to still be on disk.
+        string sha = fs.ComputeSha256(sourcePath);
+        string destPath = Path.Combine(paths.InstalledWallpapersDir, $"{manifest.Id}-wallpaper-{sha.Substring(0, 16).ToLowerInvariant()}{ext}");
+        if (!fs.FileExists(destPath) || !string.Equals(fs.ComputeSha256(destPath), sha, StringComparison.OrdinalIgnoreCase))
+        {
+            recorder.StageFile(sourcePath, destPath);
+        }
 
         recorder.WriteRegistry("HKCU", DesktopKey, "WallpaperStyle", "10", "String");
         recorder.WriteRegistry("HKCU", DesktopKey, "TileWallpaper", "0", "String");

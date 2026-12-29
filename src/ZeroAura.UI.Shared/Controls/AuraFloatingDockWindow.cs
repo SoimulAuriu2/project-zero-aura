@@ -13,6 +13,7 @@ using System.Windows.Media.Effects;
 using System.Windows.Media.Imaging;
 using System.Windows.Shapes;
 using System.Windows.Threading;
+using Microsoft.Win32;
 using ZeroAura.Core.Models;
 using ZeroAura.UI.Shared.Helpers;
 
@@ -27,7 +28,7 @@ namespace ZeroAura.UI.Shared.Controls;
 /// - Frosted Tray Popover to focus/close running apps, open Quick Settings, Hidden Icons, Task Manager, or Quit
 /// - Grounded critically damped magnification with horizontal neighbor parting and live Windows pin sync
 /// </summary>
-public sealed class AuraFloatingDockWindow : Window
+public sealed partial class AuraFloatingDockWindow : Window
 {
     private const double DockCornerRadius = 20.0;
     private const double ShadowMarginLeft = 24.0;
@@ -42,6 +43,7 @@ public sealed class AuraFloatingDockWindow : Window
     private const double HoverSigma = 34.0;
     private const double HoverHitRadius = 28.0;
     private const string AppsFolderPrefix = @"shell:AppsFolder\";
+    private const string SettingsAppId = "windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel";
     private const string WindowsTerminalAumid = @"shell:AppsFolder\Microsoft.WindowsTerminal_8wekyb3d8bbwe!App";
 
     private const int GwlExStyle = -20;
@@ -173,6 +175,7 @@ public sealed class AuraFloatingDockWindow : Window
         public string Title { get; set; } = string.Empty;
         public string ExePath { get; set; } = string.Empty;
         public string ExeKey { get; set; } = string.Empty;
+        public string AppId { get; set; } = string.Empty;
         public BitmapSource? Icon { get; set; }
         public bool IsActive { get; set; }
         public int WindowCount { get; set; } = 1;
@@ -192,7 +195,6 @@ public sealed class AuraFloatingDockWindow : Window
         public string ExeKey { get; set; } = string.Empty;
         public IntPtr MatchedRunningHwnd { get; set; }
         public bool IsPinnedItem { get; set; }
-        public bool IsAlwaysActive { get; set; }
         public bool IsPressed { get; set; }
         public bool IsHovered { get; set; }
         public double LastHoverScale { get; set; } = 1.0;
@@ -236,6 +238,7 @@ public sealed class AuraFloatingDockWindow : Window
     private readonly List<IntPtr> _winEventHooks = new();
     private WinEventDelegate? _winEventProc;
     private readonly Action? _onOpenPersonalization;
+    private readonly Action? _onOpenApp;
     private readonly Action? _onRequestQuit;
     private readonly Action<List<AuraDockAppItem>>? _onPinnedAppsChanged;
     private readonly List<DockItemState> _pinnedItems = new();
@@ -244,6 +247,16 @@ public sealed class AuraFloatingDockWindow : Window
     private List<AuraDockAppItem> _pinnedApps;
     private bool _reducedTransparency;
     private bool _replacingNativeTaskbar;
+    private readonly string? _secondaryMonitor;
+
+    /// <summary>
+    /// Only the main dock hides and restores the Windows taskbars, opens the tray and follows Windows pins.
+    /// Docks on other monitors would undo its work or do it twice.
+    /// </summary>
+    private bool OwnsNativeTaskbar => _replacingNativeTaskbar && _secondaryMonitor == null;
+
+    /// <summary>The monitor this dock is on; null while that monitor is being unplugged.</summary>
+    public ScreenAreas.Area? Screen => ScreenAreas.GetAll().FirstOrDefault(a => _secondaryMonitor == null ? a.IsPrimary : a.Device == _secondaryMonitor);
     private bool _autoPauseInGames = true;
     private bool _isDark = true;
     private string _lastUnpinnedSignature = string.Empty;
@@ -254,6 +267,8 @@ public sealed class AuraFloatingDockWindow : Window
     private SolidColorBrush? _cachedAccentBrush;
 
     private static readonly int CurrentPid = Process.GetCurrentProcess().Id;
+    private readonly string _ownExeKey = GetNormalizedExeKey(TryGetProcessExePath((uint)CurrentPid));
+    private const long WsExAppWindow = 0x00040000;
     private static readonly SolidColorBrush DarkHoverPillBrush = CreateFrozenBrush(Color.FromArgb(0x1E, 0xFF, 0xFF, 0xFF));
     private static readonly SolidColorBrush LightHoverPillBrush = CreateFrozenBrush(Color.FromArgb(0x14, 0x0F, 0x17, 0x2A));
     private static readonly SolidColorBrush DarkDefaultDotBrush = CreateFrozenBrush(Color.FromRgb(0x82, 0xAC, 0xD9));
@@ -280,8 +295,13 @@ public sealed class AuraFloatingDockWindow : Window
 
     private string _lastClockText = string.Empty;
 
+    // Shortcut path -> app key. Cleared whenever the pins are rebuilt.
+    private static readonly Dictionary<string, string> ShortcutKeyCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, BitmapSource> _runningIconCache = new(StringComparer.OrdinalIgnoreCase);
     private Action? _onStartButtonClick;
+
+    /// <summary>When the Start button was last pressed, so its click can tell whether that press closed the menu.</summary>
+    public DateTime StartPressedUtc { get; private set; }
     private int _refreshTickCount;
     private static BitmapSource? _cachedAuraIcon;
     private static bool _auraIconSearched;
@@ -331,12 +351,16 @@ public sealed class AuraFloatingDockWindow : Window
         bool reducedTransparency = false,
         Action? onRequestQuit = null,
         bool autoPauseInGames = true,
-        Action? onStartButtonClick = null)
+        Action? onStartButtonClick = null,
+        string? secondaryMonitor = null,
+        Action? onOpenApp = null)
     {
+        _secondaryMonitor = secondaryMonitor;
         _pinnedApps = (pinnedApps != null && pinnedApps.Count > 0 ? pinnedApps : AuraTaskbarConfig.CreateDefaultPinnedApps())
             .Select(a => a.Clone()).ToList();
         _replacingNativeTaskbar = replacingNativeTaskbar;
         _onOpenPersonalization = onOpenPersonalization;
+        _onOpenApp = onOpenApp ?? onOpenPersonalization;
         _onPinnedAppsChanged = onPinnedAppsChanged;
         _reducedTransparency = reducedTransparency;
         _onRequestQuit = onRequestQuit;
@@ -424,7 +448,7 @@ public sealed class AuraFloatingDockWindow : Window
                 if (_nativeTrayGuard)
                 {
                     _nativeTrayGuard = false;
-                    if (_replacingNativeTaskbar) EnforceNativeTaskbarHidden();
+                    if (OwnsNativeTaskbar) EnforceNativeTaskbarHidden();
                 }
             }
         };
@@ -459,7 +483,7 @@ public sealed class AuraFloatingDockWindow : Window
         _capsule.MouseMove += OnDockMouseMove;
         _capsule.MouseLeave += OnDockMouseLeave;
 
-        Content = _outerHost;
+        Content = AddTuckAway(_outerHost);
 
         _fastEventDebounce = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(60) };
         _fastEventDebounce.Tick += (_, _) =>
@@ -496,6 +520,7 @@ public sealed class AuraFloatingDockWindow : Window
             ApplyThemeStyle(_reducedTransparency, _replacingNativeTaskbar);
             RepositionBottomCenter();
             InstallWinEventHooks();
+            SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
         };
 
         SizeChanged += (_, _) => RepositionBottomCenter();
@@ -509,10 +534,11 @@ public sealed class AuraFloatingDockWindow : Window
                 _lastClockText = nowText;
                 _clockText.Text = nowText;
             }
-            if (_replacingNativeTaskbar && !_nativeTrayGuard)
+            if (OwnsNativeTaskbar && !_nativeTrayGuard)
             {
                 EnforceNativeTaskbarHidden();
             }
+            RepositionBottomCenter();
             _refreshTickCount++;
             if (AutoPauseInGames && DesktopOcclusionMonitor.Shared.IsFullscreenActiveCached)
             {
@@ -525,7 +551,7 @@ public sealed class AuraFloatingDockWindow : Window
         {
             _lastClockText = DateTime.Now.ToString("HH:mm");
             _clockText.Text = _lastClockText;
-            if (_replacingNativeTaskbar && !_nativeTrayGuard)
+            if (OwnsNativeTaskbar && !_nativeTrayGuard)
             {
                 EnforceNativeTaskbarHidden();
             }
@@ -537,16 +563,18 @@ public sealed class AuraFloatingDockWindow : Window
 
         Closed += (_, _) =>
         {
+            SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
             _refreshTimer.Stop();
             _fastEventDebounce.Stop();
             _pinDebounceTimer.Stop();
             _nativeTrayWatchTimer.Stop();
+            StopTuckAway();
             _nativeTrayGuard = false;
             UninstallWinEventHooks();
             _pinWatcher.Dispose();
             DisposeItemStates(_pinnedItems);
             DisposeItemStates(_runningItems);
-            if (_replacingNativeTaskbar)
+            if (OwnsNativeTaskbar)
             {
                 NativeWindowsTrayHelper.RestoreNativeTaskbar();
             }
@@ -561,6 +589,7 @@ public sealed class AuraFloatingDockWindow : Window
         TryAddHook(EventSystemForeground, EventSystemForeground, flags);
         TryAddHook(EventSystemMinimizeStart, EventSystemMinimizeEnd, flags);
         TryAddHook(EventObjectCreate, EventObjectHide, flags);
+        TryAddHook(EventObjectLocationChange, EventObjectLocationChange, flags);
     }
 
     private void TryAddHook(uint min, uint max, uint flags)
@@ -642,9 +671,15 @@ public sealed class AuraFloatingDockWindow : Window
     {
         // Strict filter before marshaling to UI Dispatcher (saves idle CPU on noisy shell events).
         if (idObject != 0 || idChild != 0 || hwnd == IntPtr.Zero || hwnd == _selfHwnd) return;
+        if (eventType == EventObjectLocationChange)
+        {
+            // Very frequent while anything moves; only windows that can cover the dock matter.
+            if (_appWindows.Contains(hwnd)) CheckCoveredSoon();
+            return;
+        }
 
         // Instant re-hide if Explorer tries to pop Shell_TrayWnd or Shell_SecondaryTrayWnd back up while Dock replaces it.
-        if (_replacingNativeTaskbar && !_nativeTrayGuard && (eventType == EventObjectShow || eventType == EventSystemForeground))
+        if (OwnsNativeTaskbar && !_nativeTrayGuard && (eventType == EventObjectShow || eventType == EventSystemForeground))
         {
             if (_shellTrayHwnd == IntPtr.Zero || !IsWindow(_shellTrayHwnd))
             {
@@ -675,6 +710,13 @@ public sealed class AuraFloatingDockWindow : Window
             _fastEventDebounce.Stop();
             _fastEventDebounce.Start();
         }), DispatcherPriority.Background);
+    }
+
+    /// <summary>The window events above skip our own process, so the main window reports its changes here.</summary>
+    public void RefreshSoon()
+    {
+        _fastEventDebounce.Stop();
+        _fastEventDebounce.Start();
     }
 
     public void UpdatePinnedApps(IList<AuraDockAppItem> apps)
@@ -715,7 +757,7 @@ public sealed class AuraFloatingDockWindow : Window
         _clockButton.ToolTip = MakeCustomToolTip("Notifications & calendar (Win+N)", _isDark);
 
         _trayDivider.Visibility = _replacingNativeTaskbar ? Visibility.Visible : Visibility.Collapsed;
-        _trayPanel.Visibility = _replacingNativeTaskbar ? Visibility.Visible : Visibility.Collapsed;
+        _trayPanel.Visibility = OwnsNativeTaskbar ? Visibility.Visible : Visibility.Collapsed;
         _clockButton.Visibility = _replacingNativeTaskbar ? Visibility.Visible : Visibility.Collapsed;
 
         RepositionBottomCenter();
@@ -756,6 +798,7 @@ public sealed class AuraFloatingDockWindow : Window
 
     private void SyncWindowsTaskbarPinDelta()
     {
+        if (_secondaryMonitor != null) return;
         if (!_pinWatcher.PollChanges(out List<AuraDockAppItem> added, out List<string> removedTargets))
         {
             return;
@@ -809,6 +852,7 @@ public sealed class AuraFloatingDockWindow : Window
 
     private void PlayEntranceAnimation()
     {
+        if (_tucked) return;
         if (AuraMotion.ShouldReduceMotion)
         {
             _entranceShift.Y = 0;
@@ -823,10 +867,21 @@ public sealed class AuraFloatingDockWindow : Window
             new DoubleAnimation(0.0, 1.0, TimeSpan.FromMilliseconds(200)) { EasingFunction = ease });
     }
 
+    // Background: WPF has to receive the same display change first, or it still reports the old screen size.
+    private void OnDisplaySettingsChanged(object? sender, EventArgs e) =>
+        Dispatcher.BeginInvoke(new Action(RepositionBottomCenter), DispatcherPriority.Background);
+
     private void RepositionBottomCenter()
     {
         if (ActualWidth <= 0 || ActualHeight <= 0) return;
-        if (_replacingNativeTaskbar)
+        if (_secondaryMonitor != null)
+        {
+            if (Screen is not { } screen) return;
+            Rect area = _replacingNativeTaskbar ? screen.Bounds : screen.Work;
+            Left = area.Left + (area.Width - ActualWidth) * 0.5;
+            Top = area.Bottom - ActualHeight + ShadowMarginBottom - (_replacingNativeTaskbar ? DockBottomGap : 10.0);
+        }
+        else if (_replacingNativeTaskbar)
         {
             Left = (SystemParameters.PrimaryScreenWidth - ActualWidth) * 0.5;
             Top = SystemParameters.PrimaryScreenHeight - ActualHeight + ShadowMarginBottom - DockBottomGap;
@@ -980,6 +1035,7 @@ public sealed class AuraFloatingDockWindow : Window
             },
             isDark: _isDark, menu: MakeCustomizeMenu());
         startItem.IsPinnedItem = true;
+        startItem.Slot.PreviewMouseLeftButtonDown += (_, _) => StartPressedUtc = DateTime.UtcNow;
         _pinnedItems.Add(startItem);
         _pinnedPanel.Children.Add(startItem.Slot);
 
@@ -1022,8 +1078,7 @@ public sealed class AuraFloatingDockWindow : Window
             var unpin = new MenuItem { Header = $"Unpin {app.Name}" };
             unpin.Click += (_, _) =>
             {
-                _pinnedApps.RemoveAt(idx);
-                NotifyPinnedChanged();
+                if (_pinnedApps.Remove(app)) NotifyPinnedChanged();
             };
             menu.Items.Add(unpin);
             menu.Items.Add(new Separator());
@@ -1057,11 +1112,13 @@ public sealed class AuraFloatingDockWindow : Window
 
         if (_onOpenPersonalization != null)
         {
+            runningByExe.TryGetValue(_ownExeKey, out var ownWindow);
             var auraItem = MakeDockIconButton(
-                "ZERO AURA", MakeAuraBrandTile(_isDark), true,
-                _onOpenPersonalization, dotColor: accent, isDark: _isDark, menu: MakeCustomizeMenu());
+                "ZERO AURA", MakeAuraBrandTile(_isDark), ownWindow != null,
+                () => _onOpenApp?.Invoke(), dotColor: accent, isDark: _isDark, menu: MakeCustomizeMenu());
             auraItem.IsPinnedItem = true;
-            auraItem.IsAlwaysActive = true;
+            auraItem.ExeKey = _ownExeKey;
+            auraItem.MatchedRunningHwnd = ownWindow?.Hwnd ?? IntPtr.Zero;
             _pinnedItems.Add(auraItem);
             _pinnedPanel.Children.Add(auraItem.Slot);
         }
@@ -1120,13 +1177,16 @@ public sealed class AuraFloatingDockWindow : Window
             SetWindowPos(_selfHwnd, HwndTopmost, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpNoActivate);
         }
 
+        if (forceRebuildPinned) ShortcutKeyCache.Clear();
         var allGrouped = EnumerateGroupedRunningWindows();
+        UpdateTuck();
         var pinnedKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var p in _pinnedApps)
         {
             string k = GetNormalizedExeKey(p.TargetPath);
             if (!string.IsNullOrEmpty(k)) pinnedKeys.Add(k);
         }
+        if (_onOpenPersonalization != null) pinnedKeys.Add(_ownExeKey);
         if (pinnedKeys.Contains("wt")) pinnedKeys.Add("windowsterminal");
         if (pinnedKeys.Contains("windowsterminal")) pinnedKeys.Add("wt");
 
@@ -1136,6 +1196,10 @@ public sealed class AuraFloatingDockWindow : Window
             if (!string.IsNullOrEmpty(g.ExeKey) && !runningByExe.ContainsKey(g.ExeKey))
             {
                 runningByExe[g.ExeKey] = g;
+            }
+            if (g.AppId.Length > 0 && !runningByExe.ContainsKey(g.AppId))
+            {
+                runningByExe[g.AppId] = g;
             }
         }
         if (runningByExe.TryGetValue("windowsterminal", out var wtEntry) && !runningByExe.ContainsKey("wt"))
@@ -1158,7 +1222,7 @@ public sealed class AuraFloatingDockWindow : Window
             UpdatePinnedIndicatorsInPlace(runningByExe, accent);
         }
 
-        var unpinnedRunning = allGrouped.Where(e => string.IsNullOrEmpty(e.ExeKey) || !pinnedKeys.Contains(e.ExeKey)).ToList();
+        var unpinnedRunning = allGrouped.Where(e => !pinnedKeys.Contains(e.ExeKey) && !pinnedKeys.Contains(e.AppId)).ToList();
         string unpinnedSig = string.Join("|", unpinnedRunning.Select(e => $"{e.ExeKey}:{e.Hwnd}:{(e.IsActive ? 1 : 0)}:{e.WindowCount}"));
         if (!forceRebuildPinned && unpinnedSig == _lastUnpinnedSignature) return;
         _lastUnpinnedSignature = unpinnedSig;
@@ -1174,10 +1238,13 @@ public sealed class AuraFloatingDockWindow : Window
             var hwnd = entry.Hwnd;
 
             var menu = new ContextMenu();
-            if (!string.IsNullOrWhiteSpace(entry.ExePath) && File.Exists(entry.ExePath))
+            bool isStoreApp = WindowAppId.IsPackaged(entry.AppId);
+            if (isStoreApp || (!string.IsNullOrWhiteSpace(entry.ExePath) && File.Exists(entry.ExePath)))
             {
-                string exe = entry.ExePath;
-                string appName = System.IO.Path.GetFileNameWithoutExtension(exe);
+                string exe = isStoreApp ? AppsFolderPrefix + entry.AppId : entry.ExePath;
+                string appName = isStoreApp
+                    ? NativeStockIconExtractor.GetShellItemDisplayName(exe) ?? entry.Title
+                    : System.IO.Path.GetFileNameWithoutExtension(exe);
                 var pin = new MenuItem { Header = $"Pin {appName} to dock" };
                 pin.Click += (_, _) =>
                 {
@@ -1226,13 +1293,6 @@ public sealed class AuraFloatingDockWindow : Window
         var accentBrush = GetAccentBrush(accent);
         foreach (var item in _pinnedItems)
         {
-            if (item.IsAlwaysActive)
-            {
-                item.ActiveDot.Opacity = 1.0;
-                item.ActiveDot.Width = 4;
-                item.ActiveDot.Background = accentBrush;
-                continue;
-            }
             if (string.IsNullOrEmpty(item.ExeKey))
             {
                 item.MatchedRunningHwnd = IntPtr.Zero;
@@ -1257,15 +1317,19 @@ public sealed class AuraFloatingDockWindow : Window
 
     private BitmapSource? GetCachedRunningIcon(RunningAppEntry entry)
     {
-        if (!string.IsNullOrEmpty(entry.ExePath) && _runningIconCache.TryGetValue(entry.ExePath, out var cached))
+        // Classic Store apps all share one host exe, so their icon belongs to the app ID.
+        bool isStoreApp = WindowAppId.IsPackaged(entry.AppId);
+        string cacheKey = isStoreApp ? entry.AppId : entry.ExePath;
+        if (!string.IsNullOrEmpty(cacheKey) && _runningIconCache.TryGetValue(cacheKey, out var cached))
         {
             return cached;
         }
-        var extracted = TryGetWindowIcon(entry.Hwnd);
-        if (extracted != null && !string.IsNullOrEmpty(entry.ExePath))
+        var extracted = (isStoreApp ? NativeStockIconExtractor.GetShellItemIcon(AppsFolderPrefix + entry.AppId, 64) : null)
+            ?? TryGetWindowIcon(entry.Hwnd);
+        if (extracted != null && !string.IsNullOrEmpty(cacheKey))
         {
             if (_runningIconCache.Count > 48) _runningIconCache.Clear();
-            _runningIconCache[entry.ExePath] = extracted;
+            _runningIconCache[cacheKey] = extracted;
         }
         return extracted;
     }
@@ -1273,6 +1337,7 @@ public sealed class AuraFloatingDockWindow : Window
     private List<RunningAppEntry> EnumerateGroupedRunningWindows()
     {
         var raw = new List<RunningAppEntry>();
+        _appWindows.Clear();
         IntPtr fg = GetForegroundWindow();
 
         EnumWindows((hwnd, _) =>
@@ -1294,11 +1359,15 @@ public sealed class AuraFloatingDockWindow : Window
             if (cls is "Progman" or "WorkerW" or "Shell_TrayWnd" or "Shell_SecondaryTrayWnd" or "Windows.UI.Core.CoreWindow") return true;
 
             GetWindowThreadProcessId(hwnd, out uint pid);
-            if (pid == (uint)CurrentPid) return true;
+            // Of our own windows only the main one counts; in the tray it is hidden and was skipped above.
+            if (pid == (uint)CurrentPid && (ex & WsExAppWindow) == 0) return true;
 
             string exePath = TryGetProcessExePath(pid);
             string exeKey = GetNormalizedExeKey(exePath);
+            string appId = WindowAppId.Get(hwnd, pid);
+            if (appId.Length > 0 && exeKey == "applicationframehost") exeKey = appId;
 
+            if ((ex & WsExTransparent) == 0) _appWindows.Add(hwnd);
             raw.Add(new RunningAppEntry
             {
                 Hwnd = hwnd,
@@ -1306,6 +1375,7 @@ public sealed class AuraFloatingDockWindow : Window
                 Title = title,
                 ExePath = exePath,
                 ExeKey = exeKey,
+                AppId = appId,
                 Icon = null,
                 IsActive = hwnd == fg
             });
@@ -1316,7 +1386,8 @@ public sealed class AuraFloatingDockWindow : Window
         var seen = new Dictionary<string, RunningAppEntry>(StringComparer.OrdinalIgnoreCase);
         foreach (var entry in raw)
         {
-            string groupKey = !string.IsNullOrEmpty(entry.ExePath)
+            string groupKey = WindowAppId.IsPackaged(entry.AppId) ? entry.AppId
+                : !string.IsNullOrEmpty(entry.ExePath)
                 ? entry.ExePath.ToLowerInvariant()
                 : $"pid:{entry.Pid}";
 
@@ -1348,24 +1419,20 @@ public sealed class AuraFloatingDockWindow : Window
     {
         if (string.IsNullOrWhiteSpace(target)) return string.Empty;
         string t = target!.Trim();
-        if (t.Equals("ms-settings:", StringComparison.OrdinalIgnoreCase)) return "systemsettings";
+        if (t.Equals("ms-settings:", StringComparison.OrdinalIgnoreCase)) return SettingsAppId;
         if (t.StartsWith(AppsFolderPrefix, StringComparison.OrdinalIgnoreCase))
         {
-            string aumid = t.Substring(AppsFolderPrefix.Length);
-            int bang = aumid.IndexOf('!');
-            string pkg = bang >= 0 ? aumid.Substring(0, bang) : aumid;
-            return pkg.ToLowerInvariant();
+            return t.Substring(AppsFolderPrefix.Length).ToLowerInvariant();
         }
+        if (ShortcutKeyCache.TryGetValue(t, out string? cachedKey)) return cachedKey;
         try
         {
             if (t.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase) && File.Exists(t))
             {
                 string? resolved = NativeStockIconExtractor.ResolveShortcutTargetPath(t);
-                if (!string.IsNullOrWhiteSpace(resolved))
-                {
-                    string resName = System.IO.Path.GetFileNameWithoutExtension(resolved);
-                    if (!string.IsNullOrWhiteSpace(resName)) return resName.ToLowerInvariant();
-                }
+                string key = System.IO.Path.GetFileNameWithoutExtension(string.IsNullOrWhiteSpace(resolved) ? t : resolved)!.ToLowerInvariant();
+                ShortcutKeyCache[t] = key;
+                return key;
             }
             string name = System.IO.Path.GetFileNameWithoutExtension(t);
             return string.IsNullOrWhiteSpace(name) ? string.Empty : name.ToLowerInvariant();
@@ -1478,15 +1545,15 @@ public sealed class AuraFloatingDockWindow : Window
             if (string.IsNullOrWhiteSpace(app.TargetPath)) return;
             if (app.TargetPath.StartsWith(AppsFolderPrefix, StringComparison.OrdinalIgnoreCase))
             {
-                Process.Start(new ProcessStartInfo("explorer.exe", app.TargetPath) { UseShellExecute = true });
+                Process.Start(SystemPrograms.StartInfo("explorer.exe", app.TargetPath));
                 return;
             }
             if (app.TargetPath.Equals("wt.exe", StringComparison.OrdinalIgnoreCase))
             {
-                try { Process.Start(new ProcessStartInfo("wt.exe", app.Arguments ?? string.Empty) { UseShellExecute = true }); return; }
-                catch { Process.Start(new ProcessStartInfo("powershell.exe") { UseShellExecute = true }); return; }
+                try { Process.Start(SystemPrograms.StartInfo("wt.exe", app.Arguments)); return; }
+                catch { Process.Start(SystemPrograms.StartInfo("powershell.exe")); return; }
             }
-            Process.Start(new ProcessStartInfo(app.TargetPath, app.Arguments ?? string.Empty) { UseShellExecute = true });
+            Process.Start(SystemPrograms.StartInfo(app.TargetPath, app.Arguments));
         }
         catch { }
     }
@@ -1870,7 +1937,7 @@ public sealed class AuraFloatingDockWindow : Window
 
         var clk = new TextBlock
         {
-            Text = DateTime.Now.ToString("HH:mm"),
+            Text = "10:09",
             FontSize = 12.5,
             FontWeight = FontWeights.SemiBold,
             Foreground = new SolidColorBrush(inkCol),

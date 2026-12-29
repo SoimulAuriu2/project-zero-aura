@@ -13,7 +13,9 @@ using System.Windows.Media.Effects;
 using System.Windows.Media.Imaging;
 using System.Windows.Shapes;
 using System.Windows.Threading;
+using Microsoft.Win32;
 using ZeroAura.Core.Models;
+using ZeroAura.Core.Serialization;
 using ZeroAura.UI.Shared.Helpers;
 
 namespace ZeroAura.UI.Shared.Controls;
@@ -39,7 +41,10 @@ public sealed class AuraDesktopWidgetWindow : Window
         FocusTimer,
         QuickNotes,
         MediaPlayer,
-        Weather
+        Weather,
+        Storage,
+        Network,
+        Progress
     }
 
     private const int GwlExStyle = -20;
@@ -123,6 +128,11 @@ public sealed class AuraDesktopWidgetWindow : Window
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool GetSystemPowerStatus(out SystemPowerStatus sps);
 
+    private const double FacePadLeft = 18;
+    private const double FacePadTop = 14;
+    private const double FacePadRight = 18;
+    private const double FacePadBottom = 18;
+
     private readonly WidgetKind _kind;
     private readonly Action<double, double>? _onPositionChanged;
     private readonly Action? _onAddMoreWidgets;
@@ -130,6 +140,15 @@ public sealed class AuraDesktopWidgetWindow : Window
     private readonly Action? _onResetPositions;
     private readonly Action<string>? _onWeatherCityChanged;
     private readonly Action<WidgetKind, double?>? _onOpacityOverrideChanged;
+    private readonly Action<WidgetKind, double>? _onScaleChanged;
+    private readonly Action<WidgetKind, bool, bool>? _onLockChanged;
+    private readonly ScaleTransform _scale = new(1.0, 1.0);
+    private readonly FrameworkElement _resizeGrip;
+    private Point _savedPosition;
+    private bool _locked;
+    private bool _resizing;
+    private double _resizeStartScale;
+    private double _resizeStartReach;
     private readonly DispatcherTimer _timer;
     private readonly WidgetFaceHost _face;
     private HwndSource? _hwndSource;
@@ -153,8 +172,14 @@ public sealed class AuraDesktopWidgetWindow : Window
         Action<WidgetKind>? onRemoveWidget = null,
         Action? onResetPositions = null,
         Action<string>? onWeatherCityChanged = null,
-        Action<WidgetKind, double?>? onOpacityOverrideChanged = null)
+        Action<WidgetKind, double?>? onOpacityOverrideChanged = null,
+        Action<WidgetKind, double>? onScaleChanged = null,
+        Action<WidgetKind, bool, bool>? onLockChanged = null)
     {
+        _onScaleChanged = onScaleChanged;
+        _onLockChanged = onLockChanged;
+        _scale.ScaleX = _scale.ScaleY = cfg.GetScale(kind.ToString());
+        _locked = cfg.LockedWidgets?.Contains(kind.ToString()) == true;
         _kind = kind;
         _onPositionChanged = onPositionChanged;
         _onAddMoreWidgets = onAddMoreWidgets;
@@ -181,18 +206,29 @@ public sealed class AuraDesktopWidgetWindow : Window
         SizeToContent = SizeToContent.WidthAndHeight;
 
         (Left, Top) = GetPosition(cfg, kind);
+        _savedPosition = new Point(Left, Top);
 
         _face = new WidgetFaceHost(kind, cfg.FontFamily, cfg.GetEffectiveOpacity(kind.ToString()), interactive: true, weatherCity: cfg.WeatherCity);
         _face.Root.ContextMenu = BuildWidgetContextMenu();
         _face.Root.MouseLeftButtonDown += OnDragStart;
         _face.Root.MouseMove += OnDragMove;
         _face.Root.MouseLeftButtonUp += OnDragEnd;
+        _face.Root.LostMouseCapture += (_, _) => EndDrag();
+        _resizeGrip = BuildResizeGrip();
+        var sized = new Grid { LayoutTransform = _scale };
+        sized.Children.Add(_face.Root);
+        sized.Children.Add(_resizeGrip);
         Content = new Border
         {
-            Padding = new Thickness(18, 14, 18, 18),
+            Padding = new Thickness(FacePadLeft, FacePadTop, FacePadRight, FacePadBottom),
             Background = Brushes.Transparent,
-            Child = _face.Root
+            Child = sized
         };
+        // Windows sends the mouse through fully clear pixels, so a widget without background would lose it
+        // on the way to the corner. While the pointer is inside, the whole area gets an invisible fill.
+        MouseEnter += (_, _) => { sized.Background = HitFill; ShowGrip(!_locked); };
+        MouseLeave += (_, _) => { if (!_resizing) { sized.Background = null; ShowGrip(false); } };
+        SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
 
         _timer = new DispatcherTimer(DispatcherPriority.Background) { Interval = GetInterval(kind) };
         _face.BatteryIntervalChanged += interval =>
@@ -204,17 +240,22 @@ public sealed class AuraDesktopWidgetWindow : Window
             if (_timer.Interval != interval) _timer.Interval = interval;
         };
         _timer.Tick += (_, _) => { if (!_isSleeping) _face.TickUpdate(); };
+        _face.NeedsTicksChanged += StartOrStopTimer;
 
         SourceInitialized += OnSourceInitialized;
         Loaded += (_, _) =>
         {
             ApplyThemeStyle(cfg.FontFamily, cfg.Opacity, _reducedTransparency);
+            SharpenCachedDial();
             _face.TickUpdate();
-            _timer.Start();
+            UpdateLayout();
+            RestorePosition();
+            StartOrStopTimer();
             if (_hwnd != IntPtr.Zero) DesktopOcclusionMonitor.Shared.Register(_hwnd, OnOcclusionChanged);
         };
         Closed += (_, _) =>
         {
+            SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
             _timer.Stop();
             _face.Dispose();
             if (_hwnd != IntPtr.Zero) DesktopOcclusionMonitor.Shared.Unregister(_hwnd);
@@ -261,6 +302,12 @@ public sealed class AuraDesktopWidgetWindow : Window
         return IntPtr.Zero;
     }
 
+    private void StartOrStopTimer()
+    {
+        bool run = IsLoaded && !_isSleeping && _face.NeedsTicks;
+        if (run != _timer.IsEnabled) _timer.IsEnabled = run;
+    }
+
     private void OnOcclusionChanged(bool occluded)
     {
         if (occluded)
@@ -274,7 +321,7 @@ public sealed class AuraDesktopWidgetWindow : Window
             _isSleeping = false;
             _face.SetSleeping(false);
             _face.TickUpdate();
-            _timer.Start();
+            StartOrStopTimer();
             if (_hwnd != IntPtr.Zero) SetWindowPos(_hwnd, HwndBottom, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpNoActivate);
         }
     }
@@ -288,6 +335,130 @@ public sealed class AuraDesktopWidgetWindow : Window
         if (weatherCity != null) _face.SetWeatherCity(weatherCity, refreshNow: false);
         double effective = _opacityOverride.HasValue ? _opacityOverride.Value : _globalOpacity;
         _face.ApplyTheme(fontFamily, effective, reducedTransparency);
+    }
+
+    public void ApplyLayout(AuraWidgetConfig cfg)
+    {
+        SetScale(cfg.GetScale(_kind.ToString()));
+        _locked = cfg.LockedWidgets?.Contains(_kind.ToString()) == true;
+        if (_locked) ShowGrip(false);
+        _resizeGrip.IsHitTestVisible = !_locked;
+        var (x, y) = GetPosition(cfg, _kind);
+        _savedPosition = new Point(x, y);
+        RestorePosition();
+    }
+
+    private void SetScale(double scale)
+    {
+        _scale.ScaleX = _scale.ScaleY = Math.Max(AuraWidgetConfig.MinScale, Math.Min(AuraWidgetConfig.MaxScale, scale));
+        SharpenCachedDial();
+        UpdateLayout();
+    }
+
+    private void SharpenCachedDial() => _face.DialCache.RenderAtScale = VisualTreeHelper.GetDpi(this).DpiScaleX * _scale.ScaleX;
+
+    // Background: WPF has to receive the same display change first.
+    private void OnDisplaySettingsChanged(object? sender, EventArgs e) =>
+        Dispatcher.BeginInvoke(new Action(RestorePosition), DispatcherPriority.Background);
+
+    /// <summary>
+    /// Goes to the saved place, or the closest visible one when that monitor is gone. The saved place is not
+    /// changed, so the widget goes back when the monitor returns.
+    /// </summary>
+    private void RestorePosition()
+    {
+        if (_dragging || _resizing) return;
+        MoveOnScreen(_savedPosition.X, _savedPosition.Y);
+    }
+
+    private void MoveOnScreen(double left, double top)
+    {
+        double w = ActualWidth - FacePadLeft - FacePadRight;
+        double h = ActualHeight - FacePadTop - FacePadBottom;
+        if (w > 0 && h > 0)
+        {
+            Rect face = ScreenAreas.KeepVisible(new Rect(left + FacePadLeft, top + FacePadTop, w, h), ScreenAreas.GetAll().Select(a => a.Bounds).ToList());
+            left = face.X - FacePadLeft;
+            top = face.Y - FacePadTop;
+        }
+        Left = left;
+        Top = top;
+    }
+
+    private static readonly Brush HitFill = new SolidColorBrush(Color.FromArgb(1, 0, 0, 0));
+
+    // Hides only the arc: the grip itself must stay there for the mouse to find.
+    private void ShowGrip(bool show) => ((Border)_resizeGrip).Child.Opacity = show ? 1.0 : 0.0;
+
+    private FrameworkElement BuildResizeGrip()
+    {
+        var grip = new Border
+        {
+            Width = 34,
+            Height = 34,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Bottom,
+            Background = HitFill,
+            Cursor = Cursors.SizeNWSE,
+            IsHitTestVisible = !_locked,
+            ToolTip = "Drag to resize",
+            Child = new System.Windows.Shapes.Path
+            {
+                Data = Geometry.Parse("M 13,3 A 10,10 0 0 1 3,13"),
+                Stroke = new SolidColorBrush(Color.FromArgb(210, 0x9A, 0xA6, 0xBA)),
+                StrokeThickness = 3,
+                StrokeStartLineCap = PenLineCap.Round,
+                StrokeEndLineCap = PenLineCap.Round,
+                Opacity = 0.0,
+                HorizontalAlignment = HorizontalAlignment.Right,
+                VerticalAlignment = VerticalAlignment.Bottom,
+                Margin = new Thickness(0, 0, 5, 5)
+            }
+        };
+        grip.MouseLeftButtonDown += (_, e) =>
+        {
+            _resizeStartReach = ResizeReach(e);
+            if (_resizeStartReach <= 0) return;
+            _resizeStartScale = _scale.ScaleX;
+            _resizing = grip.CaptureMouse();
+            e.Handled = true;
+        };
+        grip.MouseMove += (_, e) =>
+        {
+            if (!_resizing) return;
+            double scale = _resizeStartScale * ResizeReach(e) / _resizeStartReach;
+            SetScale(Math.Abs(scale - 1.0) < 0.04 ? 1.0 : scale); // easy to find the default size again
+        };
+        grip.MouseLeftButtonUp += (_, e) => { grip.ReleaseMouseCapture(); e.Handled = true; };
+        grip.LostMouseCapture += (_, _) =>
+        {
+            if (!_resizing) return;
+            _resizing = false;
+            if (!IsMouseOver) ShowGrip(false);
+            CommitScale();
+        };
+        return grip;
+    }
+
+    /// <summary>How far the pointer is from the widget's top-left corner, which stays put while resizing.</summary>
+    private double ResizeReach(MouseEventArgs e)
+    {
+        Point p = e.GetPosition(this);
+        return p.X - FacePadLeft + p.Y - FacePadTop;
+    }
+
+    private void CommitScale()
+    {
+        _onScaleChanged?.Invoke(_kind, _scale.ScaleX);
+        CommitPosition();
+    }
+
+    private void CommitPosition()
+    {
+        MoveOnScreen(Left, Top);
+        _savedPosition = new Point(Left, Top);
+        _onPositionChanged?.Invoke(Left, Top);
+        DesktopOcclusionMonitor.Shared.NotifyLayoutChanged();
     }
 
     private void SelectLocalOpacityOverride(double? overrideVal)
@@ -339,6 +510,31 @@ public sealed class AuraDesktopWidgetWindow : Window
             }
         };
         menu.Items.Add(bgMenu);
+
+        var sizeMenu = new MenuItem { Header = "Size" };
+        var sizeItems = new List<(MenuItem Item, double Scale)>();
+        foreach (var (label, scale) in new[] { ("Small", 0.8), ("Default", 1.0), ("Large", 1.25), ("Extra large", 1.5) })
+        {
+            var mi = new MenuItem { Header = label, IsCheckable = true };
+            mi.Click += (_, _) => { SetScale(scale); CommitScale(); };
+            sizeMenu.Items.Add(mi);
+            sizeItems.Add((mi, scale));
+        }
+        menu.Items.Add(sizeMenu);
+        var lockItem = new MenuItem();
+        lockItem.Click += (_, _) => _onLockChanged?.Invoke(_kind, !_locked, false);
+        var lockAllItem = new MenuItem();
+        lockAllItem.Click += (_, _) => _onLockChanged?.Invoke(_kind, !_locked, true);
+        menu.Items.Add(new Separator());
+        menu.Items.Add(lockItem);
+        menu.Items.Add(lockAllItem);
+        menu.Opened += (_, _) =>
+        {
+            sizeMenu.IsEnabled = !_locked;
+            foreach (var (mi, scale) in sizeItems) mi.IsChecked = Math.Abs(scale - _scale.ScaleX) < 0.01;
+            lockItem.Header = _locked ? "Unlock" : "Lock";
+            lockAllItem.Header = _locked ? "Unlock all widgets" : "Lock all widgets";
+        };
         menu.Items.Add(new Separator());
         if (_onAddMoreWidgets != null)
         {
@@ -406,8 +602,92 @@ public sealed class AuraDesktopWidgetWindow : Window
         WidgetKind.QuickNotes => (cfg.NotesX, cfg.NotesY),
         WidgetKind.MediaPlayer => (cfg.MediaPlayerX, cfg.MediaPlayerY),
         WidgetKind.Weather => (cfg.WeatherX, cfg.WeatherY),
+        WidgetKind.Storage => (cfg.StorageX, cfg.StorageY),
+        WidgetKind.Network => (cfg.NetworkX, cfg.NetworkY),
+        WidgetKind.Progress => (cfg.ProgressX, cfg.ProgressY),
         _ => (48, 48)
     };
+
+    /// <summary>Where each switched-on widget is drawn, without the clear border around its window.</summary>
+    public static IEnumerable<(WidgetKind Kind, Rect Face)> ShownFaces(AuraWidgetConfig cfg)
+    {
+        var all = new (WidgetKind Kind, bool Shown, double W, double H)[]
+        {
+            (WidgetKind.AnalogClock, cfg.ShowAnalogClock, 192, 192),
+            (WidgetKind.DigitalClock, cfg.ShowClock, 178, 204),
+            (WidgetKind.SystemStats, cfg.ShowSystemStats, 324, 184),
+            (WidgetKind.Calendar, cfg.ShowCalendar, 274, 266),
+            (WidgetKind.Battery, cfg.ShowBattery, 226, 72),
+            (WidgetKind.FocusTimer, cfg.ShowFocusTimer, 286, 186),
+            (WidgetKind.QuickNotes, cfg.ShowNotes, 286, 186),
+            (WidgetKind.MediaPlayer, cfg.ShowMediaPlayer, 338, 126),
+            (WidgetKind.Weather, cfg.ShowWeather, 226, 122),
+            (WidgetKind.Storage, cfg.ShowStorage, 286, 162),
+            (WidgetKind.Network, cfg.ShowNetwork, 226, 110),
+            (WidgetKind.Progress, cfg.ShowProgress, 286, 162)
+        };
+        foreach (var (kind, shown, w, h) in all)
+        {
+            if (!shown) continue;
+            var (x, y) = GetPosition(cfg, kind);
+            double scale = cfg.GetScale(kind.ToString());
+            yield return (kind, new Rect(x + FacePadLeft, y + FacePadTop, w * scale, h * scale));
+        }
+    }
+
+    /// <summary>
+    /// Moves the shown widgets as one group so a layout made on another screen size keeps its place
+    /// (a right-hand column stays on the right, a centered row stays centered) and stays on screen.
+    /// </summary>
+    public static void FitLayoutToScreen(AuraWidgetConfig cfg, double screenWidth, double screenHeight)
+    {
+        if (cfg.LayoutWidth <= 0 || cfg.LayoutHeight <= 0 || screenWidth <= 0 || screenHeight <= 0) return;
+        // Made on this screen size: keep every place as saved, second monitors included.
+        if (cfg.LayoutWidth == screenWidth && cfg.LayoutHeight == screenHeight) return;
+        Rect group = Rect.Empty;
+        foreach (var (_, face) in ShownFaces(cfg)) group.Union(face);
+        if (!group.IsEmpty)
+        {
+            double dx = GroupShift(group.Left, group.Width, cfg.LayoutWidth, screenWidth);
+            double dy = GroupShift(group.Top, group.Height, cfg.LayoutHeight, screenHeight);
+            if (cfg.ShowAnalogClock) { cfg.AnalogClockX += dx; cfg.AnalogClockY += dy; }
+            if (cfg.ShowClock) { cfg.ClockX += dx; cfg.ClockY += dy; }
+            if (cfg.ShowSystemStats) { cfg.StatsX += dx; cfg.StatsY += dy; }
+            if (cfg.ShowCalendar) { cfg.CalendarX += dx; cfg.CalendarY += dy; }
+            if (cfg.ShowBattery) { cfg.BatteryX += dx; cfg.BatteryY += dy; }
+            if (cfg.ShowFocusTimer) { cfg.FocusTimerX += dx; cfg.FocusTimerY += dy; }
+            if (cfg.ShowNotes) { cfg.NotesX += dx; cfg.NotesY += dy; }
+            if (cfg.ShowMediaPlayer) { cfg.MediaPlayerX += dx; cfg.MediaPlayerY += dy; }
+            if (cfg.ShowWeather) { cfg.WeatherX += dx; cfg.WeatherY += dy; }
+            if (cfg.ShowStorage) { cfg.StorageX += dx; cfg.StorageY += dy; }
+            if (cfg.ShowNetwork) { cfg.NetworkX += dx; cfg.NetworkY += dy; }
+            if (cfg.ShowProgress) { cfg.ProgressX += dx; cfg.ProgressY += dy; }
+        }
+        cfg.LayoutWidth = screenWidth;
+        cfg.LayoutHeight = screenHeight;
+    }
+
+    private static double GroupShift(double start, double size, double from, double to)
+    {
+        double free = from - size;
+        double share = free > 0 ? Math.Max(0.0, Math.Min(1.0, start / free)) : 0.0;
+        return Math.Round(share * Math.Max(0.0, to - size) - start);
+    }
+
+    /// <summary>Static faces with sample data, for preset preview images.</summary>
+    public static IReadOnlyList<(FrameworkElement Face, Rect Bounds)> BuildPreviewFaces(AuraWidgetConfig cfg, ResourceDictionary themeResources)
+    {
+        var list = new List<(FrameworkElement, Rect)>();
+        if (!cfg.Enabled) return list;
+        foreach (var (kind, face) in ShownFaces(cfg))
+        {
+            using var host = new WidgetFaceHost(kind, cfg.FontFamily, cfg.GetEffectiveOpacity(kind.ToString()), interactive: false, themeResources: themeResources);
+            host.SeedDemoData();
+            host.TickUpdate();
+            list.Add((host.Root, face));
+        }
+        return list;
+    }
 
     private static TimeSpan GetInterval(WidgetKind kind) => kind switch
     {
@@ -419,12 +699,16 @@ public sealed class AuraDesktopWidgetWindow : Window
         WidgetKind.FocusTimer => TimeSpan.FromSeconds(1),
         WidgetKind.MediaPlayer => TimeSpan.FromSeconds(1.5),
         WidgetKind.Weather => TimeSpan.FromMinutes(20),
+        WidgetKind.Storage => TimeSpan.FromMinutes(1),
+        WidgetKind.Network => TimeSpan.FromSeconds(2),
+        WidgetKind.Progress => TimeSpan.FromMinutes(1),
         _ => TimeSpan.FromSeconds(60)
     };
 
     private void OnDragStart(object sender, MouseButtonEventArgs e)
     {
         if (e.OriginalSource is DependencyObject dep && IsInteractiveChild(dep)) return;
+        if (_locked) { e.Handled = true; return; }
         _dragging = true;
         _grabOffset = e.GetPosition(this);
         _face.SetPressed(true);
@@ -449,12 +733,48 @@ public sealed class AuraDesktopWidgetWindow : Window
     private void OnDragEnd(object sender, MouseButtonEventArgs e)
     {
         if (!_dragging) return;
+        EndDrag();
+        e.Handled = true;
+    }
+
+    private void EndDrag()
+    {
+        if (!_dragging) return;
         _dragging = false;
         _face.SetPressed(false);
         _face.Root.ReleaseMouseCapture();
-        _onPositionChanged?.Invoke(Left, Top);
-        DesktopOcclusionMonitor.Shared.NotifyLayoutChanged();
-        e.Handled = true;
+        CommitPosition();
+    }
+
+    /// <summary>Drive makers' units would show more than Explorer does, so this counts in 1024s like Windows.</summary>
+    public static string FormatBytes(double bytes)
+    {
+        string[] units = ["B", "KB", "MB", "GB", "TB"];
+        int u = 0;
+        while (Math.Round(bytes) >= 1000 && u < units.Length - 1) { bytes /= 1024.0; u++; }
+        return bytes < 10 && u > 0 ? $"{bytes:0.0} {units[u]}" : $"{bytes:0} {units[u]}";
+    }
+
+    /// <summary>Starts at KB: background chatter of a few bytes would only make the number flicker.</summary>
+    public static string FormatSpeed(double bytesPerSecond) =>
+        bytesPerSecond < 1024 ? "0 KB/s" : FormatBytes(bytesPerSecond) + "/s";
+
+    /// <summary>How much of today, this month and this year has passed.</summary>
+    public static IReadOnlyList<(string Name, string Value, double Share)> DescribeProgress(DateTime now)
+    {
+        double day = now.TimeOfDay.TotalDays;
+        double month = (now.Day - 1 + day) / DateTime.DaysInMonth(now.Year, now.Month);
+        double year = (now.DayOfYear - 1 + day) / (DateTime.IsLeapYear(now.Year) ? 366 : 365);
+        string Percent(double share) => $"{Math.Floor(share * 100):0}%";
+        return new[] { ("Today", Percent(day), day), (now.ToString("MMMM"), Percent(month), month), (now.Year.ToString(), Percent(year), year) };
+    }
+
+    /// <summary>Plugged in is not the same as charging: only flag 8 means charging (255 = unknown).</summary>
+    public static (bool Charging, string Subtitle) DescribeBattery(byte acLineStatus, byte batteryFlag, int secondsLeft)
+    {
+        if (batteryFlag != 255 && (batteryFlag & 8) != 0) return (true, "Charging");
+        if (acLineStatus == 1) return (false, "Plugged in");
+        return (false, secondsLeft > 0 ? $"{secondsLeft / 3600}h {(secondsLeft % 3600) / 60}m" : "On battery");
     }
 
     private static bool IsInteractiveChild(DependencyObject dep)
@@ -664,7 +984,9 @@ public sealed class AuraDesktopWidgetWindow : Window
         private System.Windows.Shapes.Path? _sparkLine;
         private System.Windows.Shapes.Path? _sparkFill;
         private readonly List<double> _cpuHistory = new();
-        private readonly WindowsGpuUsageReader _gpuReader = new();
+        private readonly Lazy<WindowsGpuUsageReader> _gpuReader = new();
+        private int _gpuTurn;
+        private string? _batteryState;
         private double _lastGpuPct;
         private int _lastCpuRounded = -1;
         private int _lastGpuRounded = -1;
@@ -727,6 +1049,7 @@ public sealed class AuraDesktopWidgetWindow : Window
         private bool _timerRunning;
         private int _timerSeconds = 25 * 60;
         private int _stopwatchSeconds;
+        private DateTime _timerMarkUtc; // While running: the countdown's end time, or the stopwatch's start time.
         private TextBlock? _timerDisplay;
         private TextBlock? _timerLabel;
         private Button? _timerToggleBtn;
@@ -758,6 +1081,7 @@ public sealed class AuraDesktopWidgetWindow : Window
 
         private TextBox? _notesBox;
         private DispatcherTimer? _notesSaveTimer;
+        private bool _notesDirty;
 
         public WidgetFaceHost(WidgetKind kind, string? fontFamily, double opacity, bool interactive, ResourceDictionary? themeResources = null, string? weatherCity = null)
         {
@@ -816,10 +1140,12 @@ public sealed class AuraDesktopWidgetWindow : Window
             }
             else if (_kind == WidgetKind.Battery) _demoBatteryPct = 82;
             else if (_kind == WidgetKind.QuickNotes && _notesBox != null)
-                _notesBox.Text = "- Review Phase 5 ISO hook\n- Compare Alpine Dawn light mode\n- Test Win+D instant wake";
+                _notesBox.Text = "- Finish the project outline\n- Call the studio at 3\n- Book train tickets";
             else if (_kind == WidgetKind.FocusTimer) { _timerMode = "Pomodoro"; _timerSeconds = 24 * 60 + 18; }
             else if (_kind == WidgetKind.MediaPlayer) { _demoMedia = true; }
             else if (_kind == WidgetKind.Weather) { _demoWeather = true; }
+            else if (_kind == WidgetKind.Storage) ShowBars(new[] { ("Windows (C:)", "212 GB free", 0.56), ("Games (D:)", "1.1 TB free", 0.41), ("Media (E:)", "340 GB free", 0.82) });
+            else if (_kind == WidgetKind.Network) ShowSpeeds(18_400_000, 2_100_000);
         }
 
         private void ResolvePalette()
@@ -917,8 +1243,13 @@ public sealed class AuraDesktopWidgetWindow : Window
             WidgetKind.QuickNotes => BuildQuickNotes(),
             WidgetKind.MediaPlayer => BuildMediaPlayer(),
             WidgetKind.Weather => BuildWeather(),
+            WidgetKind.Storage => BuildBars("Storage"),
+            WidgetKind.Network => BuildNetwork(),
+            WidgetKind.Progress => BuildBars("Time progress"),
             _ => BuildDigitalClock()
         };
+
+        public BitmapCache DialCache { get; } = new();
 
         private FrameworkElement BuildAnalogClock()
         {
@@ -929,7 +1260,8 @@ public sealed class AuraDesktopWidgetWindow : Window
                 Data = BuildScallopGeometry(size / 2, size / 2, size * 0.455, size * 0.015, 12, 240),
                 StrokeThickness = 1.2
             };
-            grid.Children.Add(_analogDial);
+            // The dial and its shadow stay the same while the hands move, so they are drawn once and reused.
+            grid.Children.Add(new Grid { CacheMode = _interactive ? DialCache : null, Children = { _analogDial } });
 
             for (int i = 0; i < 4; i++)
             {
@@ -1213,7 +1545,7 @@ public sealed class AuraDesktopWidgetWindow : Window
             stack.Children.Add(_timerDisplay); stack.Children.Add(_timerLabel);
 
             var controls = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center };
-            _timerToggleBtn = MakeMiniPillButton("Start", () => { _timerRunning = !_timerRunning; UpdateTimerVisuals(); });
+            _timerToggleBtn = MakeMiniPillButton("Start", ToggleTimer);
             _timerToggleBtn.Padding = new Thickness(22, 6, 22, 6);
             _timerToggleBtn.Margin = new Thickness(0, 0, 8, 0);
             var resetBtn = MakeMiniPillButton("Reset", ResetTimer);
@@ -1390,6 +1722,141 @@ public sealed class AuraDesktopWidgetWindow : Window
             return btn;
         }
 
+        private sealed class BarRow
+        {
+            public FrameworkElement Root = null!;
+            public TextBlock Name = null!, Value = null!;
+            public Border Track = null!, Fill = null!;
+            public double Share;
+        }
+
+        private const double BarWidth = 248;
+        private readonly List<BarRow> _barRows = new();
+        private readonly List<TextBlock> _plainTitles = new();
+        private readonly List<TextBlock> _plainNotes = new();
+
+        /// <summary>A heading and up to three labelled bars.</summary>
+        private FrameworkElement BuildBars(string heading)
+        {
+            _cardBorder = MakeGlassCard(286, 162, 22, new Thickness(18, 14, 18, 14));
+            var stack = new StackPanel();
+            var title = new TextBlock { Text = heading, FontSize = 13, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 8) };
+            _plainTitles.Add(title);
+            stack.Children.Add(title);
+            for (int i = 0; i < 3; i++)
+            {
+                var row = new BarRow
+                {
+                    Name = new TextBlock { FontSize = 11.5, FontWeight = FontWeights.Medium, TextTrimming = TextTrimming.CharacterEllipsis, MaxWidth = 150, HorizontalAlignment = HorizontalAlignment.Left },
+                    Value = new TextBlock { FontSize = 11, HorizontalAlignment = HorizontalAlignment.Right },
+                    Fill = new Border { Height = 5, CornerRadius = new CornerRadius(2.5), HorizontalAlignment = HorizontalAlignment.Left },
+                };
+                Typography.SetNumeralAlignment(row.Value, FontNumeralAlignment.Tabular);
+                row.Track = new Border { Width = BarWidth, Height = 5, CornerRadius = new CornerRadius(2.5), Margin = new Thickness(0, 4, 0, 0), Child = row.Fill };
+                var texts = new Grid();
+                texts.Children.Add(row.Name);
+                texts.Children.Add(row.Value);
+                row.Root = new StackPanel { Margin = new Thickness(0, 0, 0, 9), Visibility = Visibility.Collapsed, Children = { texts, row.Track } };
+                _barRows.Add(row);
+                stack.Children.Add(row.Root);
+            }
+            _cardBorder.Child = stack;
+            return _cardBorder;
+        }
+
+        private void ShowBars(IReadOnlyList<(string Name, string Value, double Share)> bars)
+        {
+            for (int i = 0; i < _barRows.Count; i++)
+            {
+                var row = _barRows[i];
+                row.Root.Visibility = i < bars.Count ? Visibility.Visible : Visibility.Collapsed;
+                if (i >= bars.Count) continue;
+                // The card keeps its size, so two bars spread out over it.
+                ((FrameworkElement)row.Root).Margin = new Thickness(0, bars.Count == 2 ? 6 : 0, 0, bars.Count == 2 ? 16 : 9);
+                row.Name.Text = bars[i].Name;
+                row.Value.Text = bars[i].Value;
+                row.Share = Math.Max(0.0, Math.Min(1.0, bars[i].Share));
+                // Whole pixels: a day bar then changes, and redraws, only every few minutes.
+                row.Fill.Width = Math.Max(5, Math.Round(BarWidth * row.Share));
+            }
+            PaintBars();
+        }
+
+        private void PaintBars()
+        {
+            foreach (var row in _barRows)
+            {
+                bool nearlyFull = _kind == WidgetKind.Storage && row.Share >= 0.9;
+                Color c = nearlyFull ? Color.FromRgb(0xE0, 0x6C, 0x75) : _accentColor;
+                if ((row.Fill.Background as SolidColorBrush)?.Color != c) row.Fill.Background = FrozenBrush(c);
+            }
+        }
+
+        private void ReadDrives()
+        {
+            // Off the UI thread: a sleeping hard disk can take seconds to answer.
+            System.Threading.Tasks.Task.Run(() =>
+            {
+                var bars = new List<(string, string, double)>();
+                foreach (var d in DriveInfo.GetDrives())
+                {
+                    try
+                    {
+                        if (d.DriveType != DriveType.Fixed || !d.IsReady || d.TotalSize <= 0) continue;
+                        string letter = d.Name.TrimEnd('\\');
+                        string name = string.IsNullOrWhiteSpace(d.VolumeLabel) ? $"Drive ({letter})" : $"{d.VolumeLabel} ({letter})";
+                        bars.Add((name, FormatBytes(d.AvailableFreeSpace) + " free", 1.0 - (double)d.TotalFreeSpace / d.TotalSize));
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+                }
+                // shortcut: the card has room for three drives; make it grow if people ask for more.
+                Root.Dispatcher.BeginInvoke(new Action(() => ShowBars(bars)));
+            });
+        }
+
+        private System.Windows.Shapes.Path? _downArrow, _upArrow;
+        private TextBlock? _downText, _upText;
+        private bool _netReadInFlight;
+        private NetworkSpeedReader? _netReader;
+
+        private FrameworkElement BuildNetwork()
+        {
+            _cardBorder = MakeGlassCard(226, 110, 22, new Thickness(18, 14, 18, 14));
+            var stack = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+            FrameworkElement Line(string arrow, string note, out System.Windows.Shapes.Path glyph, out TextBlock value)
+            {
+                glyph = new System.Windows.Shapes.Path { Data = Geometry.Parse(arrow), Width = 13, Height = 15, Stretch = Stretch.Uniform, StrokeThickness = 2, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round, StrokeLineJoin = PenLineJoin.Round, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center };
+                value = new TextBlock { Text = FormatSpeed(0), FontSize = 20, FontWeight = FontWeights.Light, Margin = new Thickness(24, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
+                Typography.SetNumeralAlignment(value, FontNumeralAlignment.Tabular);
+                var label = new TextBlock { Text = note, FontSize = 11, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
+                _plainTitles.Add(value);
+                _plainNotes.Add(label);
+                return new Grid { Margin = new Thickness(0, 3, 0, 3), Children = { glyph, value, label } };
+            }
+            stack.Children.Add(Line("M 6,1 V 13 M 1,8 L 6,13 L 11,8", "Download", out _downArrow, out _downText));
+            stack.Children.Add(Line("M 6,13 V 1 M 1,6 L 6,1 L 11,6", "Upload", out _upArrow, out _upText));
+            _cardBorder.Child = stack;
+            return _cardBorder;
+        }
+
+        private void ShowSpeeds(double down, double up)
+        {
+            if (_downText != null) _downText.Text = FormatSpeed(down);
+            if (_upText != null) _upText.Text = FormatSpeed(up);
+        }
+
+        private void ReadNetwork()
+        {
+            if (_netReadInFlight) return;
+            _netReadInFlight = true;
+            var reader = _netReader ??= new NetworkSpeedReader();
+            System.Threading.Tasks.Task.Run(reader.Read).ContinueWith(t => Root.Dispatcher.BeginInvoke(new Action(() =>
+            {
+                _netReadInFlight = false;
+                if (t.Status == System.Threading.Tasks.TaskStatus.RanToCompletion) ShowSpeeds(t.Result.Down, t.Result.Up);
+            })));
+        }
+
         private FrameworkElement BuildQuickNotes()
         {
             _cardBorder = MakeGlassCard(286, 190, 22, new Thickness(18, 14, 18, 14));
@@ -1406,13 +1873,15 @@ public sealed class AuraDesktopWidgetWindow : Window
             {
                 AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
                 Background = Brushes.Transparent, BorderThickness = new Thickness(0), FontSize = 12.5, Cursor = Cursors.IBeam,
-                Text = _interactive ? LoadNotesText() : string.Empty
             };
-            if (_interactive)
+            string? savedNotes = _interactive ? LoadNotesText() : string.Empty;
+            _notesBox.Text = savedNotes ?? "Your notes could not be opened. Turn this widget off and on to try again.";
+            _notesBox.IsReadOnly = savedNotes == null;
+            if (_interactive && savedNotes != null)
             {
                 _notesSaveTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(450) };
-                _notesSaveTimer.Tick += (_, _) => { _notesSaveTimer.Stop(); SaveNotesText(_notesBox.Text); };
-                _notesBox.TextChanged += (_, _) => { _notesSaveTimer.Stop(); _notesSaveTimer.Start(); };
+                _notesSaveTimer.Tick += (_, _) => { _notesSaveTimer.Stop(); SaveNotes(); };
+                _notesBox.TextChanged += (_, _) => { _notesDirty = true; _notesSaveTimer.Stop(); _notesSaveTimer.Start(); };
             }
             Grid.SetRow(_notesBox, 1); layout.Children.Add(_notesBox);
             _cardBorder.Child = layout;
@@ -1601,13 +2070,27 @@ public sealed class AuraDesktopWidgetWindow : Window
             if (_weatherIconHost != null) _weatherIconHost.Effect = textShadow;
             if (_notesBox != null) { _notesBox.FontFamily = ff; _notesBox.Foreground = inkPrimBrush; _notesBox.CaretBrush = accentBrush; _notesBox.Effect = textShadow; }
 
+            foreach (var row in _barRows)
+            {
+                row.Name.FontFamily = row.Value.FontFamily = ff;
+                row.Name.Foreground = inkPrimBrush;
+                row.Value.Foreground = inkSecBrush;
+                row.Track.Background = trackBrush;
+                row.Name.Effect = row.Value.Effect = textShadow;
+            }
+            if (_barRows.Count > 0) PaintBars();
+            foreach (var tb in _plainTitles) { tb.FontFamily = ff; tb.Foreground = inkPrimBrush; tb.Effect = textShadow; }
+            foreach (var tb in _plainNotes) { tb.FontFamily = ff; tb.Foreground = inkSecBrush; tb.Effect = textShadow; }
+            if (_downArrow != null) _downArrow.Stroke = accentBrush;
+            if (_upArrow != null) _upArrow.Stroke = FrozenBrush(Color.FromRgb(0x5E, 0xB8, 0x8A));
+
             TickUpdate();
         }
 
         public void TickUpdate()
         {
             if (_sleeping) return;
-            var now = DateTime.Now;
+            var now = _interactive ? DateTime.Now : new DateTime(2026, 9, 15, 10, 9, 36);
             switch (_kind)
             {
                 case WidgetKind.AnalogClock:
@@ -1635,10 +2118,11 @@ public sealed class AuraDesktopWidgetWindow : Window
                         _cpuHistory.Add(cpu);
                         if (_cpuHistory.Count > 24) _cpuHistory.RemoveAt(0);
                         UpdateStatsVisuals(cpu, _lastGpuPct, memPct, usedGb);
-                        if (_interactive && !_gpuSampleInFlight)
+                        // Reading every GPU engine is the costly part of this widget, so it runs at half the pace.
+                        if (_interactive && !_gpuSampleInFlight && _gpuTurn++ % 2 == 0)
                         {
                             _gpuSampleInFlight = true;
-                            System.Threading.Tasks.Task.Run(() => _gpuReader.SamplePercent()).ContinueWith(t =>
+                            System.Threading.Tasks.Task.Run(() => _gpuReader.Value.SamplePercent()).ContinueWith(t =>
                             {
                                 _gpuSampleInFlight = false;
                                 if (t.Status == System.Threading.Tasks.TaskStatus.RanToCompletion)
@@ -1665,13 +2149,17 @@ public sealed class AuraDesktopWidgetWindow : Window
                 case WidgetKind.Battery:
                     UpdateBatteryVisuals();
                     break;
+                case WidgetKind.Storage:
+                    if (_interactive) ReadDrives();
+                    break;
+                case WidgetKind.Network:
+                    if (_interactive) ReadNetwork();
+                    break;
+                case WidgetKind.Progress:
+                    ShowBars(DescribeProgress(now));
+                    break;
                 case WidgetKind.FocusTimer:
-                    if (_timerRunning)
-                    {
-                        if (_timerMode == "Stopwatch") _stopwatchSeconds++;
-                        else if (_timerSeconds > 0) _timerSeconds--;
-                        else _timerRunning = false;
-                    }
+                    SyncTimer();
                     UpdateTimerVisuals();
                     break;
                 case WidgetKind.MediaPlayer:
@@ -2015,11 +2503,17 @@ public sealed class AuraDesktopWidgetWindow : Window
             if (_demoBatteryPct >= 0) { hasBattery = true; charging = true; pct = _demoBatteryPct; subtitle = "Charging"; }
             else if (GetSystemPowerStatus(out SystemPowerStatus sps) && sps.BatteryFlag != 128 && sps.BatteryLifePercent <= 100)
             {
-                hasBattery = true; pct = sps.BatteryLifePercent; charging = sps.ACLineStatus == 1;
-                subtitle = charging ? "Charging" : (sps.BatteryLifeTime > 0 ? $"{sps.BatteryLifeTime / 3600}h {(sps.BatteryLifeTime % 3600) / 60}m" : "On battery");
+                hasBattery = true; pct = sps.BatteryLifePercent;
+                (charging, subtitle) = DescribeBattery(sps.ACLineStatus, sps.BatteryFlag, sps.BatteryLifeTime);
             }
             else { hasBattery = false; charging = true; pct = 100; subtitle = "Desktop AC"; }
 
+            // Only a charging battery moves; otherwise draw again only when something on it changed.
+            bool moving = hasBattery && charging && !AuraMotion.ShouldReduceMotion;
+            string state = $"{pct}|{hasBattery}|{charging}|{subtitle}|{_accentColor}";
+            if (_interactive) BatteryIntervalChanged?.Invoke(moving ? TimeSpan.FromMilliseconds(500) : TimeSpan.FromSeconds(10));
+            if (!moving && state == _batteryState) return;
+            _batteryState = state;
             _wavePhase += 0.22;
             const double w = 226, h = 72;
             double fillW = w * (hasBattery ? Math.Max(0.10, pct / 100.0) : 0.92);
@@ -2046,10 +2540,33 @@ public sealed class AuraDesktopWidgetWindow : Window
             _batWave.Data = geo;
             _batPct.Text = hasBattery ? $"{pct}%" : "AC";
             _batSub.Text = subtitle;
-            if (_interactive)
+        }
+
+        private void ToggleTimer()
+        {
+            if (_timerRunning)
             {
-                BatteryIntervalChanged?.Invoke((hasBattery && charging && !AuraMotion.ShouldReduceMotion) ? TimeSpan.FromMilliseconds(500) : TimeSpan.FromSeconds(10));
+                SyncTimer();
+                _timerRunning = false;
             }
+            else
+            {
+                _timerMarkUtc = DateTime.UtcNow.AddSeconds(_timerMode == "Stopwatch" ? -_stopwatchSeconds : _timerSeconds);
+                _timerRunning = true;
+            }
+            UpdateTimerVisuals();
+        }
+
+        private void SyncTimer()
+        {
+            if (!_timerRunning) return;
+            if (_timerMode == "Stopwatch")
+            {
+                _stopwatchSeconds = Math.Max(0, (int)(DateTime.UtcNow - _timerMarkUtc).TotalSeconds);
+                return;
+            }
+            _timerSeconds = Math.Max(0, (int)Math.Ceiling((_timerMarkUtc - DateTime.UtcNow).TotalSeconds));
+            if (_timerSeconds == 0) _timerRunning = false;
         }
 
         private void ResetTimer() { _timerRunning = false; _stopwatchSeconds = 0; _timerSeconds = _timerMode == "Pomodoro" ? 25 * 60 : 5 * 60; UpdateTimerVisuals(); }
@@ -2063,7 +2580,12 @@ public sealed class AuraDesktopWidgetWindow : Window
             _timerToggleBtn.Content = _timerRunning ? "Pause" : "Start";
             _timerToggleBtn.Background = FrozenBrush(_accentColor);
             _timerToggleBtn.Foreground = _isDark ? DarkBtnInkBrush : Brushes.White;
+            NeedsTicksChanged?.Invoke();
         }
+
+        /// <summary>A stopped focus timer has nothing to update, so its clock stands still too.</summary>
+        public bool NeedsTicks => _kind != WidgetKind.FocusTimer || _timerRunning;
+        public event Action? NeedsTicksChanged;
 
         private double SampleCpuPercent()
         {
@@ -2107,12 +2629,17 @@ public sealed class AuraDesktopWidgetWindow : Window
 
         private static Color MixColor(Color a, Color b, double t) => Color.FromRgb((byte)(a.R + (b.R - a.R) * t), (byte)(a.G + (b.G - a.G) * t), (byte)(a.B + (b.B - a.B) * t));
         private static string GetNotesPath() => System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ZeroAura", "notes.txt");
-        private static string LoadNotesText() { try { var p = GetNotesPath(); return File.Exists(p) ? File.ReadAllText(p, Encoding.UTF8) : string.Empty; } catch { return string.Empty; } }
-        private static void SaveNotesText(string text) { try { var p = GetNotesPath(); Directory.CreateDirectory(System.IO.Path.GetDirectoryName(p)!); File.WriteAllText(p, text ?? string.Empty, new UTF8Encoding(false)); } catch { } }
+        private static string? LoadNotesText() { try { var p = GetNotesPath(); return File.Exists(p) ? File.ReadAllText(p, Encoding.UTF8) : string.Empty; } catch { return null; } }
+        private void SaveNotes()
+        {
+            if (!_notesDirty || _notesBox == null) return;
+            try { AtomicFile.WriteAllText(GetNotesPath(), _notesBox.Text); _notesDirty = false; } catch { }
+        }
         public void Dispose()
         {
-            _gpuReader.Dispose();
-            if (_notesSaveTimer != null) { _notesSaveTimer.Stop(); if (_interactive && _notesBox != null) SaveNotesText(_notesBox.Text); _notesSaveTimer = null; }
+            // Off the UI thread: it waits for a read that is still running.
+            if (_gpuReader.IsValueCreated) System.Threading.Tasks.Task.Run(_gpuReader.Value.Dispose);
+            if (_notesSaveTimer != null) { _notesSaveTimer.Stop(); SaveNotes(); _notesSaveTimer = null; }
         }
     }
 }

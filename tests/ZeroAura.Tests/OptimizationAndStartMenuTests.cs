@@ -1,7 +1,9 @@
 using System.IO;
 using System.Runtime.Serialization.Json;
 using System.Text.RegularExpressions;
+using ZeroAura.Core.Models;
 using ZeroAura.ThemeEngine.Models;
+using ZeroAura.UI.Shared.Controls;
 using ZeroAura.UI.Shared.Helpers;
 
 namespace ZeroAura.Tests;
@@ -129,11 +131,43 @@ public sealed class OptimizationAndStartMenuTests
         Assert.Contains("WsExLayered", src, StringComparison.Ordinal);
         Assert.Contains("SetLayeredWindowAttributes", src, StringComparison.Ordinal);
         Assert.Contains("CreateDIBSection", src, StringComparison.Ordinal);
-        Assert.Contains("CreateEllipticRgn", src, StringComparison.Ordinal);
-        Assert.Contains("AlphaBlend", src, StringComparison.Ordinal);
         Assert.Contains("public static string? ResolveLiveWallpaperPath(", src, StringComparison.Ordinal);
         Assert.Contains("WsChild", src, StringComparison.Ordinal);
-        Assert.DoesNotContain("clamped >= 0.45", src, StringComparison.Ordinal);
+        // A top-level popup would cover the desktop icons.
+        Assert.DoesNotContain("WsPopup", src, StringComparison.Ordinal);
+
+        // Without supportedOS Windows refuses to create layered child windows.
+        string appDir = Path.Combine(FindRepoRoot(), "src", "ZeroAura.Personalization");
+        Assert.Contains("<ApplicationManifest>app.manifest</ApplicationManifest>", File.ReadAllText(Path.Combine(appDir, "ZeroAura.Personalization.csproj")), StringComparison.Ordinal);
+        Assert.Contains("8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a", File.ReadAllText(Path.Combine(appDir, "app.manifest")), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(AuraWallpaperTransition.Grow)]
+    [InlineData(AuraWallpaperTransition.Wipe)]
+    [InlineData(AuraWallpaperTransition.Wave)]
+    [InlineData(AuraWallpaperTransition.Center)]
+    [InlineData(AuraWallpaperTransition.Outer)]
+    [InlineData(AuraWallpaperTransition.Fade)]
+    public void DesktopWallpaperTransition_RevealsFromAllOldToAllNewWithoutGoingBack(AuraWallpaperTransition transition)
+    {
+        const int w = 1920, h = 1080;
+        var origin = new System.Windows.Point(0.3, 0.8);
+        for (int y = 0; y < h; y += 83)
+        {
+            for (int x = 0; x < w; x += 101)
+            {
+                double last = DesktopWallpaperTransitionWindow.Coverage(transition, 0.0, x, y, w, h, origin);
+                Assert.Equal(0.0, last);
+                for (int step = 1; step <= 40; step++)
+                {
+                    double now = DesktopWallpaperTransitionWindow.Coverage(transition, step / 40.0, x, y, w, h, origin);
+                    Assert.True(now >= last);
+                    last = now;
+                }
+                Assert.Equal(1.0, last, 6);
+            }
+        }
     }
 
     [Fact]
@@ -162,7 +196,7 @@ public sealed class OptimizationAndStartMenuTests
 
         string csprojSrc = File.ReadAllText(Path.Combine(FindRepoRoot(), "src", "ZeroAura.Personalization", "ZeroAura.Personalization.csproj"));
         Assert.Contains("<AssemblyTitle>ZERO AURA</AssemblyTitle>", csprojSrc, StringComparison.Ordinal);
-        Assert.Contains("<Version>1.6.0</Version>", csprojSrc, StringComparison.Ordinal);
+        Assert.Contains("<Version>1.6.3</Version>", csprojSrc, StringComparison.Ordinal);
 
         string appCs = File.ReadAllText(Path.Combine(FindRepoRoot(), "src", "ZeroAura.Personalization", "App.xaml.cs"));
         Assert.Contains("vm.CustomStartMenuEnabled", appCs, StringComparison.Ordinal);

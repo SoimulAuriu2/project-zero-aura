@@ -472,7 +472,8 @@ public static class WindowsMediaSessionReader
             if (readAsync(inputStream, buf, (uint)size, 0, out readOp) != 0 || readOp == IntPtr.Zero) return null;
             if (!WaitForAsyncOperation(readOp, 1000)) { CloseAsyncOp(readOp); return null; }
 
-            var getBufRes = GetVtblDelegate<AsyncGetResultsPtrDelegate>(readOp, 8);
+            // ReadAsync returns IAsyncOperationWithProgress, whose GetResults is slot 10 (slot 8 is put_Completed).
+            var getBufRes = GetVtblDelegate<AsyncGetResultsPtrDelegate>(readOp, 10);
             getBufRes(readOp, out outBufObj);
             CloseAsyncOp(readOp);
             if (outBufObj == IntPtr.Zero) return null;

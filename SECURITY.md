@@ -15,6 +15,7 @@ ZERO AURA is built around strict safety guarantees:
 - **Read-only integrations:** Windows taskbar pin syncing, SMTC media reading, GPU PDH counters, and desktop occlusion hooks are read-only and never delete or alter Windows shortcuts.
 - **No arbitrary script execution from presets or themes:** Theme manifests and `.aurapreset` archives are validated strictly for schema and safe asset paths. No embedded scripts or executables are executed.
 - **Network privacy:** The optional Weather widget uses Open-Meteo (no API key required) with a 20-minute local cache in `%LocalAppData%\ZeroAura\weather-cache.json`. It only runs when the Weather widget is enabled.
+- **Updates:** GitHub is contacted only when you click "Check for updates". A download is installed only if it matches the release's `SHA256SUMS.txt`.
 
 ## Verifying Releases
 

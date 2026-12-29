@@ -2,6 +2,42 @@
 
 All notable changes to **ZERO AURA** are documented in this file. Every released version is listed individually from newest to oldest.
 
+## [1.6.3] - 2026-12-29
+
+### Added
+- **The dock makes room**: it slides away when an app window reaches into its place, so nothing low on the screen is covered. Rest the pointer on the bottom edge of the screen to bring it back. It stays while you use it or while the Start menu is open. Can be turned off under Desktop & recovery.
+- Three widgets: Storage (free space per drive), Network Speed, and Time Progress (day, month and year).
+- ZERO AURA opens on the page it was last on, also from its dock icon.
+
+### Changed
+- The see-through Start menu tones down only the bright parts of what is behind it and uses clearer small text, so it can be read over light wallpapers. This also works for the light theme over dark wallpapers.
+- Widgets use less CPU: a stopped Focus Timer and a battery that is not charging no longer redraw, the clock dial is drawn once and reused, and GPU load is read every 4 seconds instead of 2.
+
+### Fixed
+- The accent color and icon color boxes could keep dark text after switching from the light to the dark theme.
+
+## [1.6.2] - 2026-12-29
+
+### Fixed
+- **Wallpaper transitions play under the desktop icons**: Added the Windows 10/11 compatibility manifest that layered child windows need. Without it the animation fell back to a popup covering the icons.
+- **Wallpaper is applied during the reveal**: The real wallpaper is set on the first frame and the reveal covers Explorer's own fade, so the old wallpaper no longer flashes back at the end.
+
+### Changed
+- Reveals run on their own render thread with soft edges, the swww/awww easing curve, a real wavy `Wave`, and per-monitor cropping. Switching again mid-reveal continues from the current frame.
+- Widgets can be locked, resized by dragging the bottom-right corner (or from the Size menu), and moved to any monitor. A widget whose monitor is unplugged moves to a visible screen and goes back when the monitor returns.
+- The floating dock appears on every monitor.
+- Add your own images under Wallpapers > My wallpapers. They stay on this PC and use the same transitions.
+- Presets: a Create preset button, your own wallpaper and widget sizes are included, and your weather city, Windows user name and photo metadata are left out.
+- The version is shown in the sidebar, with a button that updates the app from GitHub after checking the download's checksum.
+- After a crash the error is written to the log and the app starts again in the tray.
+- Fixed: applying a preset restarted Explorer (black screen) and asked for administrator rights.
+- Fixed: changing icons restarted Explorer (black screen) and asked for administrator rights. Icons now refresh in place; plain folders and drives, which need admin rights, are a separate checkbox.
+- Restore now undoes every change made since the chosen snapshot, also brings back ZERO AURA's own settings, widgets and dock, and can itself be undone.
+- Snapshots have clear names ("Applied preset ...", "Changed wallpaper to ..."), and the list shows the latest 3 with a Show all button.
+- Fixed: the widget resize corner disappeared before the pointer reached it.
+- Fixed: the dock showed ZERO AURA as open while it was only in the tray.
+- Fixed: blurry text in the tray menu and right-click menus. Checked menu items now show a tick.
+
 ## [1.6] - 2026-12-27
 
 ### Added

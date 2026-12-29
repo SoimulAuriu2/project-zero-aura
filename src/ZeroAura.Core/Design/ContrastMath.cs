@@ -73,9 +73,10 @@ public static class ContrastMath
         return color;
     }
 
-    public static double RelativeLuminance(string hex)
+    public static double RelativeLuminance(string hex) => RelativeLuminance(ParseHexColor(hex));
+
+    public static double RelativeLuminance(AuraRgb c)
     {
-        AuraRgb c = ParseHexColor(hex);
         double r = Linearize(c.R / 255.0);
         double g = Linearize(c.G / 255.0);
         double b = Linearize(c.B / 255.0);
@@ -84,11 +85,37 @@ public static class ContrastMath
 
     public static double ContrastRatio(string hexA, string hexB)
     {
-        double l1 = RelativeLuminance(hexA);
-        double l2 = RelativeLuminance(hexB);
+        return ContrastRatio(RelativeLuminance(hexA), RelativeLuminance(hexB));
+    }
+
+    private static double ContrastRatio(double l1, double l2)
+    {
         double lighter = l1 > l2 ? l1 : l2;
         double darker = l1 > l2 ? l2 : l1;
         return (lighter + 0.05) / (darker + 0.05);
+    }
+
+    /// <summary>
+    /// How strong (0 to 1) a tint directly over the backdrop has to be so text on top reaches the contrast ratio.
+    /// Layers are the see-through colors between that tint and the text, lowest first.
+    /// </summary>
+    public static double TintForContrast(AuraRgb backdrop, AuraRgb tint, AuraRgb ink, double ratio, params AuraRgb[] layers)
+    {
+        double inkLight = RelativeLuminance(ink);
+        for (double strength = 0.0; strength < 1.0; strength += 0.02)
+        {
+            AuraRgb seen = Over(backdrop, new AuraRgb((byte)Math.Round(strength * 255), tint.R, tint.G, tint.B));
+            foreach (AuraRgb layer in layers) seen = Over(seen, layer);
+            if (ContrastRatio(inkLight, RelativeLuminance(seen)) >= ratio) return strength;
+        }
+        return 1.0;
+    }
+
+    private static AuraRgb Over(AuraRgb below, AuraRgb above)
+    {
+        double a = above.A / 255.0;
+        byte Mix(byte b, byte t) => (byte)Math.Round(b + (t - b) * a);
+        return new AuraRgb(255, Mix(below.R, above.R), Mix(below.G, above.G), Mix(below.B, above.B));
     }
 
     private static double Linearize(double channel)

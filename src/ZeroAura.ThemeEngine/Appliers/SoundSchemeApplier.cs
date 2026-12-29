@@ -9,6 +9,7 @@ public static class SoundSchemeApplier
 {
     public const string SchemesRootKey = @"AppEvents\Schemes";
     public const string SchemeNamesKey = @"AppEvents\Schemes\Names";
+    public const string AppsKey = @"AppEvents\Schemes\Apps";
     public const string DefaultAppsKey = @"AppEvents\Schemes\Apps\.Default";
 
     private static readonly (string EventName, string FileName)[] AliasEvents =
@@ -20,6 +21,7 @@ public static class SoundSchemeApplier
 
     public static string Apply(
         TransactionRecorder recorder,
+        IRegistryStore registry,
         IFileSystem fs,
         AuraPaths paths,
         ThemeCatalogService catalog,
@@ -28,6 +30,14 @@ public static class SoundSchemeApplier
     {
         if (options.DisableAllSounds || !manifest.Preferences.EnableSounds)
         {
+            foreach (string eventKey in EventKeys(registry))
+            {
+                var current = registry.Read("HKCU", $@"{eventKey}\.Current", "");
+                if (current.Value is string s && s.Length > 0)
+                {
+                    recorder.WriteRegistry("HKCU", $@"{eventKey}\.Current", "", "", current.ValueKind);
+                }
+            }
             recorder.WriteRegistry("HKCU", SchemesRootKey, "", ".None", "String");
             return ".None";
         }
@@ -50,6 +60,7 @@ public static class SoundSchemeApplier
         string schemeName = string.IsNullOrWhiteSpace(soundPack.SchemeName) ? "ZeroAura" : soundPack.SchemeName;
         string displayName = string.IsNullOrWhiteSpace(soundPack.DisplayName) ? "Zero Aura" : soundPack.DisplayName;
 
+        UnmuteEvents(recorder, registry);
         recorder.WriteRegistry("HKCU", $@"{SchemeNamesKey}\{schemeName}", "", displayName, "String");
         recorder.WriteRegistry("HKCU", SchemesRootKey, "", schemeName, "String");
 
@@ -81,8 +92,28 @@ public static class SoundSchemeApplier
         return schemeName;
     }
 
+    private static IEnumerable<string> EventKeys(IRegistryStore registry) =>
+        registry.GetSubKeyNames("HKCU", AppsKey).SelectMany(app =>
+            registry.GetSubKeyNames("HKCU", $@"{AppsKey}\{app}").Select(ev => $@"{AppsKey}\{app}\{ev}"));
+
+    /// <summary>Muting blanks every event, so leaving the muted scheme must give the Windows sounds back.</summary>
+    private static void UnmuteEvents(TransactionRecorder recorder, IRegistryStore registry)
+    {
+        if (registry.Read("HKCU", SchemesRootKey, "").Value as string != ".None") return;
+        foreach (string eventKey in EventKeys(registry))
+        {
+            var stock = registry.Read("HKCU", $@"{eventKey}\.Default", "");
+            if (stock.Value is string s && s.Length > 0 &&
+                string.IsNullOrEmpty(registry.Read("HKCU", $@"{eventKey}\.Current", "").Value as string))
+            {
+                recorder.WriteRegistry("HKCU", $@"{eventKey}\.Current", "", s, stock.ValueKind);
+            }
+        }
+    }
+
     public static void RestoreWindowsDefaultScheme(TransactionRecorder recorder, IRegistryStore registry)
     {
+        UnmuteEvents(recorder, registry);
         recorder.WriteRegistry("HKCU", SchemesRootKey, "", ".Default", "String");
         string[] events =
         {

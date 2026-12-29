@@ -99,6 +99,38 @@
       "isLockScreen": false
     },
     {
+      "id": "aura-dark-azure-folds",
+      "name": "Azure Folds",
+      "category": "Dark",
+      "description": "Flowing steel-blue ribbons unfolding from deep midnight darkness.",
+      "path4K": "wallpapers\/4k\/aura-dark-azure-folds.png",
+      "pathLaptop": "wallpapers\/laptop\/aura-dark-azure-folds.png",
+      "thumbnailPath": "wallpapers\/thumbnails\/aura-dark-azure-folds.png",
+      "tags": [
+        "dark",
+        "abstract",
+        "blue",
+        "folds"
+      ],
+      "isLockScreen": false
+    },
+    {
+      "id": "aura-dark-graphite-folds",
+      "name": "Graphite Folds",
+      "category": "Dark",
+      "description": "Smooth graphite curves edged with thin silver light.",
+      "path4K": "wallpapers\/4k\/aura-dark-graphite-folds.png",
+      "pathLaptop": "wallpapers\/laptop\/aura-dark-graphite-folds.png",
+      "thumbnailPath": "wallpapers\/thumbnails\/aura-dark-graphite-folds.png",
+      "tags": [
+        "dark",
+        "abstract",
+        "graphite",
+        "folds"
+      ],
+      "isLockScreen": false
+    },
+    {
       "id": "aura-lavender-silk",
       "name": "Lavender Clouds",
       "category": "Lavender",

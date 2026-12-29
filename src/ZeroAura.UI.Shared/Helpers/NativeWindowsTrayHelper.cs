@@ -24,8 +24,6 @@ public static class NativeWindowsTrayHelper
     private const uint SwpNoMove = 0x0002;
     private const uint SwpNoActivate = 0x0010;
     private const uint SwpShowWindow = 0x0040;
-    private const uint AbmSetState = 0x0000000A;
-    private const int AbsAlwaysOnTop = 0x00000002;
     private const uint WmSettingChange = 0x001A;
     private const ushort VkLwin = 0x5B;
     private const ushort VkB = 0x42;
@@ -49,20 +47,6 @@ public static class NativeWindowsTrayHelper
         public NativeRect rcMonitor;
         public NativeRect rcWork;
         public uint dwFlags;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct AppBarData
-    {
-        public int cbSize;
-        public IntPtr hWnd;
-        public uint uCallbackMessage;
-        public uint uEdge;
-        public int rcLeft;
-        public int rcTop;
-        public int rcRight;
-        public int rcBottom;
-        public IntPtr lParam;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -157,8 +141,8 @@ public static class NativeWindowsTrayHelper
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool SendNotifyMessageW(IntPtr hWnd, uint msg, UIntPtr wParam, string lParam);
 
-    [DllImport("shell32.dll")]
-    private static extern UIntPtr SHAppBarMessage(uint dwMessage, ref AppBarData pData);
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetForegroundWindow();
 
     /// <summary>
     /// Clips Shell_TrayWnd to a 0x0 region and keeps it alive with SW_SHOWNOACTIVATE so
@@ -200,7 +184,7 @@ public static class NativeWindowsTrayHelper
 
     /// <summary>
     /// Restores the native Windows primary and secondary taskbars immediately.
-    /// Always clears any 0x0 clip region FIRST before restoring ABS_ALWAYSONTOP and visibility.
+    /// Always clears any 0x0 clip region FIRST. The auto-hide setting is restored by WindowsShellNotifier, which remembers it.
     /// </summary>
     public static void RestoreNativeTaskbar()
     {
@@ -211,14 +195,6 @@ public static class NativeWindowsTrayHelper
             {
                 SetWindowRgn(primary, IntPtr.Zero, true);
             }
-
-            var abd = new AppBarData
-            {
-                cbSize = Marshal.SizeOf<AppBarData>(),
-                hWnd = primary,
-                lParam = new IntPtr(AbsAlwaysOnTop)
-            };
-            SHAppBarMessage(AbmSetState, ref abd);
 
             if (primary != IntPtr.Zero)
             {
@@ -418,6 +394,14 @@ public static class NativeWindowsTrayHelper
         return false;
     }
 
+    /// <summary>True while key presses go to the taskbar or its flyout, not to the user's app.</summary>
+    private static bool IsTaskbarFocused()
+    {
+        var sb = new StringBuilder(64);
+        return GetClassNameW(GetForegroundWindow(), sb, sb.Capacity) > 0 &&
+               sb.ToString() is "Shell_TrayWnd" or "Shell_SecondaryTrayWnd" or OverflowClassWin11 or OverflowClassLegacy;
+    }
+
     private static void SendWinBThenEnter()
     {
         try
@@ -431,6 +415,8 @@ public static class NativeWindowsTrayHelper
             };
             SendInput((uint)chord.Length, chord, Marshal.SizeOf<Input>());
             Thread.Sleep(130);
+            for (int i = 0; i < 10 && !IsTaskbarFocused(); i++) Thread.Sleep(30);
+            if (!IsTaskbarFocused()) return;
             var enter = new[]
             {
                 MakeKey(VkReturn, up: false),
@@ -443,6 +429,7 @@ public static class NativeWindowsTrayHelper
 
     private static void SendEscape()
     {
+        if (!IsTaskbarFocused()) return;
         try
         {
             var esc = new[]

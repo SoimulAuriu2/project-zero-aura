@@ -45,6 +45,12 @@ internal static class WallpaperGenerator
         new("aura-dark-aurora-slate", "Slate Ocean", "Dark", "Dark textured ocean surface bathed in cool slate-blue overcast light.", ["dark", "ocean", "slate", "minimal"], false,
             "photo-1518837695005-2083093ee35b", "#0C141F", "#1F3548"),
 
+        // Local artwork: no Unsplash ID, the 4K PNG in the repo is the master
+        new("aura-dark-azure-folds", "Azure Folds", "Dark", "Flowing steel-blue ribbons unfolding from deep midnight darkness.", ["dark", "abstract", "blue", "folds"], false,
+            "", "#0F1420", "#2A3A54"),
+        new("aura-dark-graphite-folds", "Graphite Folds", "Dark", "Smooth graphite curves edged with thin silver light.", ["dark", "abstract", "graphite", "folds"], false,
+            "", "#0F1420", "#2A3A54"),
+
         // Lavender desktop
         new("aura-lavender-silk", "Lavender Clouds", "Lavender", "Soft pastel clouds glowing in muted pearl, blush, and wisteria tones.", ["lavender", "clouds", "pastel", "soft"], false,
             "photo-1517483000871-1dbf64a6e1c6", "#EFEAF7", "#C6BBE0"),
@@ -93,7 +99,9 @@ internal static class WallpaperGenerator
 
         foreach (var spec in Specs)
         {
-            string cachePath = Path.Combine(dirCache, $"{spec.Id}.jpg");
+            string cachePath = spec.UnsplashPhotoId.Length == 0
+                ? Path.Combine(dir4K, $"{spec.Id}.png")
+                : Path.Combine(dirCache, $"{spec.Id}.jpg");
             BitmapSource? master4K = LoadOrDownload4K(http, spec, cachePath);
 
             if (master4K == null)

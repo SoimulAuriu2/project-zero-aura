@@ -29,7 +29,7 @@ public sealed class AssetIntegrityTests
         string root = ThemeManifestValidationTests.GetAssetsRoot();
         var catalog = AuraJson.ReadFile<WallpaperCatalog>(Path.Combine(root, "wallpapers", "wallpapers.json"));
 
-        Assert.Equal(14, catalog.Wallpapers.Count);
+        Assert.Equal(16, catalog.Wallpapers.Count);
 
         foreach (var entry in catalog.Wallpapers)
         {

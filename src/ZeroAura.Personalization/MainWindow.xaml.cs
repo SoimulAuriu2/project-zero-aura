@@ -23,10 +23,13 @@ public partial class MainWindow : Window
     private int _prevNavIndex;
     private readonly Dictionary<AuraDesktopWidgetWindow.WidgetKind, AuraDesktopWidgetWindow> _widgets = new();
     private AuraFloatingDockWindow? _floatingDock;
+    private readonly Dictionary<string, AuraFloatingDockWindow> _secondaryDocks = new();
+    private IEnumerable<AuraFloatingDockWindow> AllDocks => (_floatingDock == null ? Enumerable.Empty<AuraFloatingDockWindow>() : new[] { _floatingDock }).Concat(_secondaryDocks.Values).ToList();
     private AuraStartMenuWindow? _startMenu;
     private AuraSystemTrayHost? _trayHost;
     private WindowsKeyHook? _winKeyHook;
     private bool _backgroundInitialized;
+    private TimeSpan _prewarmDelay;
     private bool _explicitQuit;
 
     public MainWindow(PersonalizationViewModel vm, bool isDemoCapture = false)
@@ -65,12 +68,22 @@ public partial class MainWindow : Window
         _vm.AutoPauseInGamesChanged += OnAutoPauseInGamesChanged;
         _vm.PinnedDockAppsChanged += apps =>
         {
-            _floatingDock?.UpdatePinnedApps(apps);
+            foreach (var dock in AllDocks) dock.UpdatePinnedApps(apps);
             _startMenu?.UpdatePinnedApps(apps);
         };
         _vm.LiveAccentPreviewRequested += OnLiveAccentPreview;
         DesktopOcclusionMonitor.Shared.VisibilityStatusChanged += _ => Dispatcher.BeginInvoke(new Action(() => _vm.NotifyWidgetVisibilityChanged()));
         AppDomain.CurrentDomain.ProcessExit += OnProcessExitSafety;
+        Microsoft.Win32.SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
+        IsVisibleChanged += (_, _) =>
+        {
+            foreach (var dock in AllDocks) dock.RefreshSoon();
+            if (IsVisible) RedrawTextBoxes(this);
+        };
+        LocationChanged += (_, _) => { foreach (var dock in AllDocks) dock.CheckCoveredSoon(); };
+        SizeChanged += (_, _) => { foreach (var dock in AllDocks) dock.CheckCoveredSoon(); };
+        Activated += (_, _) => { foreach (var dock in AllDocks) dock.RefreshSoon(); };
+        _vm.QuitForUpdateRequested += RequestExplicitQuit;
 
         Loaded += (_, _) =>
         {
@@ -81,6 +94,7 @@ public partial class MainWindow : Window
             var initialBmp = AssetLocator.LoadBitmap(_vm.CurrentHeroWallpaperPath, 1280);
             OverviewWallpaperReveal.SetImageImmediate(initialBmp);
             WallpaperPageReveal.SetImageImmediate(initialBmp);
+            _prevNavIndex = _vm.SelectedNavIndex;
             UpdateNavPillPosition(_vm.SelectedNavIndex, instant: true);
             InitializeBackgroundShell();
         };
@@ -100,13 +114,14 @@ public partial class MainWindow : Window
         Closed += (_, _) =>
         {
             AppDomain.CurrentDomain.ProcessExit -= OnProcessExitSafety;
+            Microsoft.Win32.SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
             DisposeWindowsKeyHook();
             _trayHost?.Dispose();
             _trayHost = null;
             CloseStartMenu();
             CloseAllWidgets();
             CloseFloatingDock();
-            ZeroAura.ThemeEngine.Platform.WindowsShellNotifier.RestoreNativeTaskbarStatic();
+            ZeroAura.ThemeEngine.Platform.WindowsShellNotifier.RestoreNativeTaskbarIfHidden();
             if (!_isDemoCapture && Application.Current != null)
             {
                 Application.Current.Shutdown(0);
@@ -114,12 +129,12 @@ public partial class MainWindow : Window
         };
     }
 
-    public void InitializeBackgroundShell()
+    public void InitializeBackgroundShell(TimeSpan prewarmDelay = default)
     {
+        _prewarmDelay = prewarmDelay;
         if (!_isDemoCapture)
         {
             EnsureTrayHost();
-            _vm.EnsureStartupRegistrySynced();
         }
         if (_backgroundInitialized) return;
         _backgroundInitialized = true;
@@ -175,6 +190,7 @@ public partial class MainWindow : Window
     {
         if (!IsVisible)
         {
+            _vm.EnsureListsLoaded();
             var bmp = AssetLocator.LoadBitmap(_vm.CurrentHeroWallpaperPath, 1280);
             OverviewWallpaperReveal.SetImageImmediate(bmp);
             WallpaperPageReveal.SetImageImmediate(bmp);
@@ -198,7 +214,7 @@ public partial class MainWindow : Window
     {
         DesktopOcclusionMonitor.Shared.AutoPauseInGames = enabled;
         DesktopOcclusionMonitor.Shared.NotifyLayoutChanged();
-        if (_floatingDock != null) _floatingDock.AutoPauseInGames = enabled;
+        foreach (var dock in AllDocks) dock.AutoPauseInGames = enabled;
     }
 
     private void QuitApp_Click(object sender, RoutedEventArgs e) => RequestExplicitQuit();
@@ -229,10 +245,10 @@ public partial class MainWindow : Window
 
     private static void OnProcessExitSafety(object? sender, EventArgs e)
     {
-        ZeroAura.ThemeEngine.Platform.WindowsShellNotifier.RestoreNativeTaskbarStatic();
+        ZeroAura.ThemeEngine.Platform.WindowsShellNotifier.RestoreNativeTaskbarIfHidden();
     }
 
-    private void OnLiveAccentPreview(string hex)
+    internal void OnLiveAccentPreview(string hex)
     {
         try
         {
@@ -249,7 +265,7 @@ public partial class MainWindow : Window
                 double? ov = _vm.WidgetConfig.WidgetOpacities != null && _vm.WidgetConfig.WidgetOpacities.TryGetValue(kv.Key.ToString(), out double v) ? v : (double?)null;
                 kv.Value.ApplyThemeStyle(_vm.SelectedFontFamily, _vm.WidgetConfig.Opacity, _vm.ReducedTransparency, opacityOverride: ov, hasOverrideArg: true);
             }
-            _floatingDock?.ApplyThemeStyle(_vm.ReducedTransparency);
+            foreach (var dock in AllDocks) dock.ApplyThemeStyle(_vm.ReducedTransparency);
         }
         catch { }
     }
@@ -265,10 +281,7 @@ public partial class MainWindow : Window
 
     private void OnCustomStartMenuChanged(bool enabled)
     {
-        if (_floatingDock != null)
-        {
-            _floatingDock.SetCustomStartAction(enabled ? () => Dispatcher.BeginInvoke(new Action(ToggleCustomStartMenu)) : null);
-        }
+        foreach (var dock in AllDocks) dock.SetCustomStartAction(StartActionFor(dock));
         if (!enabled) CloseStartMenu();
         SyncWindowsKeyHook();
     }
@@ -287,7 +300,7 @@ public partial class MainWindow : Window
             if (_winKeyHook == null)
             {
                 _winKeyHook = new WindowsKeyHook(
-                    onWinKeyTap: () => Dispatcher.BeginInvoke(new Action(ToggleCustomStartMenu), DispatcherPriority.Send),
+                    onWinKeyTap: () => Dispatcher.BeginInvoke(new Action(() => ToggleCustomStartMenu()), DispatcherPriority.Send),
                     shouldSkip: () => _vm.AutoPauseInGames && DesktopOcclusionMonitor.IsFullscreenAppOrGameActive());
             }
             EnsureStartMenuPrewarmed();
@@ -301,6 +314,19 @@ public partial class MainWindow : Window
     private void EnsureStartMenuPrewarmed()
     {
         if (_isDemoCapture) return;
+        if (_prewarmDelay > TimeSpan.Zero)
+        {
+            // Signing in is busy enough. Opening the menu sooner still loads it right away.
+            var timer = new DispatcherTimer(DispatcherPriority.Background) { Interval = _prewarmDelay };
+            _prewarmDelay = TimeSpan.Zero;
+            timer.Tick += (_, _) =>
+            {
+                timer.Stop();
+                if (_vm.CustomStartMenuEnabled) EnsureStartMenuPrewarmed();
+            };
+            timer.Start();
+            return;
+        }
         if (_startMenu == null)
         {
             _startMenu = CreateStartMenuWindow();
@@ -321,6 +347,7 @@ public partial class MainWindow : Window
                 NavigateTo(6, fromKeyboard: false);
             })));
         sm.ApplyThemeStyle(_vm.ReducedTransparency, _vm.SelectedFontFamily, BuildStartMenuOptions());
+        sm.IsVisibleChanged += (_, _) => { foreach (var dock in AllDocks) dock.HoldOpen = sm.IsVisible; };
         return sm;
     }
 
@@ -338,7 +365,9 @@ public partial class MainWindow : Window
         ToggleCustomStartMenu();
     }
 
-    private void ToggleCustomStartMenu()
+    private void OnDockStartClick(AuraFloatingDockWindow? dock) => ToggleCustomStartMenu(dock?.StartPressedUtc, ReferenceEquals(dock, _floatingDock) ? null : dock?.Screen);
+
+    private void ToggleCustomStartMenu(DateTime? pressedUtc = null, ScreenAreas.Area? secondaryScreen = null)
     {
         if (_startMenu == null)
         {
@@ -349,12 +378,20 @@ public partial class MainWindow : Window
             _startMenu.ApplyThemeStyle(_vm.ReducedTransparency, _vm.SelectedFontFamily, BuildStartMenuOptions());
         }
 
+        if (secondaryScreen != null)
+        {
+            _startMenu.ToggleNearBottomCenter(
+                _vm.AutoHideNativeTaskbar ? secondaryScreen.Bounds.Bottom - 78.0 : secondaryScreen.Work.Bottom - 74.0,
+                pressedUtc, secondaryScreen.Work);
+            return;
+        }
+
         double anchorBottom = (_vm.FloatingDockEnabled && _vm.AutoHideNativeTaskbar)
             ? SystemParameters.PrimaryScreenHeight - 78.0
             : (_vm.FloatingDockEnabled
                 ? SystemParameters.WorkArea.Bottom - 74.0
                 : SystemParameters.WorkArea.Bottom - 10.0);
-        _startMenu.ToggleNearBottomCenter(anchorBottom);
+        _startMenu.ToggleNearBottomCenter(anchorBottom, pressedUtc);
     }
 
     private void CloseStartMenu()
@@ -379,37 +416,90 @@ public partial class MainWindow : Window
         if (hideNativeTaskbar) shell.SetNativeTaskbarVisible(false);
         else shell.SetNativeTaskbarVisible(true);
 
-        Action? startAction = _vm.CustomStartMenuEnabled
-            ? () => Dispatcher.BeginInvoke(new Action(ToggleCustomStartMenu))
-            : null;
-
         if (_floatingDock == null)
         {
-            _floatingDock = new AuraFloatingDockWindow(
-                _vm.PinnedDockApps.ToList(),
-                hideNativeTaskbar,
-                onOpenPersonalization: () => Dispatcher.BeginInvoke(new Action(() =>
-                {
-                    RestoreFromTray();
-                    NavigateTo(6, fromKeyboard: false);
-                })),
-                onPinnedAppsChanged: apps => Dispatcher.BeginInvoke(new Action(() => _vm.UpdatePinnedDockAppsFromDock(apps))),
-                reducedTransparency: _vm.ReducedTransparency,
-                onRequestQuit: () => Dispatcher.BeginInvoke(new Action(RequestExplicitQuit)),
-                autoPauseInGames: _vm.AutoPauseInGames,
-                onStartButtonClick: startAction);
+            _floatingDock = CreateDock(hideNativeTaskbar, null);
             _floatingDock.Show();
         }
         else
         {
-            _floatingDock.SetCustomStartAction(startAction);
-            _floatingDock.UpdatePinnedApps(_vm.PinnedDockApps.ToList());
-            _floatingDock.ApplyThemeStyle(_vm.ReducedTransparency, hideNativeTaskbar);
+            UpdateDock(_floatingDock, hideNativeTaskbar);
+        }
+        SyncSecondaryDocks();
+    }
+
+    private AuraFloatingDockWindow CreateDock(bool hideNativeTaskbar, string? secondaryMonitor)
+    {
+        AuraFloatingDockWindow? dock = null;
+        dock = new AuraFloatingDockWindow(
+            _vm.PinnedDockApps.ToList(),
+            hideNativeTaskbar,
+            onOpenPersonalization: () => Dispatcher.BeginInvoke(new Action(() =>
+            {
+                RestoreFromTray();
+                NavigateTo(6, fromKeyboard: false);
+            })),
+            onPinnedAppsChanged: apps => Dispatcher.BeginInvoke(new Action(() =>
+            {
+                _vm.UpdatePinnedDockAppsFromDock(apps);
+                foreach (var other in AllDocks) if (!ReferenceEquals(other, dock)) other.UpdatePinnedApps(apps);
+            })),
+            reducedTransparency: _vm.ReducedTransparency,
+            onRequestQuit: () => Dispatcher.BeginInvoke(new Action(RequestExplicitQuit)),
+            autoPauseInGames: _vm.AutoPauseInGames,
+            secondaryMonitor: secondaryMonitor,
+            onOpenApp: () => Dispatcher.BeginInvoke(new Action(RestoreFromTray)))
+        {
+            HideWhenCovered = _vm.DockHideWhenCovered
+        };
+        dock.SetCustomStartAction(StartActionFor(dock));
+        return dock;
+    }
+
+    private Action? StartActionFor(AuraFloatingDockWindow dock) => _vm.CustomStartMenuEnabled
+        ? () => Dispatcher.BeginInvoke(new Action(() => OnDockStartClick(dock)))
+        : null;
+
+    private void UpdateDock(AuraFloatingDockWindow dock, bool hideNativeTaskbar)
+    {
+        dock.SetCustomStartAction(StartActionFor(dock));
+        dock.HideWhenCovered = _vm.DockHideWhenCovered;
+        dock.UpdatePinnedApps(_vm.PinnedDockApps.ToList());
+        dock.ApplyThemeStyle(_vm.ReducedTransparency, hideNativeTaskbar);
+    }
+
+    /// <summary>One dock per extra monitor, matching whatever is plugged in now.</summary>
+    private void SyncSecondaryDocks()
+    {
+        var monitors = _floatingDock == null
+            ? new List<string>()
+            : ScreenAreas.GetAll().Where(a => !a.IsPrimary).Select(a => a.Device).ToList();
+        foreach (string gone in _secondaryDocks.Keys.Except(monitors).ToList())
+        {
+            try { _secondaryDocks[gone].Close(); } catch { }
+            _secondaryDocks.Remove(gone);
+        }
+        foreach (string monitor in monitors)
+        {
+            if (_secondaryDocks.TryGetValue(monitor, out var dock)) UpdateDock(dock, _vm.AutoHideNativeTaskbar);
+            else
+            {
+                _secondaryDocks[monitor] = dock = CreateDock(_vm.AutoHideNativeTaskbar, monitor);
+                dock.Show();
+            }
         }
     }
 
+    private void OnDisplaySettingsChanged(object? sender, EventArgs e) =>
+        Dispatcher.BeginInvoke(new Action(SyncSecondaryDocks), DispatcherPriority.Background);
+
     private void CloseFloatingDock()
     {
+        foreach (var dock in _secondaryDocks.Values.ToList())
+        {
+            try { dock.Close(); } catch { }
+        }
+        _secondaryDocks.Clear();
         if (_floatingDock != null)
         {
             try { _floatingDock.Close(); } catch { }
@@ -425,8 +515,26 @@ public partial class MainWindow : Window
             double? ov = _vm.WidgetConfig.WidgetOpacities != null && _vm.WidgetConfig.WidgetOpacities.TryGetValue(kv.Key.ToString(), out double v) ? v : (double?)null;
             kv.Value.ApplyThemeStyle(_vm.SelectedFontFamily, _vm.WidgetConfig.Opacity, reducedTransparency, opacityOverride: ov, hasOverrideArg: true);
         }
-        _floatingDock?.ApplyThemeStyle(reducedTransparency);
+        foreach (var dock in AllDocks) dock.ApplyThemeStyle(reducedTransparency);
         _startMenu?.ApplyThemeStyle(reducedTransparency, _vm.SelectedFontFamily, BuildStartMenuOptions());
+        RedrawTextBoxes(this);
+    }
+
+    /// <summary>
+    /// A WPF text box keeps its drawn lines, and can go on showing the old theme's text color after a switch
+    /// (dark text on dark). Setting its style again makes it draw from scratch.
+    /// </summary>
+    private static void RedrawTextBoxes(DependencyObject root)
+    {
+        foreach (object child in LogicalTreeHelper.GetChildren(root))
+        {
+            if (child is TextBox { Style: { } style } box)
+            {
+                box.Style = null;
+                box.Style = style;
+            }
+            else if (child is DependencyObject d) RedrawTextBoxes(d);
+        }
     }
 
     private void OnFontFamilyChanged(string family)
@@ -455,6 +563,9 @@ public partial class MainWindow : Window
         SyncSingleWidget(AuraDesktopWidgetWindow.WidgetKind.QuickNotes, cfg.ShowNotes, cfg);
         SyncSingleWidget(AuraDesktopWidgetWindow.WidgetKind.MediaPlayer, cfg.ShowMediaPlayer, cfg);
         SyncSingleWidget(AuraDesktopWidgetWindow.WidgetKind.Weather, cfg.ShowWeather, cfg);
+        SyncSingleWidget(AuraDesktopWidgetWindow.WidgetKind.Storage, cfg.ShowStorage, cfg);
+        SyncSingleWidget(AuraDesktopWidgetWindow.WidgetKind.Network, cfg.ShowNetwork, cfg);
+        SyncSingleWidget(AuraDesktopWidgetWindow.WidgetKind.Progress, cfg.ShowProgress, cfg);
         _vm.NotifyWidgetVisibilityChanged();
     }
 
@@ -479,22 +590,21 @@ public partial class MainWindow : Window
                 _vm.ReducedTransparency,
                 onAddMoreWidgets: () => Dispatcher.BeginInvoke(new Action(() =>
                 {
-                    if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
+                    RestoreFromTray();
                     NavigateTo(6, fromKeyboard: false);
-                    Activate();
                 })),
                 onRemoveWidget: k => Dispatcher.BeginInvoke(new Action(() => _vm.RemoveWidgetKind(k))),
                 onResetPositions: () => Dispatcher.BeginInvoke(new Action(() => _vm.ResetWidgetPositionsPublic())),
                 onWeatherCityChanged: c => Dispatcher.BeginInvoke(new Action(() => _vm.UpdateWeatherCity(c))),
-                onOpacityOverrideChanged: (k, ov) => Dispatcher.BeginInvoke(new Action(() => _vm.UpdateWidgetOpacityOverride(k, ov))));
+                onOpacityOverrideChanged: (k, ov) => Dispatcher.BeginInvoke(new Action(() => _vm.UpdateWidgetOpacityOverride(k, ov))),
+                onScaleChanged: (k, s) => _vm.UpdateWidgetScale(k, s),
+                onLockChanged: (k, locked, all) => Dispatcher.BeginInvoke(new Action(() => _vm.UpdateWidgetLock(k, locked, all))));
             _widgets[kind] = w;
             w.Show();
         }
         else
         {
-            var (tx, ty) = AuraDesktopWidgetWindow.GetPosition(cfg, kind);
-            w.Left = tx;
-            w.Top = ty;
+            w.ApplyLayout(cfg);
             double? ov = cfg.WidgetOpacities != null && cfg.WidgetOpacities.TryGetValue(kind.ToString(), out double v) ? v : (double?)null;
             w.ApplyThemeStyle(cfg.FontFamily, cfg.Opacity, _vm.ReducedTransparency, cfg.WeatherCity, opacityOverride: ov, hasOverrideArg: true);
         }
@@ -535,7 +645,7 @@ public partial class MainWindow : Window
         string newPath,
         AuraWallpaperTransition transition,
         Point normalizedOrigin,
-        Action applyAction)
+        Func<Task> applyAction)
     {
         DesktopWallpaperTransitionWindow.PlayTransition(this, oldPath, newPath, transition, normalizedOrigin, applyAction);
     }
@@ -595,6 +705,8 @@ public partial class MainWindow : Window
         _vm.SelectedNavIndex = index;
         MainScroll.ScrollToTop();
         UpdateNavPillPosition(index, instant: fromKeyboard);
+
+        RedrawTextBoxes(StageContainer);
 
         if (!fromKeyboard)
         {

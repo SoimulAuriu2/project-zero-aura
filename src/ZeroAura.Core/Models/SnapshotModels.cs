@@ -69,4 +69,12 @@ public sealed class RestorationSnapshot
 
     [DataMember(Name = "warnings", Order = 8)]
     public List<string> Warnings { get; set; } = new();
+
+    /// <summary>ZERO AURA's own settings from before the change; null in snapshots made before 1.6.2.</summary>
+    [DataMember(Name = "previousState", Order = 9, EmitDefaultValue = false)]
+    public string? PreviousState { get; set; }
+
+    /// <summary>Which parts of <see cref="PreviousState"/> this change replaced.</summary>
+    [DataMember(Name = "sections", Order = 10, EmitDefaultValue = false)]
+    public List<string>? Sections { get; set; }
 }

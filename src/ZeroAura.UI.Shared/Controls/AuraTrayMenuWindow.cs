@@ -43,6 +43,8 @@ public sealed class AuraTrayMenuWindow : Window
         ShowInTaskbar = false;
         Topmost = true;
         SizeToContent = SizeToContent.WidthAndHeight;
+        UseLayoutRounding = true;
+        TextOptions.SetTextFormattingMode(this, TextFormattingMode.Display);
 
         Color surface = TryFindResource("AuraSurfaceColor") is Color sc ? sc : Color.FromRgb(0x16, 0x1A, 0x24);
         Color accent = TryFindResource("AuraAccentColor") is Color ac ? ac : Color.FromRgb(0x82, 0xAC, 0xD9);
@@ -89,7 +91,6 @@ public sealed class AuraTrayMenuWindow : Window
             BorderBrush = rim,
             Background = cardBg,
             Padding = new Thickness(6),
-            Effect = shadow,
             Child = _itemsPanel
         };
 
@@ -99,6 +100,8 @@ public sealed class AuraTrayMenuWindow : Window
             RenderTransform = _shift,
             Opacity = 0.0
         };
+        // On its own element: an Effect on the card would redraw the text through a blurry bitmap.
+        _outer.Children.Add(new Border { Width = MenuWidth, CornerRadius = _card.CornerRadius, Background = cardBg, Effect = shadow });
         _outer.Children.Add(_card);
         Content = _outer;
 

@@ -42,7 +42,8 @@ public sealed class TransactionRecorder
     public void WriteRegistry(string hive, string keyPath, string valueName, object newValue, string valueKind)
     {
         string compositeKey = $"{hive}|{keyPath}|{valueName}";
-        if (_recordedRegKeys.Add(compositeKey))
+        bool added = _recordedRegKeys.Add(compositeKey);
+        if (added)
         {
             RegistryValueRecord existing = _registry.Read(hive, keyPath, valueName);
             Snapshot.RegistryBackups.Add(new RegistryValueBackup
@@ -57,7 +58,17 @@ public sealed class TransactionRecorder
             });
         }
 
-        _registry.Write(hive, keyPath, valueName, newValue, valueKind);
+        try
+        {
+            _registry.Write(hive, keyPath, valueName, newValue, valueKind);
+        }
+        catch when (added)
+        {
+            // Nothing changed, so rollback must not try to restore this value.
+            _recordedRegKeys.Remove(compositeKey);
+            Snapshot.RegistryBackups.RemoveAt(Snapshot.RegistryBackups.Count - 1);
+            throw;
+        }
     }
 
     public void DeleteRegistryValue(string hive, string keyPath, string valueName)
@@ -153,6 +164,33 @@ public sealed class TransactionRecorder
         string sha = _fs.ComputeSha256(destinationPath);
         UpdateAppliedSha(destinationPath, sha);
         return sha;
+    }
+
+    /// <summary>Saves how everything in <paramref name="other"/> looks now, before it is restored.</summary>
+    public void CaptureCurrent(RestorationSnapshot other)
+    {
+        foreach (var b in other.RegistryBackups)
+        {
+            if (!_recordedRegKeys.Add($"{b.Hive}|{b.KeyPath}|{b.ValueName}")) continue;
+            RegistryValueRecord now = _registry.Read(b.Hive, b.KeyPath, b.ValueName);
+            Snapshot.RegistryBackups.Add(new RegistryValueBackup
+            {
+                Hive = b.Hive, KeyPath = b.KeyPath, ValueName = b.ValueName,
+                ValueKind = now.Exists ? now.ValueKind : b.ValueKind,
+                Existed = now.Exists,
+                PreviousValue = now.Exists ? RegistryValueCodec.Encode(now.Value, now.ValueKind) : null
+            });
+        }
+        foreach (var f in other.InstalledFiles) RecordPreExistingFile(f.DestinationPath);
+    }
+
+    /// <summary>Call after the restore, so undoing it can tell its own files from ones the user changed.</summary>
+    public void FinishCapture()
+    {
+        foreach (var f in Snapshot.InstalledFiles)
+        {
+            if (_fs.FileExists(f.DestinationPath)) f.Sha256 = _fs.ComputeSha256(f.DestinationPath);
+        }
     }
 
     public void AddWarning(string message)

@@ -12,6 +12,7 @@
         WindowStartupLocation="CenterScreen"
         UseLayoutRounding="True"
         SnapsToDevicePixels="True"
+        TextOptions.TextFormattingMode="Display"
         Background="{DynamicResource AuraCanvasBrush}"
         Foreground="{DynamicResource AuraInkPrimaryBrush}"
         FontFamily="{StaticResource AuraBodyFont}"
@@ -315,6 +316,10 @@
                         <!-- Quiet Native Sidebar Footer -->
                         <StackPanel DockPanel.Dock="Bottom" Margin="4,0,4,0">
                             <Border Height="1" Background="{DynamicResource AuraBorderHairlineBrush}" Margin="0,0,0,12" />
+                            <Grid Margin="0,0,0,8">
+                                <TextBlock Text="{Binding AppVersionText, Mode=OneWay}" FontSize="11.5" Foreground="{DynamicResource AuraInkSecondaryBrush}" VerticalAlignment="Center" />
+                                <Button HorizontalAlignment="Right" Style="{StaticResource AuraGhostButtonStyle}" Content="{Binding UpdateText}" Command="{Binding UpdateCommand}" Padding="8,4" FontSize="11.5" ToolTip="Get new versions from GitHub" />
+                            </Grid>
                             <Grid>
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*" />
@@ -545,9 +550,12 @@
                                 <Grid Margin="0,0,0,14">
                                     <StackPanel>
                                         <TextBlock Text="Presets" Style="{StaticResource AuraDisplayTitleStyle}" />
-                                        <TextBlock Text="Save your complete desktop setup (wallpaper, icon tint, cursors, fonts, taskbar, widgets) as a portable .aurapreset file to share across PCs." Style="{StaticResource AuraBodyTextStyle}" Margin="0,5,0,0" MaxWidth="680" HorizontalAlignment="Left" />
+                                        <TextBlock Text="Save your complete desktop setup (wallpaper, icon tint, cursors, fonts, taskbar, widgets) as a portable .aurapreset file to share across PCs." Style="{StaticResource AuraBodyTextStyle}" Margin="0,5,0,0" MaxWidth="480" HorizontalAlignment="Left" />
                                     </StackPanel>
-                                    <Button HorizontalAlignment="Right" VerticalAlignment="Center" Style="{StaticResource AuraSecondaryButtonStyle}" Content="Import .aurapreset" Command="{Binding ImportPresetCommand}" />
+                                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                                        <Button Style="{StaticResource AuraSecondaryButtonStyle}" Content="Import preset" Command="{Binding ImportPresetCommand}" Margin="0,0,10,0" />
+                                        <Button Style="{StaticResource AuraPrimaryButtonStyle}" Content="Create preset" Command="{Binding NewPresetCommand}" />
+                                    </StackPanel>
                                 </Grid>
 
                                 <!-- Apple Sliding Underline Tabs: Community | Personal -->
@@ -578,7 +586,7 @@
                                             <DataTemplate>
                                                 <Border Margin="0,0,14,14" Background="{DynamicResource AuraSurfaceBrush}" BorderBrush="{DynamicResource AuraBorderHairlineBrush}" BorderThickness="1" CornerRadius="12" Padding="14">
                                                     <StackPanel>
-                                                        <Grid Height="132" SizeChanged="RoundedThumb_SizeChanged">
+                                                        <Grid Height="232" SizeChanged="RoundedThumb_SizeChanged">
                                                             <Image Source="{Binding PreviewImage}" Stretch="UniformToFill" RenderOptions.BitmapScalingMode="HighQuality" />
                                                         </Grid>
                                                         <Grid Margin="2,12,2,0">
@@ -618,7 +626,8 @@
                                     <!-- Save Current Setup Card -->
                                     <Border Style="{StaticResource AuraSurfaceCardStyle}" Margin="0,0,0,18">
                                         <StackPanel>
-                                            <TextBlock Text="Save current setup as a shareable preset" Style="{StaticResource AuraSectionTitleStyle}" Margin="0,0,0,12" />
+                                            <TextBlock Text="Save current setup as a shareable preset" Style="{StaticResource AuraSectionTitleStyle}" Margin="0,0,0,4" />
+                                            <TextBlock Text="Includes your wallpaper, light or dark mode, accent color, taskbar and dock apps, and your widgets with their places and sizes. Your weather city is left out." Style="{StaticResource AuraCaptionTextStyle}" TextWrapping="Wrap" Margin="0,0,0,12" />
                                             <Grid Margin="0,0,0,10">
                                                 <Grid.ColumnDefinitions>
                                                     <ColumnDefinition Width="2*" />
@@ -726,7 +735,16 @@
                                             <ItemsControl.ItemsPanel><ItemsPanelTemplate><WrapPanel /></ItemsPanelTemplate></ItemsControl.ItemsPanel>
                                             <ItemsControl.ItemTemplate>
                                                 <DataTemplate>
-                                                    <Button Style="{StaticResource AuraSecondaryButtonStyle}" Command="{Binding DataContext.SelectAccentCommand, RelativeSource={RelativeSource AncestorType=Window}}" CommandParameter="{Binding}" Margin="0,0,10,10" Padding="12,8">
+                                                    <Button Command="{Binding DataContext.SelectAccentCommand, RelativeSource={RelativeSource AncestorType=Window}}" CommandParameter="{Binding}" Margin="0,0,10,10" Padding="12,8">
+                                                        <Button.Style>
+                                                            <Style TargetType="Button" BasedOn="{StaticResource AuraSecondaryButtonStyle}">
+                                                                <Style.Triggers>
+                                                                    <DataTrigger Binding="{Binding IsSelected}" Value="True">
+                                                                        <Setter Property="BorderBrush" Value="{DynamicResource AuraAccentBrush}" />
+                                                                    </DataTrigger>
+                                                                </Style.Triggers>
+                                                            </Style>
+                                                        </Button.Style>
                                                         <StackPanel Orientation="Horizontal">
                                                             <Ellipse Width="14" Height="14" Fill="{Binding DarkBrush}" Margin="0,0,8,0" />
                                                             <TextBlock Text="{Binding Name}" FontSize="12.5" />
@@ -800,7 +818,7 @@
                                         <TextBlock Text="Click any thumbnail or click directly inside the preview to reveal from that point." Style="{StaticResource AuraBodyTextStyle}" Margin="0,4,0,0" />
                                     </StackPanel>
                                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
-                                        <Button Style="{StaticResource AuraSecondaryButtonStyle}" Content="Choose image" Command="{Binding BrowseCustomWallpaperCommand}" Margin="0,0,10,0" />
+                                        <Button Style="{StaticResource AuraSecondaryButtonStyle}" Content="Add your images" Command="{Binding BrowseCustomWallpaperCommand}" Margin="0,0,10,0" />
                                         <Button Style="{StaticResource AuraPrimaryButtonStyle}" Content="Set wallpaper" Command="{Binding ApplySelectedWallpaperCommand}" />
                                     </StackPanel>
                                 </Grid>
@@ -839,8 +857,8 @@
                                 </Grid>
 
                                 <ctrl:AuraSlidingSegmentedControl VisualVariant="Underline"
-                                                                  OptionLabels="All,Dark,Light,Lavender,Neutral,Lock Screen"
-                                                                  OptionValues="All,Dark,Light,Lavender,Neutral,Lock Screen"
+                                                                  OptionLabels="All,My wallpapers,Dark,Light,Lavender,Neutral,Lock Screen"
+                                                                  OptionValues="All,Mine,Dark,Light,Lavender,Neutral,Lock Screen"
                                                                   SelectedValue="{Binding SelectedWallpaperCategory, Mode=TwoWay}"
                                                                   Margin="0,0,0,16" />
 
@@ -864,7 +882,10 @@
                                                         <Image Source="{Binding Thumbnail}" Stretch="UniformToFill" RenderOptions.BitmapScalingMode="HighQuality" />
                                                     </Grid>
                                                     <TextBlock Text="{Binding Name}" FontWeight="SemiBold" FontSize="12.5" Margin="2,8,2,0" />
-                                                    <TextBlock Text="{Binding Category}" Style="{StaticResource AuraCaptionTextStyle}" Margin="2,1,2,0" />
+                                                    <Grid>
+                                                        <TextBlock Text="{Binding Category}" Style="{StaticResource AuraCaptionTextStyle}" Margin="2,1,2,0" VerticalAlignment="Center" />
+                                                        <Button HorizontalAlignment="Right" Style="{StaticResource AuraGhostButtonStyle}" Content="Remove" Command="{Binding DataContext.RemoveLocalWallpaperCommand, RelativeSource={RelativeSource AncestorType=Window}}" CommandParameter="{Binding}" Visibility="{Binding IsLocal, Converter={StaticResource BoolToVis}}" Padding="8,2" FontSize="11.5" />
+                                                    </Grid>
                                                 </StackPanel>
                                             </Border>
                                         </DataTemplate>
@@ -955,7 +976,7 @@
                                                 <Button Style="{StaticResource AuraGhostButtonStyle}" Content="Match accent" Command="{Binding MatchAccentToIconTintCommand}" Padding="8,4" FontSize="12" Margin="4,0,8,0" />
                                                 <TextBox Style="{StaticResource AuraTextBoxStyle}" Text="{Binding CustomIconTintHex, UpdateSourceTrigger=PropertyChanged}" Width="94" Padding="10,5" FontFamily="{StaticResource AuraMonoFont}" FontSize="12" TextAlignment="Center" />
                                             </StackPanel>
-                                            <CheckBox HorizontalAlignment="Right" VerticalAlignment="Center" Style="{StaticResource AuraToggleSwitchStyle}" IsChecked="{Binding RestartExplorerForIcons}" Content="Refresh Explorer" FontSize="12.5" />
+                                            <CheckBox HorizontalAlignment="Right" VerticalAlignment="Center" Style="{StaticResource AuraToggleSwitchStyle}" IsChecked="{Binding RestartExplorerForIcons}" Content="Folders and drives too" ToolTip="Windows asks for admin rights for these, and the desktop goes black for a few seconds while it reloads." FontSize="12.5" />
                                         </Grid>
 
                                         <TextBlock Text="{Binding IconPreviewModeCaption}" Style="{StaticResource AuraCaptionTextStyle}" Margin="0,0,0,10" TextWrapping="Wrap" />
@@ -1051,6 +1072,7 @@
                                         <WrapPanel Margin="0,0,0,8">
                                             <CheckBox Style="{StaticResource AuraToggleSwitchStyle}" IsChecked="{Binding FloatingDockEnabled}" Content="Enable frosted Floating Dock" Margin="0,0,22,8" />
                                             <CheckBox Style="{StaticResource AuraToggleSwitchStyle}" IsChecked="{Binding AutoHideNativeTaskbar}" Visibility="{Binding FloatingDockEnabled, Converter={StaticResource BoolToVis}}" Content="Hide native Windows taskbar while Dock is active" Margin="0,0,22,8" />
+                                            <CheckBox Style="{StaticResource AuraToggleSwitchStyle}" IsChecked="{Binding DockHideWhenCovered}" Visibility="{Binding FloatingDockEnabled, Converter={StaticResource BoolToVis}}" Content="Slide Dock away when a window needs the space" Margin="0,0,22,8" ToolTip="Move the pointer to the bottom edge of the screen to bring it back" />
                                         </WrapPanel>
                                         <StackPanel Margin="0,0,0,12">
                                             <CheckBox Style="{StaticResource AuraToggleSwitchStyle}" IsChecked="{Binding CustomStartMenuEnabled}" Content="Use ZERO AURA custom Start Menu" />
@@ -1181,25 +1203,46 @@
                                                     <CheckBox Style="{StaticResource AuraToggleSwitchStyle}" IsChecked="{Binding WidgetShowFocusTimer}" Content="Added" FontSize="11.5" />
                                                 </StackPanel>
                                             </Border>
-                                            <Border Background="{DynamicResource AuraElevatedBrush}" BorderBrush="{DynamicResource AuraBorderHairlineBrush}" BorderThickness="1" CornerRadius="10" Padding="12" Margin="0,0,6,4">
+                                            <Border Background="{DynamicResource AuraElevatedBrush}" BorderBrush="{DynamicResource AuraBorderHairlineBrush}" BorderThickness="1" CornerRadius="10" Padding="12" Margin="0,0,6,8">
                                                 <StackPanel>
                                                     <TextBlock Text="Quick Notes" FontWeight="SemiBold" FontSize="12.5" />
                                                     <TextBlock Text="Local scratchpad" Style="{StaticResource AuraCaptionTextStyle}" Margin="0,1,0,8" />
                                                     <CheckBox Style="{StaticResource AuraToggleSwitchStyle}" IsChecked="{Binding WidgetShowNotes}" Content="Added" FontSize="11.5" />
                                                 </StackPanel>
                                             </Border>
-                                            <Border Background="{DynamicResource AuraElevatedBrush}" BorderBrush="{DynamicResource AuraBorderHairlineBrush}" BorderThickness="1" CornerRadius="10" Padding="12" Margin="3,0,3,4">
+                                            <Border Background="{DynamicResource AuraElevatedBrush}" BorderBrush="{DynamicResource AuraBorderHairlineBrush}" BorderThickness="1" CornerRadius="10" Padding="12" Margin="3,0,3,8">
                                                 <StackPanel>
                                                     <TextBlock Text="Now Playing" FontWeight="SemiBold" FontSize="12.5" />
                                                     <TextBlock Text="Live Windows media" Style="{StaticResource AuraCaptionTextStyle}" Margin="0,1,0,8" />
                                                     <CheckBox Style="{StaticResource AuraToggleSwitchStyle}" IsChecked="{Binding WidgetShowMediaPlayer}" Content="Added" FontSize="11.5" />
                                                 </StackPanel>
                                             </Border>
-                                            <Border Background="{DynamicResource AuraElevatedBrush}" BorderBrush="{DynamicResource AuraBorderHairlineBrush}" BorderThickness="1" CornerRadius="10" Padding="12" Margin="6,0,0,4">
+                                            <Border Background="{DynamicResource AuraElevatedBrush}" BorderBrush="{DynamicResource AuraBorderHairlineBrush}" BorderThickness="1" CornerRadius="10" Padding="12" Margin="6,0,0,8">
                                                 <StackPanel>
                                                     <TextBlock Text="Weather" FontWeight="SemiBold" FontSize="12.5" />
                                                     <TextBlock Text="Live temp &amp; forecast" Style="{StaticResource AuraCaptionTextStyle}" Margin="0,1,0,8" />
                                                     <CheckBox Style="{StaticResource AuraToggleSwitchStyle}" IsChecked="{Binding WidgetShowWeather}" Content="Added" FontSize="11.5" />
+                                                </StackPanel>
+                                            </Border>
+                                            <Border Background="{DynamicResource AuraElevatedBrush}" BorderBrush="{DynamicResource AuraBorderHairlineBrush}" BorderThickness="1" CornerRadius="10" Padding="12" Margin="0,0,6,4">
+                                                <StackPanel>
+                                                    <TextBlock Text="Storage" FontWeight="SemiBold" FontSize="12.5" />
+                                                    <TextBlock Text="Free space per drive" Style="{StaticResource AuraCaptionTextStyle}" Margin="0,1,0,8" />
+                                                    <CheckBox Style="{StaticResource AuraToggleSwitchStyle}" IsChecked="{Binding WidgetShowStorage}" Content="Added" FontSize="11.5" />
+                                                </StackPanel>
+                                            </Border>
+                                            <Border Background="{DynamicResource AuraElevatedBrush}" BorderBrush="{DynamicResource AuraBorderHairlineBrush}" BorderThickness="1" CornerRadius="10" Padding="12" Margin="3,0,3,4">
+                                                <StackPanel>
+                                                    <TextBlock Text="Network Speed" FontWeight="SemiBold" FontSize="12.5" />
+                                                    <TextBlock Text="Download &amp; upload" Style="{StaticResource AuraCaptionTextStyle}" Margin="0,1,0,8" />
+                                                    <CheckBox Style="{StaticResource AuraToggleSwitchStyle}" IsChecked="{Binding WidgetShowNetwork}" Content="Added" FontSize="11.5" />
+                                                </StackPanel>
+                                            </Border>
+                                            <Border Background="{DynamicResource AuraElevatedBrush}" BorderBrush="{DynamicResource AuraBorderHairlineBrush}" BorderThickness="1" CornerRadius="10" Padding="12" Margin="6,0,0,4">
+                                                <StackPanel>
+                                                    <TextBlock Text="Time Progress" FontWeight="SemiBold" FontSize="12.5" />
+                                                    <TextBlock Text="Day, month &amp; year" Style="{StaticResource AuraCaptionTextStyle}" Margin="0,1,0,8" />
+                                                    <CheckBox Style="{StaticResource AuraToggleSwitchStyle}" IsChecked="{Binding WidgetShowProgress}" Content="Added" FontSize="11.5" />
                                                 </StackPanel>
                                             </Border>
                                         </UniformGrid>
@@ -1224,7 +1267,7 @@
                                             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
                                                 <Button Style="{StaticResource AuraGhostButtonStyle}" Content="Preview plan" Command="{Binding PreviewDryRunCommand}" Margin="0,0,8,0" />
                                                 <Button Style="{StaticResource AuraGhostButtonStyle}" Content="Refresh" Command="{Binding RefreshSnapshotsCommand}" Margin="0,0,8,0" />
-                                                <Button Style="{StaticResource AuraSecondaryButtonStyle}" Content="Restore latest" Command="{Binding RestoreLatestSnapshotCommand}" Margin="0,0,8,0" Padding="12,7" />
+                                                <Button Style="{StaticResource AuraSecondaryButtonStyle}" Content="Undo last change" Command="{Binding RestoreLatestSnapshotCommand}" Margin="0,0,8,0" Padding="12,7" />
                                                 <Button Style="{StaticResource AuraSecondaryButtonStyle}" Content="Reset to stock" Command="{Binding RequestResetConfirmCommand}" Padding="12,7" />
                                             </StackPanel>
                                         </Grid>
@@ -1255,7 +1298,8 @@
 
                                         <TextBlock Text="No snapshots recorded yet. Your first theme or appearance change creates a reversible snapshot automatically." Style="{StaticResource AuraCaptionTextStyle}" Visibility="{Binding HasNoSnapshots, Converter={StaticResource BoolToVis}}" Margin="0,2,0,4" />
 
-                                        <ItemsControl ItemsSource="{Binding Snapshots}">
+                                        <TextBlock Text="Restore takes everything back to just before that change. You can undo a restore too." Style="{StaticResource AuraCaptionTextStyle}" Margin="0,0,0,10" />
+                                        <ItemsControl ItemsSource="{Binding VisibleSnapshots}">
                                             <ItemsControl.ItemTemplate>
                                                 <DataTemplate>
                                                     <Border Margin="0,0,0,8" Padding="12,10" CornerRadius="8" Background="{DynamicResource AuraElevatedBrush}" BorderBrush="{DynamicResource AuraBorderHairlineBrush}" BorderThickness="1">
@@ -1272,6 +1316,7 @@
                                                 </DataTemplate>
                                             </ItemsControl.ItemTemplate>
                                         </ItemsControl>
+                                        <Button HorizontalAlignment="Center" Style="{StaticResource AuraGhostButtonStyle}" Content="{Binding SnapshotToggleText}" Command="{Binding ToggleSnapshotsCommand}" Visibility="{Binding HasMoreSnapshots, Converter={StaticResource BoolToVis}}" />
                                     </StackPanel>
                                 </Border>
 
@@ -1308,10 +1353,10 @@
                         <Border.RenderTransform>
                             <TranslateTransform x:Name="ToastShift" Y="24" />
                         </Border.RenderTransform>
-                        <StackPanel Orientation="Horizontal">
+                        <DockPanel>
                             <Ellipse x:Name="ToastDot" Width="8" Height="8" Fill="{DynamicResource AuraSuccessBrush}" Margin="0,0,10,0" VerticalAlignment="Center" />
                             <TextBlock Text="{Binding ToastMessage}" FontSize="12.5" Foreground="{DynamicResource AuraInkPrimaryBrush}" TextWrapping="Wrap" VerticalAlignment="Center" />
-                        </StackPanel>
+                        </DockPanel>
                     </Border>
                 </Grid>
             </Grid>

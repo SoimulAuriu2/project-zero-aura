@@ -591,6 +591,8 @@
         <Setter Property="SnapsToDevicePixels" Value="True" />
         <Setter Property="OverridesDefaultStyle" Value="True" />
         <Setter Property="HasDropShadow" Value="False" />
+        <Setter Property="UseLayoutRounding" Value="True" />
+        <Setter Property="TextOptions.TextFormattingMode" Value="Display" />
         <Setter Property="Background" Value="{DynamicResource AuraElevatedBrush}" />
         <Setter Property="BorderBrush" Value="{DynamicResource AuraBorderStrongBrush}" />
         <Setter Property="Foreground" Value="{DynamicResource AuraInkPrimaryBrush}" />
@@ -599,17 +601,21 @@
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="{x:Type ContextMenu}">
-                    <Border Margin="10"
-                            Padding="5"
+                    <Grid Margin="10">
+                    <!-- The shadow sits on its own element: an Effect turns everything inside it, text included, into a blurry bitmap. -->
+                    <Border CornerRadius="12" Background="{TemplateBinding Background}">
+                        <Border.Effect>
+                            <DropShadowEffect Color="Black" BlurRadius="18" ShadowDepth="4" Direction="270" Opacity="0.38" RenderingBias="Performance" />
+                        </Border.Effect>
+                    </Border>
+                    <Border Padding="5"
                             CornerRadius="12"
                             Background="{TemplateBinding Background}"
                             BorderBrush="{TemplateBinding BorderBrush}"
                             BorderThickness="1">
-                        <Border.Effect>
-                            <DropShadowEffect Color="Black" BlurRadius="18" ShadowDepth="4" Direction="270" Opacity="0.38" RenderingBias="Performance" />
-                        </Border.Effect>
                         <StackPanel IsItemsHost="True" KeyboardNavigation.DirectionalNavigation="Cycle" />
                     </Border>
+                    </Grid>
                 </ControlTemplate>
             </Setter.Value>
         </Setter>
@@ -681,8 +687,10 @@
                                     <ColumnDefinition Width="*" />
                                     <ColumnDefinition Width="Auto" />
                                 </Grid.ColumnDefinitions>
+                                <!-- LineHeight: the rounded line of Display text is too short and cuts the tails off letters like g. -->
                                 <ContentPresenter ContentSource="Header"
                                                   RecognizesAccessKey="True"
+                                                  TextBlock.LineHeight="19"
                                                   VerticalAlignment="Center"
                                                   TextElement.Foreground="{TemplateBinding Foreground}" />
                                 <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
@@ -691,6 +699,16 @@
                                                FontSize="11"
                                                Margin="18,0,0,0"
                                                VerticalAlignment="Center" />
+                                    <Path x:Name="Check"
+                                          Data="M 1,5 L 4,8 L 10,1"
+                                          Stroke="{DynamicResource AuraAccentBrush}"
+                                          StrokeThickness="1.8"
+                                          StrokeStartLineCap="Round"
+                                          StrokeEndLineCap="Round"
+                                          StrokeLineJoin="Round"
+                                          Margin="14,0,0,0"
+                                          Visibility="Hidden"
+                                          VerticalAlignment="Center" />
                                     <Path x:Name="SubArrow"
                                           Data="M 1,1 L 5,5 L 1,9"
                                           Stroke="{DynamicResource AuraInkMutedBrush}"
@@ -714,22 +732,31 @@
                                IsOpen="{Binding IsSubmenuOpen, RelativeSource={RelativeSource TemplatedParent}}"
                                Placement="Right"
                                PopupAnimation="Fade">
-                            <Border Margin="10"
-                                    Padding="5"
+                            <Grid Margin="10">
+                            <Border CornerRadius="12" Background="{DynamicResource AuraElevatedBrush}">
+                                <Border.Effect>
+                                    <DropShadowEffect Color="Black" BlurRadius="18" ShadowDepth="4" Direction="270" Opacity="0.38" RenderingBias="Performance" />
+                                </Border.Effect>
+                            </Border>
+                            <Border Padding="5"
                                     CornerRadius="12"
                                     Background="{DynamicResource AuraElevatedBrush}"
                                     BorderBrush="{DynamicResource AuraBorderStrongBrush}"
                                     BorderThickness="1">
-                                <Border.Effect>
-                                    <DropShadowEffect Color="Black" BlurRadius="18" ShadowDepth="4" Direction="270" Opacity="0.38" RenderingBias="Performance" />
-                                </Border.Effect>
                                 <StackPanel IsItemsHost="True" KeyboardNavigation.DirectionalNavigation="Cycle" />
                             </Border>
+                            </Grid>
                         </Popup>
                     </Grid>
                     <ControlTemplate.Triggers>
                         <Trigger Property="HasItems" Value="True">
                             <Setter TargetName="SubArrow" Property="Visibility" Value="Visible" />
+                        </Trigger>
+                        <Trigger Property="IsCheckable" Value="False">
+                            <Setter TargetName="Check" Property="Visibility" Value="Collapsed" />
+                        </Trigger>
+                        <Trigger Property="IsChecked" Value="True">
+                            <Setter TargetName="Check" Property="Visibility" Value="Visible" />
                         </Trigger>
                         <Trigger Property="IsHighlighted" Value="True">
                             <Setter TargetName="Bd" Property="Background" Value="{DynamicResource AuraControlHoverBrush}" />

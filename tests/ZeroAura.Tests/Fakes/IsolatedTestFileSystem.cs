@@ -55,6 +55,9 @@ public sealed class IsolatedTestFileSystem : IFileSystem, IDisposable
         File.WriteAllText(path, content, new UTF8Encoding(false));
     }
 
+    public void ReplaceAllText(string path, string content, string backupPath) =>
+        ZeroAura.Core.Serialization.AtomicFile.WriteAllText(path, content, backupPath);
+
     public void CopyFile(string sourcePath, string destinationPath, bool overwrite = true)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(destinationPath)!);

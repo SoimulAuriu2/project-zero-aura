@@ -1,7 +1,10 @@
+using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using Microsoft.Win32;
@@ -11,18 +14,16 @@ using ZeroAura.UI.Shared.Helpers;
 namespace ZeroAura.UI.Shared.Controls;
 
 /// <summary>
-/// Pure-Win32 WS_EX_LAYERED GDI child window placed directly behind desktop icons (SHELLDLL_DefView)
-/// and above WorkerW inside Progman on Windows 11 24H2/25H2/26300 (WS_EX_NOREDIRECTIONBITMAP).
-/// Because WS_EX_LAYERED is set AT WINDOW CREATION TIME via CreateWindowExW and content is rendered
-/// via 32-bit DIBSections + BitBlt/regions/AlphaBlend, it composites reliably at 60 FPS directly
-/// beneath desktop icons, widgets, and app windows with zero white flash or focus steal.
+/// Win32 layered child window placed between the desktop icons (SHELLDLL_DefView) and the wallpaper (WorkerW).
+/// It shows the old wallpaper, the real one is applied underneath straight away, and the reveal plays on its own
+/// render thread so neither the app nor Explorer can stall it. Layered child windows need the supportedOS entry
+/// in the host exe's app.manifest; without it CreateWindowExW fails and the wallpaper is applied unanimated.
 /// </summary>
 public sealed class DesktopWallpaperTransitionWindow
 {
     private const string WindowClassName = "ZeroAuraDesktopTransitionCls";
 
     private const uint WsChild = 0x40000000;
-    private const uint WsPopup = 0x80000000;
     private const uint WsExTransparent = 0x00000020;
     private const uint WsExToolWindow = 0x00000080;
     private const uint WsExLayered = 0x00080000;
@@ -37,9 +38,7 @@ public sealed class DesktopWallpaperTransitionWindow
 
     private const uint SwpNoSize = 0x0001;
     private const uint SwpNoMove = 0x0002;
-    private const uint SwpNoZOrder = 0x0004;
     private const uint SwpNoActivate = 0x0010;
-    private const uint SwpFrameChanged = 0x0020;
     private const uint SwpShowWindow = 0x0040;
 
     private const int SmXVirtualScreen = 76;
@@ -47,17 +46,19 @@ public sealed class DesktopWallpaperTransitionWindow
     private const int SmCxVirtualScreen = 78;
     private const int SmCyVirtualScreen = 79;
 
-    private const uint RdwInvalidate = 0x0001;
-    private const uint RdwAllChildren = 0x0080;
-    private const uint RdwUpdateNow = 0x0100;
-
     private const uint SrcCopy = 0x00CC0020;
     private const uint DibRgbColors = 0;
-    private const byte AcSrcOver = 0x00;
+    private const uint GwHwndPrev = 3;
+    private const uint PmRemove = 0x0001;
 
-    private static readonly IntPtr HwndBottom = new(1);
+    private const int BlockSize = 32;
+    private const double DurationMs = 1200.0;
+    private const double FadeOutMs = 200.0;
+    private const double ExplorerSettleMs = 700.0;
+    private const double MaxHoldMs = 15000.0;
 
     private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+    private delegate bool MonitorEnumProc(IntPtr monitor, IntPtr hdc, ref NativeRect rect, IntPtr lParam);
     private delegate IntPtr WndProcDelegate(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
 
     [StructLayout(LayoutKind.Sequential)]
@@ -70,11 +71,15 @@ public sealed class DesktopWallpaperTransitionWindow
     }
 
     [StructLayout(LayoutKind.Sequential)]
-    private struct NativePoint
+    private struct NativeMsg
     {
-        public int X;
-        public int Y;
-        public NativePoint(int x, int y) { X = x; Y = y; }
+        public IntPtr hwnd;
+        public uint message;
+        public IntPtr wParam;
+        public IntPtr lParam;
+        public uint time;
+        public int ptX;
+        public int ptY;
     }
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
@@ -126,15 +131,6 @@ public sealed class DesktopWallpaperTransitionWindow
     private struct BitmapInfo
     {
         public BitmapInfoHeader bmiHeader;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct BlendFunction
-    {
-        public byte BlendOp;
-        public byte BlendFlags;
-        public byte SourceConstantAlpha;
-        public byte AlphaFormat;
     }
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
@@ -200,16 +196,6 @@ public sealed class DesktopWallpaperTransitionWindow
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool GetWindowRect(IntPtr hWnd, out NativeRect lpRect);
 
-    [DllImport("user32.dll")]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool RedrawWindow(IntPtr hWnd, IntPtr lprcUpdate, IntPtr hrgnUpdate, uint flags);
-
-    [DllImport("user32.dll")]
-    private static extern IntPtr GetDC(IntPtr hWnd);
-
-    [DllImport("user32.dll")]
-    private static extern int ReleaseDC(IntPtr hWnd, IntPtr hDC);
-
     [DllImport("gdi32.dll")]
     private static extern IntPtr CreateCompatibleDC(IntPtr hDC);
 
@@ -233,53 +219,55 @@ public sealed class DesktopWallpaperTransitionWindow
     private static extern bool BitBlt(
         IntPtr hdcDest, int xDest, int yDest, int w, int h, IntPtr hdcSrc, int xSrc, int ySrc, uint rop);
 
-    [DllImport("gdi32.dll")]
-    private static extern int SelectClipRgn(IntPtr hdc, IntPtr hrgn);
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetWindow(IntPtr hWnd, uint uCmd);
 
-    [DllImport("gdi32.dll")]
-    private static extern IntPtr CreateEllipticRgn(int x1, int y1, int x2, int y2);
-
-    [DllImport("gdi32.dll")]
-    private static extern IntPtr CreateRoundRectRgn(int x1, int y1, int x2, int y2, int cx, int cy);
-
-    [DllImport("gdi32.dll")]
-    private static extern IntPtr CreatePolygonRgn(NativePoint[] pptl, int cPoint, int iMode);
-
-    [DllImport("msimg32.dll")]
+    [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool AlphaBlend(
-        IntPtr hdcDest, int xoriginDest, int yoriginDest, int wDest, int hDest,
-        IntPtr hdcSrc, int xoriginSrc, int yoriginSrc, int wSrc, int hSrc, BlendFunction ftn);
+    private static extern bool IsWindow(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool PeekMessageW(out NativeMsg msg, IntPtr hWnd, uint min, uint max, uint remove);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr DispatchMessageW(ref NativeMsg msg);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool EnumDisplayMonitors(IntPtr hdc, IntPtr clip, MonitorEnumProc callback, IntPtr lParam);
+
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmFlush();
 
     private static readonly WndProcDelegate SharedWndProc = StaticWndProc;
-    private static readonly Dictionary<IntPtr, DesktopWallpaperTransitionWindow> ActiveInstances = new();
+    private static readonly ConcurrentDictionary<IntPtr, DesktopWallpaperTransitionWindow> ActiveInstances = new();
     private static ushort _classAtom;
     private static DesktopWallpaperTransitionWindow? _current;
+    private static Task _applyChain = Task.CompletedTask;
 
-    private readonly int _width;
-    private readonly int _height;
+    private readonly int _left, _top, _width, _height;
     private readonly AuraWallpaperTransition _transition;
     private readonly Point _origin;
-    private readonly Dispatcher _dispatcher;
+    private readonly object _gate = new();
+    private readonly ManualResetEventSlim _frozen = new(false);
+    private readonly ManualResetEventSlim _released = new(false);
+    private volatile bool _handoff;
+    private bool _closed;
 
     private IntPtr _hwnd;
+    private IntPtr _progman;
     private IntPtr _shellDefView;
-    private IntPtr _oldDc, _oldDib, _oldPrev;
-    private IntPtr _newDc, _newDib, _newPrev;
-    private IntPtr _backDc, _backDib, _backPrev;
-    private AuraSpringAnimator? _spring;
-    private DispatcherTimer? _holdTimer;
-    private DispatcherTimer? _safetyTimer;
-    private bool _disposed;
+    private IntPtr _backDc, _backDib, _backPrev, _backBits;
+    private int[] _old = Array.Empty<int>();
+    private int[] _new = Array.Empty<int>();
+    private bool[] _finishedBlocks = Array.Empty<bool>();
 
     private DesktopWallpaperTransitionWindow(
-        Dispatcher dispatcher,
-        int width,
-        int height,
-        AuraWallpaperTransition transition,
-        Point origin)
+        int left, int top, int width, int height, AuraWallpaperTransition transition, Point origin)
     {
-        _dispatcher = dispatcher;
+        _left = left;
+        _top = top;
         _width = width;
         _height = height;
         _transition = transition;
@@ -295,7 +283,7 @@ public sealed class DesktopWallpaperTransitionWindow
 
         if (msg == WmPaint)
         {
-            if (ActiveInstances.TryGetValue(hWnd, out var inst) && !inst._disposed && inst._backDc != IntPtr.Zero)
+            if (ActiveInstances.TryGetValue(hWnd, out var inst) && inst._backDc != IntPtr.Zero)
             {
                 IntPtr hdc = BeginPaint(hWnd, out PaintStruct ps);
                 if (hdc != IntPtr.Zero)
@@ -308,7 +296,7 @@ public sealed class DesktopWallpaperTransitionWindow
         }
         else if (msg == WmDestroy)
         {
-            ActiveInstances.Remove(hWnd);
+            ActiveInstances.TryRemove(hWnd, out _);
         }
 
         return DefWindowProcW(hWnd, msg, wParam, lParam);
@@ -362,497 +350,412 @@ public sealed class DesktopWallpaperTransitionWindow
         return !string.IsNullOrWhiteSpace(fallbackPath) && File.Exists(fallbackPath) ? fallbackPath : null;
     }
 
+    /// <summary>
+    /// Must be called on the UI thread. <paramref name="applyRealWallpaper"/> runs exactly once on that thread and
+    /// its task must complete when Windows has been given the new wallpaper.
+    /// </summary>
     public static void PlayTransition(
         Window? ownerWindow,
         string? oldWallpaperPath,
         string newWallpaperPath,
         AuraWallpaperTransition transition,
         Point normalizedOrigin,
-        Action applyRealWallpaperAction,
-        Action? onFinished = null)
+        Func<Task> applyRealWallpaper)
     {
-        if (AuraMotion.ShouldReduceMotion ||
-            string.IsNullOrWhiteSpace(newWallpaperPath) ||
-            !File.Exists(newWallpaperPath))
-        {
-            applyRealWallpaperAction();
-            onFinished?.Invoke();
-            return;
-        }
-
-        Dispatcher disp = ownerWindow?.Dispatcher ?? Application.Current?.Dispatcher ?? Dispatcher.CurrentDispatcher;
-        int vx = GetSystemMetrics(SmXVirtualScreen);
-        int vy = GetSystemMetrics(SmYVirtualScreen);
         int vw = GetSystemMetrics(SmCxVirtualScreen);
         int vh = GetSystemMetrics(SmCyVirtualScreen);
-        if (vw <= 0 || vh <= 0)
+        if (AuraMotion.ShouldReduceMotion || vw <= 0 || vh <= 0 ||
+            !File.Exists(newWallpaperPath) || !EnsureWindowClassRegistered())
         {
-            applyRealWallpaperAction();
-            onFinished?.Invoke();
+            _ = ApplyInOrderAsync(applyRealWallpaper);
             return;
         }
 
-        BitmapImage? oldBmp = TryLoadBitmap(oldWallpaperPath, Math.Min(vw, 1920));
-        BitmapImage? newBmp = TryLoadBitmap(newWallpaperPath, Math.Min(vw, 1920));
-        if (oldBmp == null || newBmp == null)
-        {
-            applyRealWallpaperAction();
-            onFinished?.Invoke();
-            return;
-        }
-
-        // Cancel any previous in-flight desktop transition cleanly.
-        try { _current?.Dispose(applyPending: applyRealWallpaperAction); } catch { }
-
-        var inst = new DesktopWallpaperTransitionWindow(disp, vw, vh, transition, normalizedOrigin);
+        Dispatcher ui = ownerWindow?.Dispatcher ?? Application.Current?.Dispatcher ?? Dispatcher.CurrentDispatcher;
+        var previous = _current;
+        var inst = new DesktopWallpaperTransitionWindow(
+            GetSystemMetrics(SmXVirtualScreen), GetSystemMetrics(SmYVirtualScreen), vw, vh, transition, normalizedOrigin);
         _current = inst;
 
-        bool applied = false;
-        void EnsureApplied()
+        var thread = new Thread(() => inst.Run(
+            previous, oldWallpaperPath, newWallpaperPath,
+            () => ui.InvokeAsync(() => ApplyInOrderAsync(applyRealWallpaper)).Task.Unwrap()))
         {
-            if (applied) return;
-            applied = true;
-            try { applyRealWallpaperAction(); } catch { }
-        }
+            IsBackground = true,
+            Name = "ZeroAura wallpaper transition",
+            Priority = ThreadPriority.AboveNormal
+        };
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+    }
 
-        try
+    /// <summary>Queues applies so that when wallpapers are switched rapidly the last one picked wins.</summary>
+    private static Task ApplyInOrderAsync(Func<Task> apply)
+    {
+        return _applyChain = Next(_applyChain);
+
+        async Task Next(Task previous)
         {
-            if (!EnsureWindowClassRegistered() ||
-                !inst.CreateScaledDib(oldBmp, out inst._oldDc, out inst._oldDib, out inst._oldPrev) ||
-                !inst.CreateScaledDib(newBmp, out inst._newDc, out inst._newDib, out inst._newPrev) ||
-                !inst.CreateEmptyDib(out inst._backDc, out inst._backDib, out inst._backPrev))
-            {
-                inst.Dispose(null);
-                EnsureApplied();
-                onFinished?.Invoke();
-                return;
-            }
-
-            // Seed back buffer with old wallpaper before showing so frame 0 has zero flicker.
-            BitBlt(inst._backDc, 0, 0, vw, vh, inst._oldDc, 0, 0, SrcCopy);
-            oldBmp = null;
-            newBmp = null;
-
-            if (!inst.CreateAndAttachHostWindow(vx, vy, vw, vh))
-            {
-                inst.Dispose(null);
-                EnsureApplied();
-                onFinished?.Invoke();
-                return;
-            }
-
-            inst._safetyTimer = new DispatcherTimer(DispatcherPriority.Background, disp)
-            {
-                Interval = TimeSpan.FromMilliseconds(3200)
-            };
-            inst._safetyTimer.Tick += (_, _) =>
-            {
-                EnsureApplied();
-                inst.Dispose(null);
-                onFinished?.Invoke();
-            };
-            inst._safetyTimer.Start();
-
-            inst._spring = new AuraSpringAnimator(0.0, t =>
-            {
-                if (inst._disposed) return;
-                double clamped = Math.Max(0.0, Math.Min(1.0, t));
-                inst.RenderFrame(clamped);
-
-                // Apply real Windows wallpaper only AFTER the 60 FPS spring finishes so Explorer's
-                // WM_SETTINGCHANGE broadcast never hitches or stalls the transition mid-flight.
-                if (clamped >= 0.996)
-                {
-                    inst.RenderFrame(1.0);
-                    EnsureApplied();
-                    inst._spring?.Stop();
-                    inst._holdTimer = new DispatcherTimer(DispatcherPriority.Background, disp)
-                    {
-                        Interval = TimeSpan.FromMilliseconds(420)
-                    };
-                    inst._holdTimer.Tick += (_, _) =>
-                    {
-                        inst._holdTimer?.Stop();
-                        inst.Dispose(null);
-                        onFinished?.Invoke();
-                    };
-                    inst._holdTimer.Start();
-                }
-            }, dampingRatio: 1.0, response: 0.58, epsilon: 0.002);
-
-            inst._spring.SetTarget(1.0);
-        }
-        catch
-        {
-            inst.Dispose(null);
-            EnsureApplied();
-            onFinished?.Invoke();
+            await previous;
+            try { await apply(); } catch { }
         }
     }
 
-    private bool CreateAndAttachHostWindow(int vx, int vy, int vw, int vh)
+    private void Run(DesktopWallpaperTransitionWindow? previous, string? oldPath, string newPath, Func<Task> apply)
     {
-        IntPtr hInst = GetModuleHandleW(null);
-        uint exStyle = WsExLayered | WsExTransparent | WsExToolWindow | WsExNoActivate;
-
-        IntPtr progman = FindWindowW("Progman", null);
-        if (progman != IntPtr.Zero)
+        Task? applying = null;
+        try
         {
-            SendMessageTimeoutW(progman, WmSpawnWorker, new IntPtr(0xD), new IntPtr(0x1), SmtoNormal, 500, out _);
-
-            // Path A: Windows 11 24H2/25H2/26300 Raised Desktop (SHELLDLL_DefView is direct child of Progman).
-            IntPtr defView = FindWindowExW(progman, IntPtr.Zero, "SHELLDLL_DefView", null);
-            if (defView != IntPtr.Zero)
+            List<Int32Rect> monitors = GetMonitors();
+            int[]? next = LoadPixels(newPath, monitors);
+            // Start from what is on screen right now, so switching mid-reveal never jumps.
+            int[]? start = next == null ? null : previous?.FreezeAndSnapshot() ?? LoadPixels(oldPath, monitors);
+            if (next != null && start != null && start.Length == next.Length && CreateBackBuffer())
             {
-                _shellDefView = defView;
-                IntPtr bgWorker = FindWindowExW(progman, IntPtr.Zero, "WorkerW", null);
-                int x = 0, y = 0;
-                if (GetWindowRect(progman, out NativeRect pr))
+                _old = start;
+                _new = next;
+                _finishedBlocks = new bool[((_width + BlockSize - 1) / BlockSize) * ((_height + BlockSize - 1) / BlockSize)];
+                Marshal.Copy(_old, 0, _backBits, _old.Length);
+                if (CreateHostWindow())
                 {
-                    x = vx - pr.Left;
-                    y = vy - pr.Top;
-                }
-
-                // WS_EX_LAYERED MUST be passed at CreateWindowExW time on Windows 11 26300.
-                _hwnd = CreateWindowExW(exStyle, WindowClassName, string.Empty, WsChild, x, y, vw, vh, progman, IntPtr.Zero, hInst, IntPtr.Zero);
-                if (_hwnd != IntPtr.Zero)
-                {
-                    ActiveInstances[_hwnd] = this;
-                    SetLayeredWindowAttributes(_hwnd, 0, 255, LwaAlpha);
-                    SetWindowPos(_hwnd, defView, x, y, vw, vh, SwpNoActivate | SwpShowWindow | SwpFrameChanged);
-                    if (bgWorker != IntPtr.Zero)
-                    {
-                        SetWindowPos(bgWorker, _hwnd, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpNoActivate);
-                    }
-                    RedrawWindow(defView, IntPtr.Zero, IntPtr.Zero, RdwInvalidate | RdwAllChildren | RdwUpdateNow);
-                    UpdateWindow(_hwnd);
-                    return true;
-                }
-            }
-
-            // Path B: Pre-24H2 Windows 10/11 sibling WorkerW behind SHELLDLL_DefView.
-            SendMessageTimeoutW(progman, WmSpawnWorker, IntPtr.Zero, IntPtr.Zero, SmtoNormal, 500, out _);
-            IntPtr holderWorker = IntPtr.Zero;
-            IntPtr foundDef = IntPtr.Zero;
-            EnumWindows((top, _) =>
-            {
-                IntPtr child = FindWindowExW(top, IntPtr.Zero, "SHELLDLL_DefView", null);
-                if (child != IntPtr.Zero)
-                {
-                    holderWorker = top;
-                    foundDef = child;
-                    return false;
-                }
-                return true;
-            }, IntPtr.Zero);
-
-            if (holderWorker != IntPtr.Zero)
-            {
-                IntPtr targetWorker = FindWindowExW(IntPtr.Zero, holderWorker, "WorkerW", null);
-                if (targetWorker != IntPtr.Zero)
-                {
-                    _shellDefView = foundDef;
-                    int tx = 0, ty = 0;
-                    if (GetWindowRect(targetWorker, out NativeRect wr))
-                    {
-                        tx = vx - wr.Left;
-                        ty = vy - wr.Top;
-                    }
-                    _hwnd = CreateWindowExW(exStyle, WindowClassName, string.Empty, WsChild, tx, ty, vw, vh, targetWorker, IntPtr.Zero, hInst, IntPtr.Zero);
-                    if (_hwnd != IntPtr.Zero)
-                    {
-                        ActiveInstances[_hwnd] = this;
-                        SetLayeredWindowAttributes(_hwnd, 0, 255, LwaAlpha);
-                        SetWindowPos(_hwnd, IntPtr.Zero, tx, ty, vw, vh, SwpNoZOrder | SwpNoActivate | SwpShowWindow | SwpFrameChanged);
-                        UpdateWindow(_hwnd);
-                        return true;
-                    }
+                    DwmFlush();
+                    previous?._released.Set();
+                    applying = apply();
+                    Animate(applying);
                 }
             }
         }
+        catch { }
+        finally
+        {
+            try { applying ??= apply(); } catch { }
+            previous?._released.Set();
+            Close();
+            Dispatcher.CurrentDispatcher.InvokeShutdown();
+        }
+    }
 
-        // Path C fallback: bottom-most top-level layered popup window.
-        _hwnd = CreateWindowExW(exStyle, WindowClassName, string.Empty, WsPopup, vx, vy, vw, vh, IntPtr.Zero, IntPtr.Zero, hInst, IntPtr.Zero);
+    private void Animate(Task applying)
+    {
+        // Same curve as swww/awww, the wallpaper daemon most Hyprland setups use.
+        var ease = new KeySpline(0.54, 0.0, 0.34, 0.99);
+        var clock = Stopwatch.StartNew();
+        double t = 0.0;
+        while (t < 1.0)
+        {
+            if (!Pump()) return;
+            t = Math.Min(1.0, clock.Elapsed.TotalMilliseconds / DurationMs);
+            RenderFrame(t >= 1.0 ? 1.0 : ease.GetSplineProgress(t));
+            DwmFlush();
+        }
+
+        // Stay on top of the real wallpaper until Explorer has loaded it and finished its own cross-fade.
+        clock.Restart();
+        double appliedAt = -1.0;
+        while (clock.Elapsed.TotalMilliseconds < MaxHoldMs)
+        {
+            if (!Pump()) return;
+            if (appliedAt < 0 && applying.IsCompleted) appliedAt = clock.Elapsed.TotalMilliseconds;
+            if (appliedAt >= 0 && clock.Elapsed.TotalMilliseconds - appliedAt > ExplorerSettleMs && !IsExplorerFading()) break;
+            Thread.Sleep(10);
+        }
+
+        clock.Restart();
+        double fade = 0.0;
+        while (fade < 1.0)
+        {
+            if (!Pump()) return;
+            fade = Math.Min(1.0, clock.Elapsed.TotalMilliseconds / FadeOutMs);
+            SetLayeredWindowAttributes(_hwnd, 0, (byte)Math.Round(255.0 * (1.0 - fade)), LwaAlpha);
+            DwmFlush();
+        }
+    }
+
+    /// <summary>Handles window messages and keeps the z-order. False when a newer transition or an Explorer restart ends this one.</summary>
+    private bool Pump()
+    {
+        while (PeekMessageW(out NativeMsg msg, IntPtr.Zero, 0, 0, PmRemove)) DispatchMessageW(ref msg);
+        if (_handoff || !IsWindow(_hwnd)) return false;
+
+        // Explorer inserts its cross-fade WorkerW directly under the icons, on top of this window.
+        if (_shellDefView != IntPtr.Zero && GetWindow(_hwnd, GwHwndPrev) != _shellDefView)
+        {
+            SetWindowPos(_hwnd, _shellDefView, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpNoActivate);
+        }
+        return true;
+    }
+
+    private bool IsExplorerFading()
+    {
+        if (_shellDefView == IntPtr.Zero) return false;
+        IntPtr first = FindWindowExW(_progman, IntPtr.Zero, "WorkerW", null);
+        return first != IntPtr.Zero && FindWindowExW(_progman, first, "WorkerW", null) != IntPtr.Zero;
+    }
+
+    private int[]? FreezeAndSnapshot()
+    {
+        lock (_gate)
+        {
+            if (_closed) return null;
+            _handoff = true;
+        }
+        _frozen.Wait();
+        if (_backBits == IntPtr.Zero) return null;
+        var pixels = new int[_width * _height];
+        Marshal.Copy(_backBits, pixels, 0, pixels.Length);
+        return pixels;
+    }
+
+    private void Close()
+    {
+        bool handoff;
+        lock (_gate)
+        {
+            _closed = true;
+            handoff = _handoff;
+        }
+        _frozen.Set();
+        if (handoff) _released.Wait(); // the next transition is copying this frame and covering this window
+
+        if (_hwnd != IntPtr.Zero)
+        {
+            ActiveInstances.TryRemove(_hwnd, out _);
+            DestroyWindow(_hwnd);
+            _hwnd = IntPtr.Zero;
+        }
+        if (_backDc != IntPtr.Zero && _backPrev != IntPtr.Zero) SelectObject(_backDc, _backPrev);
+        if (_backDib != IntPtr.Zero) DeleteObject(_backDib);
+        if (_backDc != IntPtr.Zero) DeleteDC(_backDc);
+        _backDc = _backDib = _backPrev = _backBits = IntPtr.Zero;
+        _old = _new = Array.Empty<int>();
+    }
+
+    private bool CreateHostWindow()
+    {
+        _progman = FindWindowW("Progman", null);
+        if (_progman == IntPtr.Zero) return false;
+        SendMessageTimeoutW(_progman, WmSpawnWorker, new IntPtr(0xD), new IntPtr(0x1), SmtoNormal, 500, out _);
+
+        // Windows 11 24H2+: icons and wallpaper are siblings inside Progman.
+        IntPtr parent = _progman;
+        _shellDefView = FindWindowExW(_progman, IntPtr.Zero, "SHELLDLL_DefView", null);
+        if (_shellDefView == IntPtr.Zero)
+        {
+            // Older Windows: the wallpaper WorkerW is the top-level window right behind the one holding the icons.
+            SendMessageTimeoutW(_progman, WmSpawnWorker, IntPtr.Zero, IntPtr.Zero, SmtoNormal, 500, out _);
+            IntPtr iconHost = IntPtr.Zero;
+            EnumWindows((top, _) =>
+            {
+                if (FindWindowExW(top, IntPtr.Zero, "SHELLDLL_DefView", null) == IntPtr.Zero) return true;
+                iconHost = top;
+                return false;
+            }, IntPtr.Zero);
+            parent = iconHost == IntPtr.Zero ? IntPtr.Zero : FindWindowExW(IntPtr.Zero, iconHost, "WorkerW", null);
+            if (parent == IntPtr.Zero) return false; // never cover the icons: apply without animation instead
+        }
+
+        GetWindowRect(parent, out NativeRect pr);
+        int x = _left - pr.Left;
+        int y = _top - pr.Top;
+        _hwnd = CreateWindowExW(
+            WsExLayered | WsExTransparent | WsExToolWindow | WsExNoActivate, WindowClassName, string.Empty, WsChild,
+            x, y, _width, _height, parent, IntPtr.Zero, GetModuleHandleW(null), IntPtr.Zero);
         if (_hwnd == IntPtr.Zero) return false;
+
         ActiveInstances[_hwnd] = this;
         SetLayeredWindowAttributes(_hwnd, 0, 255, LwaAlpha);
-        SetWindowPos(_hwnd, HwndBottom, vx, vy, vw, vh, SwpNoActivate | SwpShowWindow);
+        SetWindowPos(_hwnd, _shellDefView, x, y, _width, _height, SwpNoActivate | SwpShowWindow);
+        InvalidateRect(_hwnd, IntPtr.Zero, false);
         UpdateWindow(_hwnd);
         return true;
     }
 
     private void RenderFrame(double t)
     {
-        if (_disposed || _hwnd == IntPtr.Zero || _backDc == IntPtr.Zero) return;
-        int w = _width;
-        int h = _height;
+        int columns = (_width + BlockSize - 1) / BlockSize;
+        int rows = _finishedBlocks.Length / columns;
+        double feather = Feather(_height);
+        // Edge distance changes by at most ~1.35 per pixel (Wave), so this covers centre-to-corner of a block.
+        const double margin = BlockSize * 0.7072 * 1.4;
 
-        if (t >= 0.999)
+        Parallel.For(0, rows, row =>
         {
-            BitBlt(_backDc, 0, 0, w, h, _newDc, 0, 0, SrcCopy);
-        }
-        else
-        {
-            switch (_transition)
+            var line = new int[BlockSize];
+            int top = row * BlockSize;
+            int bottom = Math.Min(_height, top + BlockSize);
+            for (int column = 0; column < columns; column++)
             {
-                case AuraWallpaperTransition.Wipe:
+                int block = row * columns + column;
+                if (_finishedBlocks[block]) continue;
+
+                int left = column * BlockSize;
+                int count = Math.Min(BlockSize, _width - left);
+                bool solid = t >= 1.0;
+                if (!solid && _transition != AuraWallpaperTransition.Fade)
                 {
-                    BitBlt(_backDc, 0, 0, w, h, _oldDc, 0, 0, SrcCopy);
-                    int cw = Math.Max(0, Math.Min(w, (int)Math.Round(w * t)));
-                    if (cw > 0) BitBlt(_backDc, 0, 0, cw, h, _newDc, 0, 0, SrcCopy);
-                    break;
+                    double d = EdgeDistance(_transition, t, left + BlockSize / 2, top + BlockSize / 2, _width, _height, _origin);
+                    if (d <= -margin) continue;
+                    solid = d >= feather + margin;
                 }
-                case AuraWallpaperTransition.Wave:
+
+                for (int y = top; y < bottom; y++)
                 {
-                    BitBlt(_backDc, 0, 0, w, h, _oldDc, 0, 0, SrcCopy);
-                    int slant = (int)Math.Round(w * 0.16);
-                    int leadX = (int)Math.Round((w + slant) * t);
-                    var pts = new[]
+                    int offset = y * _width + left;
+                    IntPtr target = IntPtr.Add(_backBits, offset * 4);
+                    if (solid)
                     {
-                        new NativePoint(-slant, 0),
-                        new NativePoint(leadX, 0),
-                        new NativePoint(leadX - slant, h),
-                        new NativePoint(-slant, h)
-                    };
-                    IntPtr rgn = CreatePolygonRgn(pts, 4, 1);
-                    if (rgn != IntPtr.Zero)
-                    {
-                        SelectClipRgn(_backDc, rgn);
-                        BitBlt(_backDc, 0, 0, w, h, _newDc, 0, 0, SrcCopy);
-                        SelectClipRgn(_backDc, IntPtr.Zero);
-                        DeleteObject(rgn);
+                        Marshal.Copy(_new, offset, target, count);
+                        continue;
                     }
-                    break;
-                }
-                case AuraWallpaperTransition.Center:
-                {
-                    BitBlt(_backDc, 0, 0, w, h, _oldDc, 0, 0, SrcCopy);
-                    int rw = (int)Math.Round(w * t * 0.52);
-                    int rh = (int)Math.Round(h * t * 0.52);
-                    int cx = w / 2;
-                    int cy = h / 2;
-                    int corner = (int)Math.Round((1.0 - t) * Math.Min(w, h) * 0.25);
-                    IntPtr rgn = CreateRoundRectRgn(cx - rw, cy - rh, cx + rw, cy + rh, corner, corner);
-                    if (rgn != IntPtr.Zero)
+                    for (int i = 0; i < count; i++)
                     {
-                        SelectClipRgn(_backDc, rgn);
-                        BitBlt(_backDc, 0, 0, w, h, _newDc, 0, 0, SrcCopy);
-                        SelectClipRgn(_backDc, IntPtr.Zero);
-                        DeleteObject(rgn);
+                        double c = Coverage(_transition, t, left + i, y, _width, _height, _origin);
+                        line[i] = Blend(_old[offset + i], _new[offset + i], (uint)(c * 256.0));
                     }
-                    break;
+                    Marshal.Copy(line, 0, target, count);
                 }
-                case AuraWallpaperTransition.Outer:
-                {
-                    BitBlt(_backDc, 0, 0, w, h, _newDc, 0, 0, SrcCopy);
-                    int cx = w / 2;
-                    int cy = h / 2;
-                    double maxR = Math.Sqrt(cx * (double)cx + cy * (double)cy) + 8.0;
-                    int r = Math.Max(0, (int)Math.Round(maxR * (1.0 - t)));
-                    if (r > 0)
-                    {
-                        IntPtr rgn = CreateEllipticRgn(cx - r, cy - r, cx + r, cy + r);
-                        if (rgn != IntPtr.Zero)
-                        {
-                            SelectClipRgn(_backDc, rgn);
-                            BitBlt(_backDc, 0, 0, w, h, _oldDc, 0, 0, SrcCopy);
-                            SelectClipRgn(_backDc, IntPtr.Zero);
-                            DeleteObject(rgn);
-                        }
-                    }
-                    break;
-                }
-                case AuraWallpaperTransition.Fade:
-                {
-                    BitBlt(_backDc, 0, 0, w, h, _oldDc, 0, 0, SrcCopy);
-                    var bf = new BlendFunction
-                    {
-                        BlendOp = AcSrcOver,
-                        BlendFlags = 0,
-                        SourceConstantAlpha = (byte)Math.Max(0, Math.Min(255, Math.Round(t * 255.0))),
-                        AlphaFormat = 0
-                    };
-                    AlphaBlend(_backDc, 0, 0, w, h, _newDc, 0, 0, w, h, bf);
-                    break;
-                }
-                default: // Grow circular Hyprland reveal from normalizedOrigin
-                {
-                    BitBlt(_backDc, 0, 0, w, h, _oldDc, 0, 0, SrcCopy);
-                    int ox = (int)Math.Round(Math.Max(0.0, Math.Min(1.0, _origin.X)) * w);
-                    int oy = (int)Math.Round(Math.Max(0.0, Math.Min(1.0, _origin.Y)) * h);
-                    double dx = Math.Max(ox, w - ox);
-                    double dy = Math.Max(oy, h - oy);
-                    double maxR = Math.Sqrt(dx * dx + dy * dy) + 8.0;
-                    int r = Math.Max(1, (int)Math.Round(maxR * t));
-                    IntPtr rgn = CreateEllipticRgn(ox - r, oy - r, ox + r, oy + r);
-                    if (rgn != IntPtr.Zero)
-                    {
-                        SelectClipRgn(_backDc, rgn);
-                        BitBlt(_backDc, 0, 0, w, h, _newDc, 0, 0, SrcCopy);
-                        SelectClipRgn(_backDc, IntPtr.Zero);
-                        DeleteObject(rgn);
-                    }
-                    break;
-                }
+                _finishedBlocks[block] = solid;
             }
-        }
+        });
 
         InvalidateRect(_hwnd, IntPtr.Zero, false);
         UpdateWindow(_hwnd);
     }
 
-    private bool CreateScaledDib(BitmapImage src, out IntPtr memDc, out IntPtr hDib, out IntPtr prevObj)
+    private static double Feather(int height) => height * 0.03;
+
+    /// <summary>How much of the new wallpaper shows at a pixel: 0 everywhere at t = 0, 1 everywhere at t = 1.</summary>
+    public static double Coverage(AuraWallpaperTransition transition, double t, int x, int y, int width, int height, Point origin)
     {
-        memDc = IntPtr.Zero;
-        hDib = IntPtr.Zero;
-        prevObj = IntPtr.Zero;
-        try
+        if (transition == AuraWallpaperTransition.Fade) return t;
+        double c = EdgeDistance(transition, t, x, y, width, height, origin) / Feather(height);
+        return c <= 0.0 ? 0.0 : c >= 1.0 ? 1.0 : c;
+    }
+
+    /// <summary>Pixels between (x, y) and the reveal edge, positive on the new-wallpaper side.</summary>
+    private static double EdgeDistance(AuraWallpaperTransition transition, double t, int x, int y, int width, int height, Point origin)
+    {
+        double feather = Feather(height);
+        double cx = width * 0.5;
+        double cy = height * 0.5;
+        switch (transition)
         {
-            double scaleX = _width / (double)src.PixelWidth;
-            double scaleY = _height / (double)src.PixelHeight;
-            double scale = Math.Max(scaleX, scaleY);
-            double drawW = src.PixelWidth * scale;
-            double drawH = src.PixelHeight * scale;
-            double drawX = (_width - drawW) * 0.5;
-            double drawY = (_height - drawH) * 0.5;
-
-            var dv = new DrawingVisual();
-            RenderOptions.SetBitmapScalingMode(dv, BitmapScalingMode.Linear);
-            using (var dc = dv.RenderOpen())
+            case AuraWallpaperTransition.Wipe:
+                return (width + feather) * t - x;
+            case AuraWallpaperTransition.Wave:
             {
-                dc.DrawImage(src, new Rect(drawX, drawY, drawW, drawH));
+                double slant = width * 0.16;
+                double amplitude = height * 0.03;
+                double ripple = amplitude * Math.Sin(2.0 * Math.PI * (3.0 * y / height + t));
+                return (width + slant + 2.0 * amplitude + feather) * t - amplitude - x - slant * y / height - ripple;
             }
-            var rtb = new RenderTargetBitmap(_width, _height, 96, 96, PixelFormats.Pbgra32);
-            rtb.Render(dv);
-
-            if (!CreateEmptyDibInternal(out memDc, out hDib, out prevObj, out IntPtr bitsPtr))
+            case AuraWallpaperTransition.Center:
             {
-                return false;
+                double halfW = (cx + feather) * t;
+                double halfH = (cy + feather) * t;
+                double corner = Math.Min(Math.Min(width, height) * 0.25 * (1.0 - t), Math.Min(halfW, halfH));
+                double qx = Math.Abs(x - cx) - halfW + corner;
+                double qy = Math.Abs(y - cy) - halfH + corner;
+                double ax = Math.Max(qx, 0.0);
+                double ay = Math.Max(qy, 0.0);
+                return corner - Math.Sqrt(ax * ax + ay * ay) - Math.Min(Math.Max(qx, qy), 0.0);
             }
+            case AuraWallpaperTransition.Outer:
+            {
+                double reach = Math.Sqrt(cx * cx + cy * cy);
+                return Math.Sqrt((x - cx) * (x - cx) + (y - cy) * (y - cy)) - reach + (reach + feather) * t;
+            }
+            default:
+            {
+                double ox = Math.Max(0.0, Math.Min(1.0, origin.X)) * width;
+                double oy = Math.Max(0.0, Math.Min(1.0, origin.Y)) * height;
+                double dx = Math.Max(ox, width - ox);
+                double dy = Math.Max(oy, height - oy);
+                return (Math.Sqrt(dx * dx + dy * dy) + feather) * t - Math.Sqrt((x - ox) * (x - ox) + (y - oy) * (y - oy));
+            }
+        }
+    }
 
-            int stride = _width * 4;
-            rtb.CopyPixels(new Int32Rect(0, 0, _width, _height), bitsPtr, stride * _height, stride);
+    private static int Blend(int from, int to, uint alpha)
+    {
+        // Two 8-bit channels per multiply; alpha is 0..256.
+        uint a = (uint)from, b = (uint)to, inverse = 256 - alpha;
+        uint redBlue = (((a & 0x00FF00FF) * inverse + (b & 0x00FF00FF) * alpha) >> 8) & 0x00FF00FF;
+        uint green = (((a & 0x0000FF00) >> 8) * inverse + ((b & 0x0000FF00) >> 8) * alpha) & 0x0000FF00;
+        return (int)(0xFF000000 | redBlue | green);
+    }
+
+    private List<Int32Rect> GetMonitors()
+    {
+        var monitors = new List<Int32Rect>();
+        EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, (IntPtr _, IntPtr _, ref NativeRect r, IntPtr _) =>
+        {
+            monitors.Add(new Int32Rect(r.Left - _left, r.Top - _top, r.Right - r.Left, r.Bottom - r.Top));
             return true;
-        }
-        catch
-        {
-            FreeDib(ref memDc, ref hDib, ref prevObj);
-            return false;
-        }
+        }, IntPtr.Zero);
+        return monitors;
     }
 
-    private bool CreateEmptyDib(out IntPtr memDc, out IntPtr hDib, out IntPtr prevObj)
+    /// <summary>Renders the image the way Windows' "Fill" style does: cropped to cover each monitor.</summary>
+    private int[]? LoadPixels(string? path, List<Int32Rect> monitors)
     {
-        return CreateEmptyDibInternal(out memDc, out hDib, out prevObj, out _);
-    }
-
-    private bool CreateEmptyDibInternal(out IntPtr memDc, out IntPtr hDib, out IntPtr prevObj, out IntPtr bitsPtr)
-    {
-        memDc = IntPtr.Zero;
-        hDib = IntPtr.Zero;
-        prevObj = IntPtr.Zero;
-        bitsPtr = IntPtr.Zero;
-
-        IntPtr screenDc = GetDC(IntPtr.Zero);
-        if (screenDc == IntPtr.Zero) return false;
+        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path) || monitors.Count == 0) return null;
         try
         {
-            memDc = CreateCompatibleDC(screenDc);
-            if (memDc == IntPtr.Zero) return false;
+            using var stream = new MemoryStream(File.ReadAllBytes(path!), writable: false);
+            var image = new BitmapImage();
+            image.BeginInit();
+            image.StreamSource = stream;
+            image.DecodePixelWidth = monitors.Max(m => m.Width);
+            image.CacheOption = BitmapCacheOption.OnLoad;
+            image.EndInit();
+            image.Freeze();
 
-            var bmi = new BitmapInfo
+            var visual = new DrawingVisual();
+            RenderOptions.SetBitmapScalingMode(visual, BitmapScalingMode.HighQuality);
+            using (var dc = visual.RenderOpen())
             {
-                bmiHeader = new BitmapInfoHeader
+                dc.DrawRectangle(Brushes.Black, null, new Rect(0, 0, _width, _height));
+                foreach (Int32Rect m in monitors)
                 {
-                    biSize = (uint)Marshal.SizeOf<BitmapInfoHeader>(),
-                    biWidth = _width,
-                    biHeight = -_height, // top-down DIB matches WPF Pbgra32 row order
-                    biPlanes = 1,
-                    biBitCount = 32,
-                    biCompression = 0 // BI_RGB
+                    double scale = Math.Max(m.Width / (double)image.PixelWidth, m.Height / (double)image.PixelHeight);
+                    double w = image.PixelWidth * scale;
+                    double h = image.PixelHeight * scale;
+                    dc.PushClip(new RectangleGeometry(new Rect(m.X, m.Y, m.Width, m.Height)));
+                    dc.DrawImage(image, new Rect(m.X + (m.Width - w) * 0.5, m.Y + (m.Height - h) * 0.5, w, h));
+                    dc.Pop();
                 }
-            };
-
-            hDib = CreateDIBSection(memDc, ref bmi, DibRgbColors, out bitsPtr, IntPtr.Zero, 0);
-            if (hDib == IntPtr.Zero || bitsPtr == IntPtr.Zero)
-            {
-                DeleteDC(memDc);
-                memDc = IntPtr.Zero;
-                return false;
             }
-
-            prevObj = SelectObject(memDc, hDib);
-            return true;
-        }
-        finally
-        {
-            ReleaseDC(IntPtr.Zero, screenDc);
-        }
-    }
-
-    private static void FreeDib(ref IntPtr memDc, ref IntPtr hDib, ref IntPtr prevObj)
-    {
-        if (memDc != IntPtr.Zero && prevObj != IntPtr.Zero) SelectObject(memDc, prevObj);
-        if (hDib != IntPtr.Zero) DeleteObject(hDib);
-        if (memDc != IntPtr.Zero) DeleteDC(memDc);
-        prevObj = IntPtr.Zero;
-        hDib = IntPtr.Zero;
-        memDc = IntPtr.Zero;
-    }
-
-    private void Dispose(Action? applyPending)
-    {
-        if (_disposed) return;
-        _disposed = true;
-        if (ReferenceEquals(_current, this)) _current = null;
-
-        try { applyPending?.Invoke(); } catch { }
-        try { _spring?.Dispose(); } catch { }
-        try { _holdTimer?.Stop(); } catch { }
-        try { _safetyTimer?.Stop(); } catch { }
-
-        if (_hwnd != IntPtr.Zero)
-        {
-            ActiveInstances.Remove(_hwnd);
-            try { DestroyWindow(_hwnd); } catch { }
-            _hwnd = IntPtr.Zero;
-        }
-        if (_shellDefView != IntPtr.Zero)
-        {
-            try { RedrawWindow(_shellDefView, IntPtr.Zero, IntPtr.Zero, RdwInvalidate | RdwAllChildren); } catch { }
-            _shellDefView = IntPtr.Zero;
-        }
-
-        FreeDib(ref _oldDc, ref _oldDib, ref _oldPrev);
-        FreeDib(ref _newDc, ref _newDib, ref _newPrev);
-        FreeDib(ref _backDc, ref _backDib, ref _backPrev);
-    }
-
-    private static BitmapImage? TryLoadBitmap(string? path, int decodeWidth)
-    {
-        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
-        {
-            return null;
-        }
-
-        try
-        {
-            byte[] bytes = File.ReadAllBytes(path!);
-            if (bytes.Length == 0) return null;
-
-            using var ms = new MemoryStream(bytes, writable: false);
-            var bmp = new BitmapImage();
-            bmp.BeginInit();
-            bmp.StreamSource = ms;
-            bmp.DecodePixelWidth = decodeWidth;
-            bmp.CacheOption = BitmapCacheOption.OnLoad;
-            bmp.EndInit();
-            bmp.Freeze();
-            return bmp;
+            var target = new RenderTargetBitmap(_width, _height, 96, 96, PixelFormats.Pbgra32);
+            target.Render(visual);
+            var pixels = new int[_width * _height];
+            target.CopyPixels(pixels, _width * 4, 0);
+            return pixels;
         }
         catch
         {
             return null;
         }
+    }
+
+    private bool CreateBackBuffer()
+    {
+        _backDc = CreateCompatibleDC(IntPtr.Zero);
+        if (_backDc == IntPtr.Zero) return false;
+        var info = new BitmapInfo
+        {
+            bmiHeader = new BitmapInfoHeader
+            {
+                biSize = (uint)Marshal.SizeOf<BitmapInfoHeader>(),
+                biWidth = _width,
+                biHeight = -_height, // top-down, matches WPF row order
+                biPlanes = 1,
+                biBitCount = 32
+            }
+        };
+        _backDib = CreateDIBSection(_backDc, ref info, DibRgbColors, out _backBits, IntPtr.Zero, 0);
+        if (_backDib == IntPtr.Zero) return false;
+        _backPrev = SelectObject(_backDc, _backDib);
+        return true;
     }
 }

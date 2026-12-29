@@ -9,6 +9,7 @@ public interface IFileSystem
     void WriteAllBytes(string path, byte[] bytes);
     string ReadAllText(string path);
     void WriteAllText(string path, string content);
+    void ReplaceAllText(string path, string content, string backupPath);
     void CopyFile(string sourcePath, string destinationPath, bool overwrite = true);
     void DeleteFile(string path);
     IReadOnlyList<string> EnumerateFiles(string directoryPath, string searchPattern = "*", bool recursive = false);

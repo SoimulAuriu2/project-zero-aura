@@ -3,6 +3,7 @@ using System.Runtime.InteropServices;
 using System.Security.Principal;
 using Microsoft.Win32;
 using ZeroAura.ThemeEngine.Abstractions;
+using ZeroAura.ThemeEngine.Services;
 
 namespace ZeroAura.ThemeEngine.Platform;
 
@@ -108,6 +109,26 @@ public sealed class WindowsShellNotifier : IShellNotifier
     [DllImport("shell32.dll")]
     private static extern void SHChangeNotify(int wEventId, uint uFlags, IntPtr dwItem1, IntPtr dwItem2);
 
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct ShFolderCustomSettings
+    {
+        public uint Size, Mask;
+        public IntPtr ViewId, Template;
+        public uint TemplateLength;
+        public IntPtr TemplateVersion, InfoTip;
+        public uint InfoTipLength;
+        public IntPtr ClassId;
+        public uint Flags;
+        [MarshalAs(UnmanagedType.LPWStr)] public string IconFile;
+        public uint IconFileLength;
+        public int IconIndex;
+        public IntPtr Logo;
+        public uint LogoLength;
+    }
+
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+    private static extern int SHGetSetFolderCustomSettings(ref ShFolderCustomSettings settings, string path, uint readWrite);
+
     [DllImport("shlwapi.dll", CharSet = CharSet.Unicode)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool PathMakeSystemFolderW(string pszPath);
@@ -194,20 +215,44 @@ public sealed class WindowsShellNotifier : IShellNotifier
         }
     }
 
-    public void SetTaskbarAutoHide(bool autoHide)
+    private const string AutoHideBeforeValue = "TaskbarAutoHideBefore";
+
+    /// <summary>
+    /// True turns auto-hide on and remembers the user's own setting. False puts that setting back, and
+    /// changes nothing when ZERO AURA never turned auto-hide on.
+    /// </summary>
+    public void SetTaskbarAutoHide(bool autoHide) => ApplyAutoHide(autoHide);
+
+    /// <summary>What to set (null = leave the taskbar alone) and what to keep remembered.</summary>
+    public static (bool? Set, bool? Remember) DecideAutoHide(bool turnOn, bool? remembered, bool isOnNow) =>
+        turnOn ? (true, remembered ?? isOnNow) : (remembered, null);
+
+    private static void ApplyAutoHide(bool turnOn)
     {
         try
         {
+            const uint AbmGetState = 0x00000004;
             const uint AbmSetState = 0x0000000A;
             const int AbsAutoHide = 0x00000001;
             const int AbsAlwaysOnTop = 0x00000002;
             var abd = new AppBarData
             {
                 cbSize = Marshal.SizeOf<AppBarData>(),
-                hWnd = FindWindowW("Shell_TrayWnd", null),
-                lParam = new IntPtr(autoHide ? (AbsAutoHide | AbsAlwaysOnTop) : AbsAlwaysOnTop)
+                hWnd = FindWindowW("Shell_TrayWnd", null)
             };
-            SHAppBarMessage(AbmSetState, ref abd);
+            if (abd.hWnd == IntPtr.Zero) return; // Explorer is restarting: no state to read or set.
+
+            // In the registry, so the user's setting survives a crash while the dock is open.
+            using var key = Registry.CurrentUser.CreateSubKey(ProjectZeroSyncService.HarmonyRegKey, writable: true);
+            bool isOnNow = (SHAppBarMessage(AbmGetState, ref abd).ToUInt32() & AbsAutoHide) != 0;
+            var (set, remember) = DecideAutoHide(turnOn, key?.GetValue(AutoHideBeforeValue) is int v ? v != 0 : null, isOnNow);
+            if (remember.HasValue) key?.SetValue(AutoHideBeforeValue, remember.Value ? 1 : 0, RegistryValueKind.DWord);
+            if (set.HasValue)
+            {
+                abd.lParam = new IntPtr(set.Value ? (AbsAutoHide | AbsAlwaysOnTop) : AbsAlwaysOnTop);
+                SHAppBarMessage(AbmSetState, ref abd);
+            }
+            if (!remember.HasValue) key?.DeleteValue(AutoHideBeforeValue, throwOnMissingValue: false);
         }
         catch
         {
@@ -227,6 +272,17 @@ public sealed class WindowsShellNotifier : IShellNotifier
         }
     }
 
+    private static volatile bool s_hidByThisProcess;
+
+    /// <summary>
+    /// Exit-time restore. Does nothing in a process that never hid the taskbar (second instance, elevated
+    /// icon helper), because the main app's dock may still be replacing it.
+    /// </summary>
+    public static void RestoreNativeTaskbarIfHidden()
+    {
+        if (s_hidByThisProcess) RestoreNativeTaskbarStatic();
+    }
+
     public void SetNativeTaskbarVisible(bool visible)
     {
         if (visible)
@@ -235,6 +291,7 @@ public sealed class WindowsShellNotifier : IShellNotifier
             return;
         }
 
+        s_hidByThisProcess = true;
         try
         {
             const int SwHide = 0;
@@ -267,14 +324,12 @@ public sealed class WindowsShellNotifier : IShellNotifier
 
     /// <summary>
     /// Allocation-minimal, exception-safe restoration of the native Windows taskbar(s).
-    /// Always clears any 0x0 clip region FIRST before restoring ABS_ALWAYSONTOP and visibility.
+    /// Always clears any 0x0 clip region FIRST before restoring the user's auto-hide setting and visibility.
     /// </summary>
     public static void RestoreNativeTaskbarStatic()
     {
         try
         {
-            const uint AbmSetState = 0x0000000A;
-            const int AbsAlwaysOnTop = 0x00000002;
             const int SwShowNoActivate = 4;
             const int SwShow = 5;
             const uint SwpNoSize = 0x0001;
@@ -289,13 +344,7 @@ public sealed class WindowsShellNotifier : IShellNotifier
                 SetWindowRgn(primary, IntPtr.Zero, true);
             }
 
-            var abd = new AppBarData
-            {
-                cbSize = Marshal.SizeOf<AppBarData>(),
-                hWnd = primary,
-                lParam = new IntPtr(AbsAlwaysOnTop)
-            };
-            SHAppBarMessage(AbmSetState, ref abd);
+            ApplyAutoHide(false);
 
             if (primary != IntPtr.Zero)
             {
@@ -326,7 +375,7 @@ public sealed class WindowsShellNotifier : IShellNotifier
     public void NotifyShellIconsChanged(bool rebuildCache, bool restartExplorer)
     {
         const string winlogonKey = @"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon";
-        int? prevAutoRestart = null;
+        int? restoreAutoRestart = null;
         IntPtr explorerToken = IntPtr.Zero;
         string windowsDir = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
         string ie4 = Path.Combine(windowsDir, "System32", "ie4uinit.exe");
@@ -343,7 +392,8 @@ public sealed class WindowsShellNotifier : IShellNotifier
                         using var wl = Registry.LocalMachine.OpenSubKey(winlogonKey, true);
                         if (wl != null)
                         {
-                            if (wl.GetValue("AutoRestartShell") is int v) prevAutoRestart = v;
+                            // 0 can only be left over from an interrupted run; the Windows default is 1.
+                            restoreAutoRestart = wl.GetValue("AutoRestartShell") is int v && v != 0 ? v : 1;
                             wl.SetValue("AutoRestartShell", 0, RegistryValueKind.DWord);
                         }
                     }
@@ -390,6 +440,17 @@ public sealed class WindowsShellNotifier : IShellNotifier
             {
                 RunHidden(ie4, "-show", 6000);
             }
+
+            string profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            foreach (string folder in new[]
+            {
+                Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), Path.Combine(profile, "Downloads"),
+                Environment.GetFolderPath(Environment.SpecialFolder.MyPictures), Environment.GetFolderPath(Environment.SpecialFolder.MyMusic),
+                Environment.GetFolderPath(Environment.SpecialFolder.MyVideos), Environment.GetFolderPath(Environment.SpecialFolder.Favorites)
+            })
+            {
+                if (Directory.Exists(folder)) RefreshFolderIcon(folder);
+            }
         }
         catch
         {
@@ -399,12 +460,12 @@ public sealed class WindowsShellNotifier : IShellNotifier
         {
             if (restartExplorer)
             {
-                if (prevAutoRestart.HasValue)
+                if (restoreAutoRestart.HasValue)
                 {
                     try
                     {
                         using var wl = Registry.LocalMachine.OpenSubKey(winlogonKey, true);
-                        wl?.SetValue("AutoRestartShell", prevAutoRestart.Value, RegistryValueKind.DWord);
+                        wl?.SetValue("AutoRestartShell", restoreAutoRestart.Value, RegistryValueKind.DWord);
                     }
                     catch { }
                 }
@@ -423,6 +484,37 @@ public sealed class WindowsShellNotifier : IShellNotifier
             }
 
             if (explorerToken != IntPtr.Zero) CloseHandle(explorerToken);
+        }
+    }
+
+    /// <summary>
+    /// Explorer keeps a folder's desktop.ini icon in memory. Setting the same icon through the shell makes it read the
+    /// icon again; the file is then put back exactly as it was.
+    /// </summary>
+    public static void RefreshFolderIcon(string folderPath)
+    {
+        try
+        {
+            string ini = Path.Combine(folderPath, "desktop.ini");
+            if (!File.Exists(ini)) return;
+            byte[] before = File.ReadAllBytes(ini);
+            string? icon = File.ReadAllLines(ini).Select(l => l.Trim())
+                .FirstOrDefault(l => l.StartsWith("IconResource=", StringComparison.OrdinalIgnoreCase))?.Substring("IconResource=".Length);
+            int comma = icon?.LastIndexOf(',') ?? -1;
+            if (comma <= 0 || !int.TryParse(icon!.Substring(comma + 1), out int index)) return;
+
+            var settings = new ShFolderCustomSettings { Mask = 0x10, IconFile = icon.Substring(0, comma), IconIndex = index };
+            settings.Size = (uint)Marshal.SizeOf(settings);
+            SHGetSetFolderCustomSettings(ref settings, folderPath, 2);
+
+            if (File.ReadAllBytes(ini).SequenceEqual(before)) return;
+            using var stream = new FileStream(ini, FileMode.Open, FileAccess.Write); // Create fails on hidden files
+            stream.Write(before, 0, before.Length);
+            stream.SetLength(before.Length);
+        }
+        catch
+        {
+            // Non-fatal: the icon updates at the next sign-in
         }
     }
 
@@ -489,7 +581,7 @@ public sealed class WindowsShellNotifier : IShellNotifier
             string schtasks = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "System32", "schtasks.exe");
             if (!File.Exists(schtasks))
             {
-                schtasks = "schtasks.exe";
+                return false;
             }
 
             using var p = Process.Start(new ProcessStartInfo

@@ -19,6 +19,7 @@ public sealed class DesktopOcclusionMonitor
     private const uint EventSystemMinimizeStart = 0x0016;
     private const uint EventSystemMinimizeEnd = 0x0017;
     private const uint EventSystemMoveSizeEnd = 0x000B;
+    private const uint EventObjectLocationChange = 0x800B;
     private const uint WineventOutOfContext = 0x0000;
     private const uint WineventSkipOwnProcess = 0x0002;
 
@@ -57,6 +58,9 @@ public sealed class DesktopOcclusionMonitor
 
     [DllImport("user32.dll")]
     private static extern IntPtr GetForegroundWindow();
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetAncestor(IntPtr hwnd, uint gaFlags);
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern int GetClassNameW(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
@@ -115,6 +119,7 @@ public sealed class DesktopOcclusionMonitor
     private readonly List<IntPtr> _hooks = new();
     private WinEventDelegate? _hookProc;
     private DispatcherTimer? _debounce;
+    private DispatcherTimer? _moveThrottle;
     private Dispatcher? _dispatcher;
     private DateTime _lastTrimUtc = DateTime.MinValue;
     private bool _anyVisible = true;
@@ -188,6 +193,7 @@ public sealed class DesktopOcclusionMonitor
                 AddHook(EventSystemMoveSizeEnd, EventSystemMoveSizeEnd, flags);
                 AddHook(EventSystemSwitchEnd, EventSystemSwitchEnd, flags);
                 AddHook(EventSystemMinimizeStart, EventSystemMinimizeEnd, flags);
+                AddHook(EventObjectLocationChange, EventObjectLocationChange, flags);
 
                 _debounce = new DispatcherTimer(DispatcherPriority.Background, disp)
                 {
@@ -196,6 +202,15 @@ public sealed class DesktopOcclusionMonitor
                 _debounce.Tick += (_, _) =>
                 {
                     _debounce?.Stop();
+                    EvaluateNow();
+                };
+                _moveThrottle = new DispatcherTimer(DispatcherPriority.Background, disp)
+                {
+                    Interval = TimeSpan.FromMilliseconds(120)
+                };
+                _moveThrottle.Tick += (_, _) =>
+                {
+                    _moveThrottle?.Stop();
                     EvaluateNow();
                 };
             }
@@ -215,6 +230,8 @@ public sealed class DesktopOcclusionMonitor
         {
             _debounce?.Stop();
             _debounce = null;
+            _moveThrottle?.Stop();
+            _moveThrottle = null;
             foreach (var h in _hooks)
             {
                 try { UnhookWinEvent(h); } catch { }
@@ -227,6 +244,12 @@ public sealed class DesktopOcclusionMonitor
     private void OnWinEvent(IntPtr hWinEventHook, uint eventType, IntPtr hwnd, int idObject, int idChild, uint dwEventThread, uint dwmsEventTime)
     {
         if (idObject != 0) return; // OBJID_WINDOW only
+        if (eventType == EventObjectLocationChange)
+        {
+            // Very frequent, and already on the UI thread: evaluate at most once per interval, even while a window keeps moving.
+            if (_moveThrottle is { IsEnabled: false } throttle && GetAncestor(hwnd, 2) == hwnd) throttle.Start();
+            return;
+        }
         bool urgent = eventType == EventSystemForeground ||
                       eventType == EventSystemMinimizeStart ||
                       eventType == EventSystemMinimizeEnd ||

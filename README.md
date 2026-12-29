@@ -42,7 +42,7 @@ ZERO AURA takes a cleaner approach. It runs as a lightweight per-user desktop co
 | :--- | :--- |
 | **[Project Zero (Zero Builder)](https://github.com/SoimulAuriu2/project-zero)** | Builds clean, bootable Windows 11 x64 ISOs from official Microsoft media without the ADK, with a native WinPE installer and first-boot setup. |
 | **[Project Zero Control](https://github.com/SoimulAuriu2/project-zero-control)** | Portable post-install companion for SHA-256 in-place updates, update-safe icon syncing/tinting, reversible system tweaks, and Winget starter apps. |
-| **[ZERO AURA](https://github.com/SoimulAuriu2/project-zero-aura)** | Optional, per-user desktop companion with zero `explorer.exe` DLL injection, adding a frosted Floating Dock, optional Custom Start Menu, 9 widgets, and snapshot rollback. |
+| **[ZERO AURA](https://github.com/SoimulAuriu2/project-zero-aura)** | Optional, per-user desktop companion with zero `explorer.exe` DLL injection, adding a frosted Floating Dock, optional Custom Start Menu, 12 widgets, and snapshot rollback. |
 
 ---
 
@@ -111,7 +111,7 @@ ZERO AURA takes a cleaner approach. It runs as a lightweight per-user desktop co
 | **0-100% Glass Opacity** | Custom slider and exact keyboard `%` input (`Enter` to apply, `Up`/`Down` arrows `±1%`, `Shift+Up/Down` `±5%`). Setting **`0%`** removes the dark card background, border, and shadow so widgets float cleanly right over your wallpaper. |
 | **Gaming & Daily Driver** | Desktop-only widgets pinned to `HWND_BOTTOM` with zero-idle occlusion sleep/wake. Exclusive and borderless-fullscreen game detection hides the Dock and pauses widgets automatically. Minimizes to system tray on close, supports silent `--tray` startup at login, and saves all preferences immediately. |
 | **Shareable Presets** | Export and import `.aurapreset` workspace bundles containing theme, wallpaper, transition, icons, tint, cursors, sounds, taskbar layout, font, and widget positions. Validated strictly with zero script execution. |
-| **Wallpapers & Transitions** | 14 curated 4K (`3840x2160`), laptop, lock-screen, and thumbnail wallpapers with behind-desktop-icons reveal animations (`Grow`, `Wipe`, `Wave`, `Center`, `Outer`, `Fade`). |
+| **Wallpapers & Transitions** | 16 curated 4K (`3840x2160`), laptop, lock-screen, and thumbnail wallpapers with behind-desktop-icons reveal animations (`Grow`, `Wipe`, `Wave`, `Center`, `Outer`, `Fade`). |
 | **First-Run Setup Wizard** | Standalone `ZeroAuraFirstRun.exe` welcome wizard for clean installs or re-running from **Desktop & recovery**. |
 
 ---
@@ -164,7 +164,7 @@ ZeroAuraPersonalization.exe --restore-taskbar
 Normal close, quit, session ending, and unhandled crash paths also restore the native Windows taskbar automatically.
 
 - Before modifying Windows settings, the theme engine records exact previous registry values and installed files into a restoration snapshot under `%LocalAppData%\ZeroAura\snapshots\`.
-- **Restore latest** reverts the previous snapshot; **Reset to stock** clears ZERO AURA-owned overrides, restores the native taskbar, and preserves personal files and Project Zero installations.
+- **Undo last change** reverts the newest change, and **Restore** on an older one takes everything back to just before it; **Reset to stock** clears ZERO AURA-owned overrides, restores the native taskbar, and preserves personal files and Project Zero installations.
 - Read the full policy in [SECURITY.md](SECURITY.md).
 
 ---

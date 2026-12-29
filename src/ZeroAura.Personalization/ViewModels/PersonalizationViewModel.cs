@@ -138,6 +138,8 @@ public sealed class WallpaperItemViewModel : ObservableObject
     public string Category => Entry.Category;
     public string Description => Entry.Description;
     public bool IsLockScreen => Entry.IsLockScreen;
+    public bool IsLocal => Entry.Category == LocalCategory;
+    public const string LocalCategory = "Mine";
     public string FullPath4K { get; }
     public string FullPathLaptop { get; }
     public string ThumbnailPath { get; }
@@ -297,7 +299,7 @@ public sealed class SnapshotItemViewModel
     {
         SnapshotId = snapshot.SnapshotId;
         ThemeId = snapshot.ThemeId;
-        Description = snapshot.Description;
+        Description = SnapshotNames.For(snapshot);
         Summary = $"{snapshot.RegistryBackups.Count} settings, {snapshot.InstalledFiles.Count} files";
         CreatedDisplay = DateTimeOffset.TryParse(snapshot.CreatedUtc, out var dt)
             ? dt.ToLocalTime().ToString("MMM d, HH:mm:ss")
@@ -327,7 +329,13 @@ public sealed class PresetCardViewModel : ObservableObject
             nameof(AuraTaskbarStyle.Classic) => "Classic taskbar",
             _ => "Centered taskbar"
         };
-        SpecLine = $"{entry.Manifest.AppearanceMode}, {tintLabel}, {entry.Manifest.CursorScheme} cursor, {tbLabel}";
+        string cursorLabel = entry.Manifest.CursorScheme switch
+        {
+            "W11ConceptDark" => "dark cursor",
+            "W11ConceptLight" => "light cursor",
+            _ => "Windows cursor"
+        };
+        SpecLine = $"{entry.Manifest.AppearanceMode}, {tintLabel}, {cursorLabel}, {tbLabel}";
     }
 
     public PresetEntry Entry { get; }
@@ -341,7 +349,7 @@ public sealed class PresetCardViewModel : ObservableObject
     {
         get
         {
-            _previewImage ??= AssetLocator.LoadBitmapFromBytes(Entry.PreviewBytes, 440);
+            _previewImage ??= AssetLocator.LoadBitmapFromBytes(Entry.PreviewBytes, 720);
             return _previewImage;
         }
     }
@@ -368,6 +376,7 @@ public sealed class PresetCardViewModel : ObservableObject
 
 public sealed class PersonalizationViewModel : ObservableObject
 {
+    private bool _listsDeferred;
     private readonly ThemeTransactionManager _manager;
     private readonly ThemeCatalogService _catalog;
     private readonly ProjectZeroSyncService _sync;
@@ -377,11 +386,15 @@ public sealed class PersonalizationViewModel : ObservableObject
     private readonly PresetService _presets;
 
     private readonly List<WallpaperItemViewModel> _allWallpapers = new();
+    private readonly LocalWallpaperStore _localWallpapers;
+    private AppUpdater.Release? _availableUpdate;
+    private bool _isUpdating;
+    private string _updateText = "Check for updates";
 
     private int _selectedNavIndex;
     private ProjectZeroHarmonyStatus _harmony = new();
     private ThemeCardViewModel? _selectedTheme;
-    private string _appliedThemeId = "aura-dark";
+    private string _appliedThemeId = string.Empty;
     private AuraAppearanceMode _selectedAppearanceMode = AuraAppearanceMode.Dark;
     private bool _enableWindowsTransparency = true;
     private AuraBackdropMode _selectedBackdropMode = AuraBackdropMode.Mica;
@@ -397,7 +410,10 @@ public sealed class PersonalizationViewModel : ObservableObject
     private AuraIconMode _selectedIconMode = AuraIconMode.ZeroAura;
     private string _selectedIconTintHex = "Default";
     private string _customIconTintHex = "Default";
-    private bool _restartExplorerForIcons = true;
+    private bool _restartExplorerForIcons;
+    private AuraUserState _applied = new();
+    private bool _showAllSnapshots;
+    private const int SnapshotsShown = 3;
     private string _selectedCursorScheme = "WindowsDefault";
     private string _selectedFontFamily = "Segoe UI Variable Display, Segoe UI";
     private bool _enableSounds = true;
@@ -422,7 +438,7 @@ public sealed class PersonalizationViewModel : ObservableObject
     private AuraWidgetConfig _widgetConfig = new();
     private string _selectedPresetTab = "Community";
     private string _newPresetName = string.Empty;
-    private string _newPresetAuthor = Environment.UserName;
+    private string _newPresetAuthor = string.Empty;
     private string _newPresetDescription = string.Empty;
     private bool _isBusy;
     private int _progressPercent;
@@ -437,7 +453,7 @@ public sealed class PersonalizationViewModel : ObservableObject
     public event Action<string, bool, bool>? ThemeVisualSwapRequested;
     public event Action<string, AuraWallpaperTransition, Point>? PreviewWallpaperRequested;
     public event Action<string, string, AuraWallpaperTransition, Point>? ReplayWallpaperRequested;
-    public event Action<string?, string, AuraWallpaperTransition, Point, Action>? DesktopWallpaperTransitionRequested;
+    public event Action<string?, string, AuraWallpaperTransition, Point, Func<Task>>? DesktopWallpaperTransitionRequested;
     public event Action<string, bool>? ToastRequested;
     public event Action<string>? FontFamilyChanged;
     public event Action<AuraWidgetConfig>? WidgetsChanged;
@@ -455,7 +471,8 @@ public sealed class PersonalizationViewModel : ObservableObject
         SnapshotRepository snapshots,
         AuraDiagnosticsLogger logger,
         AuraPaths paths,
-        PresetService presets)
+        PresetService presets,
+        bool deferLists = false)
     {
         _manager = manager;
         _catalog = catalog;
@@ -464,6 +481,7 @@ public sealed class PersonalizationViewModel : ObservableObject
         _logger = logger;
         _paths = paths;
         _presets = presets;
+        _listsDeferred = deferLists;
 
         SyncLiveStateCommand = new RelayCommand(RefreshHarmonyAndState);
         OpenProjectZeroControlCommand = new RelayCommand(LaunchProjectZeroControl, () => CanLaunchProjectZeroControl);
@@ -474,7 +492,11 @@ public sealed class PersonalizationViewModel : ObservableObject
         SelectAccentCommand = new RelayCommand<AccentSwatchViewModel>(SelectAccentPreset);
         ApplyAppearanceCommand = new RelayCommand(ApplyAppearanceOnly, () => !IsBusy);
         ApplyCursorsCommand = new RelayCommand(ApplyCursorsOnly, () => !IsBusy);
+        _localWallpapers = new LocalWallpaperStore(_paths.UserWallpapersDir);
         BrowseCustomWallpaperCommand = new RelayCommand(BrowseCustomWallpaper);
+        RemoveLocalWallpaperCommand = new RelayCommand<WallpaperItemViewModel>(RemoveLocalWallpaper);
+        NewPresetCommand = new RelayCommand(() => SelectedPresetTab = "Personal");
+        UpdateCommand = new RelayCommand(CheckOrInstallUpdate, () => !_isUpdating);
         SelectWallpaperCommand = new RelayCommand<WallpaperItemViewModel>(w => { if (w != null) SelectAndPreviewWallpaper(w, new Point(0.5, 0.5)); });
         ApplySelectedWallpaperCommand = new RelayCommand(() => ApplyWallpaperOnly(new Point(0.5, 0.5)), () => !IsBusy);
         SelectTransitionCommand = new RelayCommand<string>(SelectTransitionByName);
@@ -509,6 +531,7 @@ public sealed class PersonalizationViewModel : ObservableObject
         ConfirmResetDefaultsCommand = new RelayCommand(ResetToDefaults, () => !IsBusy);
         OpenLogsFolderCommand = new RelayCommand(OpenLogsFolder);
         RefreshSnapshotsCommand = new RelayCommand(RefreshSnapshots);
+        ToggleSnapshotsCommand = new RelayCommand(() => { _showAllSnapshots = !_showAllSnapshots; RaiseSnapshotProps(); });
 
         LoadCatalogsAndState();
     }
@@ -520,6 +543,10 @@ public sealed class PersonalizationViewModel : ObservableObject
     public ObservableCollection<IconPreviewItemViewModel> IconPreviews { get; } = new();
     public ObservableCollection<SoundEventViewModel> SoundEvents { get; } = new();
     public ObservableCollection<SnapshotItemViewModel> Snapshots { get; } = new();
+    public IEnumerable<SnapshotItemViewModel> VisibleSnapshots => (_showAllSnapshots ? Snapshots : Snapshots.Take(SnapshotsShown)).ToList();
+    public bool HasMoreSnapshots => Snapshots.Count > SnapshotsShown;
+    public string SnapshotToggleText => _showAllSnapshots ? "Show less" : $"Show all {Snapshots.Count}";
+    public RelayCommand ToggleSnapshotsCommand { get; }
     public ObservableCollection<PresetCardViewModel> PersonalPresets { get; } = new();
     public ObservableCollection<PresetCardViewModel> CommunityPresets { get; } = new();
     public ObservableCollection<AuraDockAppItem> PinnedDockApps { get; } = new();
@@ -544,6 +571,13 @@ public sealed class PersonalizationViewModel : ObservableObject
     public RelayCommand ApplyAppearanceCommand { get; }
     public RelayCommand ApplyCursorsCommand { get; }
     public RelayCommand BrowseCustomWallpaperCommand { get; }
+    public RelayCommand<WallpaperItemViewModel> RemoveLocalWallpaperCommand { get; }
+    public RelayCommand NewPresetCommand { get; }
+    public RelayCommand UpdateCommand { get; }
+    public event Action? QuitForUpdateRequested;
+    private static Version CurrentVersion => AppUpdater.ParseVersion(System.Reflection.Assembly.GetExecutingAssembly().GetName().Version?.ToString());
+    public string AppVersionText => $"v{CurrentVersion}";
+    public string UpdateText { get => _updateText; private set => SetProperty(ref _updateText, value); }
     public RelayCommand<WallpaperItemViewModel> SelectWallpaperCommand { get; }
     public RelayCommand ApplySelectedWallpaperCommand { get; }
     public RelayCommand<string> SelectTransitionCommand { get; }
@@ -587,6 +621,7 @@ public sealed class PersonalizationViewModel : ObservableObject
             if (SetProperty(ref _selectedNavIndex, value))
             {
                 EnsureActiveTabResourcesLoaded();
+                PersistPrefs();
             }
         }
     }
@@ -710,6 +745,7 @@ public sealed class PersonalizationViewModel : ObservableObject
             {
                 _customAccentHex = value;
                 OnPropertyChanged(nameof(CustomAccentHex));
+                SyncAccentSwatches();
                 OnPropertyChanged(nameof(SelectedAccentBrush));
                 OnPropertyChanged(nameof(AccentContrastReadout));
                 LiveAccentPreviewRequested?.Invoke(value);
@@ -731,8 +767,18 @@ public sealed class PersonalizationViewModel : ObservableObject
                     OnPropertyChanged(nameof(SelectedAccentHex));
                     OnPropertyChanged(nameof(SelectedAccentBrush));
                     OnPropertyChanged(nameof(AccentContrastReadout));
+                    SyncAccentSwatches();
                 }
             }
+        }
+    }
+
+    private void SyncAccentSwatches()
+    {
+        foreach (var s in AccentPresets)
+        {
+            s.IsSelected = string.Equals(s.DarkHex, SelectedAccentHex, StringComparison.OrdinalIgnoreCase) ||
+                           string.Equals(s.LightHex, SelectedAccentHex, StringComparison.OrdinalIgnoreCase);
         }
     }
 
@@ -913,6 +959,7 @@ public sealed class PersonalizationViewModel : ObservableObject
                         ? "Default"
                         : (trimmed.StartsWith("#") ? trimmed.ToUpperInvariant() : "#" + trimmed.ToUpperInvariant());
                     OnPropertyChanged(nameof(SelectedIconTintHex));
+                    foreach (var s in IconTintPresets) s.IsSelected = string.Equals(s.Hex, _selectedIconTintHex, StringComparison.OrdinalIgnoreCase);
                     RefreshIconPreviewTint();
                 }
             }
@@ -1017,6 +1064,7 @@ public sealed class PersonalizationViewModel : ObservableObject
         {
             if (SetProperty(ref _floatingDockEnabled, value))
             {
+                _applied.FloatingDockEnabled = value; // takes effect at once, without an apply
                 if (!_isInitializing)
                 {
                     if (value && _selectedTaskbarStyle != AuraTaskbarStyle.FloatingDock)
@@ -1044,7 +1092,22 @@ public sealed class PersonalizationViewModel : ObservableObject
         {
             if (SetProperty(ref _autoHideNativeTaskbar, value))
             {
+                _applied.ReplaceNativeTaskbar = value;
                 if (_floatingDockEnabled) FloatingDockChanged?.Invoke(true, value);
+                PersistPrefs();
+            }
+        }
+    }
+
+    private bool _dockHideWhenCovered = true;
+    public bool DockHideWhenCovered
+    {
+        get => _dockHideWhenCovered;
+        set
+        {
+            if (SetProperty(ref _dockHideWhenCovered, value))
+            {
+                if (_floatingDockEnabled) FloatingDockChanged?.Invoke(true, _autoHideNativeTaskbar);
                 PersistPrefs();
             }
         }
@@ -1173,11 +1236,6 @@ public sealed class PersonalizationViewModel : ObservableObject
                 PersistPrefs();
             }
         }
-    }
-
-    public void EnsureStartupRegistrySynced()
-    {
-        ApplyStartupRegistry(_launchAtStartup);
     }
 
     public string ActiveDockSummaryText
@@ -1480,6 +1538,51 @@ public sealed class PersonalizationViewModel : ObservableObject
         }
     }
 
+    public bool WidgetShowStorage
+    {
+        get => _widgetConfig.ShowStorage;
+        set
+        {
+            if (_widgetConfig.ShowStorage != value)
+            {
+                _widgetConfig.ShowStorage = value;
+                OnPropertyChanged();
+                WidgetsChanged?.Invoke(_widgetConfig);
+                PersistPrefs();
+            }
+        }
+    }
+
+    public bool WidgetShowNetwork
+    {
+        get => _widgetConfig.ShowNetwork;
+        set
+        {
+            if (_widgetConfig.ShowNetwork != value)
+            {
+                _widgetConfig.ShowNetwork = value;
+                OnPropertyChanged();
+                WidgetsChanged?.Invoke(_widgetConfig);
+                PersistPrefs();
+            }
+        }
+    }
+
+    public bool WidgetShowProgress
+    {
+        get => _widgetConfig.ShowProgress;
+        set
+        {
+            if (_widgetConfig.ShowProgress != value)
+            {
+                _widgetConfig.ShowProgress = value;
+                OnPropertyChanged();
+                WidgetsChanged?.Invoke(_widgetConfig);
+                PersistPrefs();
+            }
+        }
+    }
+
     public void NotifyWidgetVisibilityChanged()
     {
         OnPropertyChanged(nameof(WidgetStatusText));
@@ -1499,6 +1602,9 @@ public sealed class PersonalizationViewModel : ObservableObject
             case ZeroAura.UI.Shared.Controls.AuraDesktopWidgetWindow.WidgetKind.QuickNotes: WidgetShowNotes = false; break;
             case ZeroAura.UI.Shared.Controls.AuraDesktopWidgetWindow.WidgetKind.MediaPlayer: WidgetShowMediaPlayer = false; break;
             case ZeroAura.UI.Shared.Controls.AuraDesktopWidgetWindow.WidgetKind.Weather: WidgetShowWeather = false; break;
+            case ZeroAura.UI.Shared.Controls.AuraDesktopWidgetWindow.WidgetKind.Storage: WidgetShowStorage = false; break;
+            case ZeroAura.UI.Shared.Controls.AuraDesktopWidgetWindow.WidgetKind.Network: WidgetShowNetwork = false; break;
+            case ZeroAura.UI.Shared.Controls.AuraDesktopWidgetWindow.WidgetKind.Progress: WidgetShowProgress = false; break;
         }
     }
 
@@ -1519,6 +1625,9 @@ public sealed class PersonalizationViewModel : ObservableObject
             case "QuickNotes": WidgetShowNotes = enableFirst || !WidgetShowNotes; break;
             case "MediaPlayer": WidgetShowMediaPlayer = enableFirst || !WidgetShowMediaPlayer; break;
             case "Weather": WidgetShowWeather = enableFirst || !WidgetShowWeather; break;
+            case "Storage": WidgetShowStorage = enableFirst || !WidgetShowStorage; break;
+            case "Network": WidgetShowNetwork = enableFirst || !WidgetShowNetwork; break;
+            case "Progress": WidgetShowProgress = enableFirst || !WidgetShowProgress; break;
         }
         if (enableFirst) WidgetsEnabled = true;
     }
@@ -1639,6 +1748,12 @@ public sealed class PersonalizationViewModel : ObservableObject
                 _widgetConfig.MediaPlayerX = x; _widgetConfig.MediaPlayerY = y; break;
             case ZeroAura.UI.Shared.Controls.AuraDesktopWidgetWindow.WidgetKind.Weather:
                 _widgetConfig.WeatherX = x; _widgetConfig.WeatherY = y; break;
+            case ZeroAura.UI.Shared.Controls.AuraDesktopWidgetWindow.WidgetKind.Storage:
+                _widgetConfig.StorageX = x; _widgetConfig.StorageY = y; break;
+            case ZeroAura.UI.Shared.Controls.AuraDesktopWidgetWindow.WidgetKind.Network:
+                _widgetConfig.NetworkX = x; _widgetConfig.NetworkY = y; break;
+            case ZeroAura.UI.Shared.Controls.AuraDesktopWidgetWindow.WidgetKind.Progress:
+                _widgetConfig.ProgressX = x; _widgetConfig.ProgressY = y; break;
         }
         PersistPrefs();
     }
@@ -1721,6 +1836,7 @@ public sealed class PersonalizationViewModel : ObservableObject
 
         var opts = new ThemeApplyOptions
         {
+            Description = $"Changed wallpaper to {SelectedWallpaperName}",
             ApplyAppearance = false, ApplyWallpaper = true, WallpaperPathOverride = targetPath,
             ApplyLockScreen = ApplyLockScreenBranding, ApplyIcons = false, ApplySounds = false, ApplyTaskbarPreferences = false
         };
@@ -1750,6 +1866,7 @@ public sealed class PersonalizationViewModel : ObservableObject
         {
             foreach (var entry in wallCat.Wallpapers) _allWallpapers.Add(new WallpaperItemViewModel(entry, _catalog.AssetsRoot));
         }
+        foreach (string path in _localWallpapers.List()) _allWallpapers.Add(MakeLocalWallpaper(path));
         ApplyWallpaperFilter();
 
         var iconCat = _catalog.LoadIconPackManifest();
@@ -1767,6 +1884,7 @@ public sealed class PersonalizationViewModel : ObservableObject
         }
 
         var state = _manager.LoadUserState();
+        _applied = _manager.LoadUserState();
         _reducedMotion = state.ReducedMotion;
         _reducedTransparency = state.ReducedTransparency;
         AuraMotion.ReducedMotionEnabled = _reducedMotion;
@@ -1784,6 +1902,8 @@ public sealed class PersonalizationViewModel : ObservableObject
         _autoHideNativeTaskbar = state.ReplaceNativeTaskbar ?? true;
         _keepRunningInTray = state.KeepRunningInTray ?? true;
         _autoPauseInGames = state.AutoPauseInGames ?? true;
+        _dockHideWhenCovered = state.DockHideWhenCovered ?? true;
+        _selectedNavIndex = state.LastPage is >= 0 and <= 6 ? state.LastPage : 0;
         _customStartMenuEnabled = state.CustomStartMenuEnabled;
         _startMenuHookWinKey = state.StartMenuHookWinKey ?? true;
         _startMenuLayout = state.StartMenuLayout is "Compact" or "Expanded" ? state.StartMenuLayout : "Balanced";
@@ -1791,8 +1911,8 @@ public sealed class PersonalizationViewModel : ObservableObject
         _startMenuShowQuickFolders = state.StartMenuShowQuickFolders ?? true;
         _startMenuShowAllApps = state.StartMenuShowAllApps ?? true;
         DesktopOcclusionMonitor.Shared.AutoPauseInGames = _autoPauseInGames;
-        _launchAtStartup = state.LaunchAtStartup ?? true;
-        _enableSounds = !string.Equals(state.ActiveSoundScheme, "Muted", StringComparison.OrdinalIgnoreCase);
+        _launchAtStartup = IsStartupRegistryEnabled();
+        _enableSounds = state.ActiveSoundScheme is not ("Muted" or ".None");
         PinnedDockApps.Clear();
         var savedApps = (state.PinnedDockApps != null && state.PinnedDockApps.Count > 0)
             ? state.PinnedDockApps
@@ -1815,9 +1935,20 @@ public sealed class PersonalizationViewModel : ObservableObject
         {
             foreach (var t in Themes) t.IsSelected = ReferenceEquals(t, initialTheme);
             SelectedTheme = initialTheme;
+            if (Enum.TryParse<AuraAppearanceMode>(state.ActiveAppearanceMode, true, out var mode)) SelectedAppearanceMode = mode;
             SelectedAccentHex = string.IsNullOrWhiteSpace(state.ActiveAccentHex) ? initialTheme.Manifest.Palette.AccentPrimary : state.ActiveAccentHex;
+            SyncAccentSwatches();
             _currentHeroWallpaperPath = initialTheme.WallpaperFullPath;
 
+            SelectSavedWallpaper(state, initialTheme);
+        }
+
+        if (!_listsDeferred) LoadLists();
+    }
+
+    private void SelectSavedWallpaper(AuraUserState state, ThemeCardViewModel initialTheme)
+    {
+            CustomWallpaperPath = string.Empty;
             WallpaperItemViewModel? matchingWall = null;
             if (!string.IsNullOrWhiteSpace(state.ActiveWallpaperPath))
             {
@@ -1841,11 +1972,69 @@ public sealed class PersonalizationViewModel : ObservableObject
                     _currentHeroWallpaperPath = matchingWall.FullPathLaptop;
                 }
             }
-        }
+    }
 
+    /// <summary>After a restore: brings the app, widgets and dock in line with the restored settings.</summary>
+    private void ShowRestoredState()
+    {
+        var st = _manager.LoadUserState();
+        _applied = _manager.LoadUserState();
+        var theme = Themes.FirstOrDefault(t => string.Equals(t.Id, st.ActiveThemeId, StringComparison.OrdinalIgnoreCase))
+            ?? Themes.FirstOrDefault(t => t.Id == (st.ActiveAppearanceMode == nameof(AuraAppearanceMode.Light) ? "aura-light" : "aura-dark"));
+        if (theme == null) return;
+
+        _isInitializing = true; // the setters below must not save half of it, or switch the dock
+        try
+        {
+            _widgetConfig = st.Widgets ?? new AuraWidgetConfig();
+            _widgetOpacityPercentText = Math.Round(_widgetConfig.Opacity * 100).ToString();
+            PinnedDockApps.Clear();
+            foreach (var a in st.PinnedDockApps ?? new List<AuraDockAppItem>()) PinnedDockApps.Add(a.Clone());
+            _floatingDockEnabled = st.FloatingDockEnabled;
+            _autoHideNativeTaskbar = st.ReplaceNativeTaskbar ?? true;
+            ReducedMotion = st.ReducedMotion;
+            ReducedTransparency = st.ReducedTransparency;
+            foreach (var t in Themes) t.IsSelected = ReferenceEquals(t, theme);
+            SelectedTheme = theme;
+            AppliedThemeId = st.ActiveThemeId;
+            if (Enum.TryParse<AuraAppearanceMode>(st.ActiveAppearanceMode, true, out var mode)) SelectedAppearanceMode = mode;
+            SelectedAccentHex = string.IsNullOrWhiteSpace(st.ActiveAccentHex) ? theme.Manifest.Palette.AccentPrimary : st.ActiveAccentHex;
+            if (Enum.TryParse<AuraIconMode>(st.ActiveIconMode, true, out var im)) SelectedIconMode = im;
+            SelectedIconTintHex = st.ActiveIconTintHex;
+            if (Enum.TryParse<AuraTaskbarStyle>(st.ActiveTaskbarStyle, true, out var tb)) SelectedTaskbarStyle = tb;
+            if (Enum.TryParse<AuraWallpaperTransition>(st.WallpaperTransition, true, out var tr)) SelectedTransition = tr;
+            TaskbarHideSearch = st.TaskbarHideSearch;
+            TaskbarHideTaskView = st.TaskbarHideTaskView;
+            TaskbarHideWidgets = st.TaskbarHideWidgets;
+            SelectedCursorScheme = NormalizeCursorScheme(st.ActiveCursorScheme);
+            EnableSounds = st.ActiveSoundScheme is not ("Muted" or ".None" or ".Default");
+            if (!string.IsNullOrWhiteSpace(st.PreferredFontFamily)) SelectedFontFamily = st.PreferredFontFamily;
+            SelectSavedWallpaper(st, theme);
+        }
+        finally { _isInitializing = false; }
+
+        OnPropertyChanged(string.Empty);
+        ThemeVisualSwapRequested?.Invoke(theme.Id, ReducedTransparency, ReducedMotion);
+        LiveAccentPreviewRequested?.Invoke(SelectedAccentHex);
+        PreviewWallpaperRequested?.Invoke(_currentHeroWallpaperPath, SelectedTransition, new Point(0.5, 0.5));
+        WidgetsChanged?.Invoke(_widgetConfig);
+        PinnedDockAppsChanged?.Invoke(PinnedDockApps.Select(a => a.Clone()).ToList());
+        FloatingDockChanged?.Invoke(_floatingDockEnabled, _autoHideNativeTaskbar);
+    }
+
+    private void LoadLists()
+    {
         RefreshPresets();
         RefreshSnapshots();
         RefreshLogs();
+    }
+
+    /// <summary>Reads presets, snapshots and logs if a start in the tray skipped them. Call before showing the window.</summary>
+    public void EnsureListsLoaded()
+    {
+        if (!_listsDeferred) return;
+        _listsDeferred = false;
+        LoadLists();
     }
 
     private void RefreshIconPreviewTint() => RefreshIconPreviewGrid(renderNow: _selectedNavIndex == 5);
@@ -1890,7 +2079,6 @@ public sealed class PersonalizationViewModel : ObservableObject
     private void SelectAccentPreset(AccentSwatchViewModel? swatch)
     {
         if (swatch == null) return;
-        foreach (var s in AccentPresets) s.IsSelected = ReferenceEquals(s, swatch);
         SelectedAccentHex = SelectedAppearanceMode == AuraAppearanceMode.Light ? swatch.LightHex : swatch.DarkHex;
     }
 
@@ -1947,10 +2135,12 @@ public sealed class PersonalizationViewModel : ObservableObject
         if (themeCard == null) return;
         var opts = new ThemeApplyOptions
         {
+            Description = $"Applied theme {themeCard.Name}",
             ApplyAppearance = true, AppearanceModeOverride = SelectedAppearanceMode, AccentHexOverride = SelectedAccentHex,
             EnableTransparencyOverride = EnableWindowsTransparency, ApplyWallpaper = true, ApplyLockScreen = ApplyLockScreenBranding,
             ApplyIcons = true, IconModeOverride = SelectedIconMode, IconTintHexOverride = SelectedIconTintHex,
-            RestartExplorerForIcons = RestartExplorerForIcons, ApplySounds = true, DisableAllSounds = !EnableSounds,
+            // Restarting Explorer blacks out the desktop, so only the Icons and Taskbar pages do that.
+            RestartExplorerForIcons = false, RestartExplorerForTaskbar = false, ApplySounds = true, DisableAllSounds = !EnableSounds,
             ApplyTaskbarPreferences = true, TaskbarStyleOverride = SelectedTaskbarStyle, TaskbarConfigOverride = BuildTaskbarConfig(),
             ApplyCursors = !string.Equals(SelectedCursorScheme, "WindowsDefault", StringComparison.OrdinalIgnoreCase),
             CursorSchemeOverride = SelectedCursorScheme, FontFamilyOverride = SelectedFontFamily
@@ -1978,6 +2168,7 @@ public sealed class PersonalizationViewModel : ObservableObject
         var theme = SelectedTheme?.Manifest; if (theme == null) return;
         RunTransactionAsync(theme, new ThemeApplyOptions
         {
+            Description = $"Changed colors to {SelectedAppearanceMode}, {SelectedAccentHex}",
             ApplyAppearance = true, AppearanceModeOverride = SelectedAppearanceMode, AccentHexOverride = SelectedAccentHex,
             EnableTransparencyOverride = EnableWindowsTransparency, ApplyWallpaper = false, ApplyIcons = false, ApplySounds = false, ApplyTaskbarPreferences = false
         }, "Appearance updated");
@@ -1988,6 +2179,7 @@ public sealed class PersonalizationViewModel : ObservableObject
         var theme = SelectedTheme?.Manifest; if (theme == null) return;
         RunTransactionAsync(theme, new ThemeApplyOptions
         {
+            Description = $"Changed cursor to {SnapshotNames.Readable(SelectedCursorScheme)}",
             ApplyAppearance = false, ApplyWallpaper = false, ApplyIcons = false, ApplySounds = false,
             ApplyTaskbarPreferences = false, ApplyCursors = true, CursorSchemeOverride = SelectedCursorScheme
         }, $"Cursors updated ({SelectedCursorScheme})");
@@ -1999,11 +2191,19 @@ public sealed class PersonalizationViewModel : ObservableObject
         var mode = SelectedIconMode;
         var opts = new ThemeApplyOptions
         {
+            Description = $"Changed icons to {SnapshotNames.Readable(mode.ToString())}",
             ApplyAppearance = false, ApplyWallpaper = false, ApplyIcons = true, IconModeOverride = mode,
-            IconTintHexOverride = SelectedIconTintHex, RestartExplorerForIcons = RestartExplorerForIcons,
+            // Without admin rights the helper below does the one restart; two would black out the desktop twice.
+            IconTintHexOverride = SelectedIconTintHex,
+            RestartExplorerForIcons = RestartExplorerForIcons && new ZeroAura.ThemeEngine.Platform.WindowsShellNotifier().IsProcessElevated(),
             ApplySounds = false, ApplyTaskbarPreferences = false
         };
-        RunTransactionAsync(theme, opts, $"Icons updated ({mode})", afterSuccess: () => TryApplyShellIconsElevated(mode, theme));
+        bool leftover = !RestartExplorerForIcons && mode == AuraIconMode.WindowsDefault &&
+            ZeroAura.ThemeEngine.Appliers.IconPackApplier.HasOwnedShellIcons(new ZeroAura.ThemeEngine.Platform.WindowsRegistryStore());
+        string done = leftover
+            ? "Icons updated. Plain folders and drives still use ZERO AURA icons: turn on 'Folders and drives too' and apply again."
+            : $"Icons updated ({mode})";
+        RunTransactionAsync(theme, opts, done, afterSuccess: RestartExplorerForIcons ? () => TryApplyShellIconsElevated(mode, theme) : null);
     }
 
     private void TryApplyShellIconsElevated(AuraIconMode mode, AuraThemeManifest theme)
@@ -2045,6 +2245,7 @@ public sealed class PersonalizationViewModel : ObservableObject
         var theme = SelectedTheme?.Manifest; if (theme == null) return;
         RunTransactionAsync(theme, new ThemeApplyOptions
         {
+            Description = EnableSounds ? "Turned on ZERO AURA sounds" : "Turned off system sounds",
             ApplyAppearance = false, ApplyWallpaper = false, ApplyIcons = false, ApplySounds = true,
             DisableAllSounds = !EnableSounds, ApplyTaskbarPreferences = false
         }, EnableSounds ? "Zero Aura sounds active" : "System sounds muted");
@@ -2060,10 +2261,27 @@ public sealed class PersonalizationViewModel : ObservableObject
         }
         RunTransactionAsync(theme, new ThemeApplyOptions
         {
+            Description = $"Changed taskbar to {SnapshotNames.Readable(SelectedTaskbarStyle.ToString())}",
             ApplyAppearance = false, ApplyWallpaper = false, ApplyIcons = false, ApplySounds = false,
             ApplyTaskbarPreferences = true, RestartExplorerForTaskbar = !isFloating,
             TaskbarStyleOverride = SelectedTaskbarStyle, TaskbarConfigOverride = BuildTaskbarConfig()
         }, isFloating ? "Floating Dock applied" : "Taskbar layout applied (Explorer refreshed)");
+    }
+
+    public void UpdateWidgetScale(ZeroAura.UI.Shared.Controls.AuraDesktopWidgetWindow.WidgetKind kind, double scale)
+    {
+        _widgetConfig.WidgetScales ??= new Dictionary<string, double>();
+        _widgetConfig.WidgetScales[kind.ToString()] = scale;
+        PersistPrefs();
+    }
+
+    public void UpdateWidgetLock(ZeroAura.UI.Shared.Controls.AuraDesktopWidgetWindow.WidgetKind kind, bool locked, bool all)
+    {
+        var kinds = all ? Enum.GetNames(typeof(ZeroAura.UI.Shared.Controls.AuraDesktopWidgetWindow.WidgetKind)) : new[] { kind.ToString() };
+        var rest = (_widgetConfig.LockedWidgets ?? new List<string>()).Except(kinds);
+        _widgetConfig.LockedWidgets = (locked ? rest.Concat(kinds) : rest).ToList();
+        WidgetsChanged?.Invoke(_widgetConfig);
+        PersistPrefs();
     }
 
     private void ResetWidgetPositions()
@@ -2077,6 +2295,9 @@ public sealed class PersonalizationViewModel : ObservableObject
         _widgetConfig.NotesX = 532; _widgetConfig.NotesY = 218;
         _widgetConfig.MediaPlayerX = 532; _widgetConfig.MediaPlayerY = 456;
         _widgetConfig.WeatherX = 532; _widgetConfig.WeatherY = 590;
+        _widgetConfig.StorageX = 916; _widgetConfig.StorageY = 48;
+        _widgetConfig.NetworkX = 916; _widgetConfig.NetworkY = 238;
+        _widgetConfig.ProgressX = 916; _widgetConfig.ProgressY = 376;
         WidgetsChanged?.Invoke(_widgetConfig);
         PersistPrefs();
         ShowToast("Widget positions reset.", false);
@@ -2086,11 +2307,26 @@ public sealed class PersonalizationViewModel : ObservableObject
     {
         try
         {
+            bool customWall = !string.IsNullOrWhiteSpace(CustomWallpaperPath);
+            _widgetConfig.LayoutWidth = SystemParameters.PrimaryScreenWidth;
+            _widgetConfig.LayoutHeight = SystemParameters.PrimaryScreenHeight;
+            // What gets shared must not carry this PC's city, account name in paths, or locks.
+            var widgets = _widgetConfig.Clone();
+            widgets.WeatherCity = string.Empty;
+            widgets.LockedWidgets.Clear();
+            var taskbar = BuildTaskbarConfig();
+            string profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            foreach (var pin in taskbar.PinnedApps)
+            {
+                if (pin.TargetPath.StartsWith(profile + "\\", StringComparison.OrdinalIgnoreCase)) pin.TargetPath = "%USERPROFILE%" + pin.TargetPath.Substring(profile.Length);
+                pin.Arguments = System.Text.RegularExpressions.Regex.Replace(pin.Arguments ?? string.Empty, System.Text.RegularExpressions.Regex.Escape(profile) + @"(?=\\|""|$)", "%USERPROFILE%", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+            }
+            bool localWall = !customWall && SelectedWallpaper?.IsLocal == true;
             var manifest = new AuraPresetManifest
             {
                 Id = PresetService.SanitizeId(NewPresetName),
                 Name = NewPresetName.Trim(),
-                Author = string.IsNullOrWhiteSpace(NewPresetAuthor) ? Environment.UserName : NewPresetAuthor.Trim(),
+                Author = string.IsNullOrWhiteSpace(NewPresetAuthor) ? "Anonymous" : NewPresetAuthor.Trim(),
                 Description = string.IsNullOrWhiteSpace(NewPresetDescription) ? "Saved personal workspace configuration." : NewPresetDescription.Trim(),
                 ThemeId = SelectedTheme?.Id ?? "aura-dark",
                 AppearanceMode = SelectedAppearanceMode.ToString(),
@@ -2098,18 +2334,33 @@ public sealed class PersonalizationViewModel : ObservableObject
                 EnableTransparency = EnableWindowsTransparency,
                 ReducedMotion = ReducedMotion,
                 ReducedTransparency = ReducedTransparency,
-                WallpaperId = SelectedWallpaper?.Id ?? string.Empty,
+                WallpaperId = customWall || localWall ? string.Empty : SelectedWallpaper?.Id ?? string.Empty,
                 WallpaperTransition = SelectedTransition.ToString(),
                 IconMode = SelectedIconMode.ToString(),
                 IconTintHex = SelectedIconTintHex,
                 CursorScheme = SelectedCursorScheme,
                 EnableSounds = EnableSounds,
-                Taskbar = BuildTaskbarConfig(),
+                Taskbar = taskbar,
                 FontFamily = SelectedFontFamily,
-                Widgets = _widgetConfig.Clone()
+                Widgets = widgets
             };
-            string? wallSrc = !string.IsNullOrWhiteSpace(CustomWallpaperPath) ? CustomWallpaperPath : SelectedWallpaper?.FullPathLaptop;
-            _presets.SavePersonalPreset(manifest, wallSrc, SelectedWallpaper?.ThumbnailPath);
+            string? wallSrc = customWall ? CustomWallpaperPath : SelectedWallpaper?.FullPath4K;
+            string? preview = SelectedWallpaper?.ThumbnailPath;
+            string temp = Path.Combine(Path.GetTempPath(), "ZeroAuraPreset-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                if ((customWall || localWall) && File.Exists(wallSrc))
+                {
+                    Directory.CreateDirectory(temp);
+                    preview = Path.Combine(temp, "preview.jpg");
+                    LocalWallpaperStore.SaveCleanJpeg(wallSrc!, preview, 640);
+                    string clean = Path.Combine(temp, "wallpaper.jpg");
+                    LocalWallpaperStore.SaveCleanJpeg(wallSrc!, clean, 3840);
+                    wallSrc = clean;
+                }
+                _presets.SavePersonalPreset(manifest, wallSrc, preview);
+            }
+            finally { try { if (Directory.Exists(temp)) Directory.Delete(temp, true); } catch { } }
             NewPresetName = string.Empty;
             NewPresetDescription = string.Empty;
             RefreshPresets();
@@ -2124,12 +2375,29 @@ public sealed class PersonalizationViewModel : ObservableObject
         if (dlg.ShowDialog() != true) return;
         try
         {
-            var entry = _presets.ImportPreset(dlg.FileName);
+            var entry = _presets.ImportPreset(dlg.FileName, ConfirmImportedPins);
             SelectedPresetTab = "Personal";
             RefreshPresets();
             ShowToast($"Imported '{entry.Manifest.Name}'.", false);
         }
         catch (Exception ex) { ShowToast($"Import blocked: {ex.Message}", true); }
+    }
+
+    private static bool ConfirmImportedPins(IReadOnlyList<AuraDockAppItem> pins, int blockedCount)
+    {
+        string blocked = blockedCount > 0
+            ? $"{blockedCount} pin(s) were blocked because they use a network path, a link or command-line arguments, or exceed the limit."
+            : string.Empty;
+        if (pins.Count == 0)
+        {
+            MessageBox.Show(blocked, "Import preset", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return false;
+        }
+
+        string list = string.Join("\n", pins.Select(p => $"\u2022 {new string((p.Name ?? string.Empty).Where(c => !char.IsControl(c)).Take(40).ToArray())}  \u2192  {p.TargetPath}"));
+        return MessageBox.Show(
+            $"This preset wants to replace your dock pins with:\n\n{list}\n\n{blocked}\n\nAllow these pins? Choose No to import the preset without them.",
+            "Import preset", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes;
     }
 
     private void ExportPresetCard(PresetCardViewModel? card)
@@ -2142,7 +2410,7 @@ public sealed class PersonalizationViewModel : ObservableObject
             FileName = PresetService.SanitizeId(card.Name) + PresetService.PresetExtension
         };
         if (dlg.ShowDialog() != true) return;
-        try { _presets.ExportPreset(card.ArchivePath, dlg.FileName); ShowToast($"Exported '{card.Name}'.", false); }
+        try { _presets.ExportPreset(card.ArchivePath, dlg.FileName); ShowToast($"Exported '{card.Name}'. Send that file to share it.", false); Process.Start("explorer.exe", $"/select,\"{dlg.FileName}\""); }
         catch (Exception ex) { ShowToast($"Export failed: {ex.Message}", true); }
     }
 
@@ -2174,6 +2442,7 @@ public sealed class PersonalizationViewModel : ObservableObject
     {
         if (card == null) return;
         var p = card.Manifest;
+        var before = _manager.LoadUserState();
         var themeCard = Themes.FirstOrDefault(t => string.Equals(t.Id, p.ThemeId, StringComparison.OrdinalIgnoreCase)) ?? SelectedTheme ?? Themes.FirstOrDefault();
         if (themeCard == null) return;
 
@@ -2184,11 +2453,6 @@ public sealed class PersonalizationViewModel : ObservableObject
 
         if (Enum.TryParse<AuraAppearanceMode>(p.AppearanceMode, true, out var am)) SelectedAppearanceMode = am;
         SelectedAccentHex = string.IsNullOrWhiteSpace(p.AccentHex) ? themeCard.Manifest.Palette.AccentPrimary : p.AccentHex;
-        foreach (var s in AccentPresets)
-        {
-            s.IsSelected = string.Equals(s.DarkHex, SelectedAccentHex, StringComparison.OrdinalIgnoreCase) ||
-                           string.Equals(s.LightHex, SelectedAccentHex, StringComparison.OrdinalIgnoreCase);
-        }
         EnableWindowsTransparency = p.EnableTransparency;
         ReducedMotion = p.ReducedMotion;
         ReducedTransparency = p.ReducedTransparency;
@@ -2208,20 +2472,33 @@ public sealed class PersonalizationViewModel : ObservableObject
             TaskbarHideSearch = p.Taskbar.HideSearch;
             TaskbarHideTaskView = p.Taskbar.HideTaskView;
             TaskbarHideWidgets = p.Taskbar.HideWidgets;
-            FloatingDockEnabled = p.Taskbar.FloatingDockEnabled;
+            FloatingDockEnabled = p.Taskbar.FloatingDockEnabled || SelectedTaskbarStyle == AuraTaskbarStyle.FloatingDock;
             AutoHideNativeTaskbar = p.Taskbar.AutoHideNativeTaskbar;
             if (p.Taskbar.PinnedApps != null && p.Taskbar.PinnedApps.Count > 0)
             {
                 PinnedDockApps.Clear();
-                foreach (var a in p.Taskbar.PinnedApps) PinnedDockApps.Add(a.Clone());
+                foreach (var a in p.Taskbar.PinnedApps)
+                {
+                    var pin = a.Clone();
+                    pin.TargetPath = Environment.ExpandEnvironmentVariables(pin.TargetPath);
+                    pin.Arguments = (pin.Arguments ?? string.Empty).Replace("%USERPROFILE%", Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
+                    PinnedDockApps.Add(pin);
+                }
                 PinnedDockAppsChanged?.Invoke(PinnedDockApps.ToList());
             }
         }
 
-        // 4. Widgets section (all 9 widgets synced)
+        // 4. Widgets section (all widgets synced)
         if (p.Widgets != null)
         {
+            string? city = _widgetConfig.WeatherCity;
+            var locked = _widgetConfig.LockedWidgets;
             _widgetConfig = p.Widgets.Clone();
+            _widgetConfig.LockedWidgets = locked;
+            if (string.IsNullOrWhiteSpace(_widgetConfig.WeatherCity)) _widgetConfig.WeatherCity = city;
+            _widgetConfig.FontFamily = SelectedFontFamily;
+            ZeroAura.UI.Shared.Controls.AuraDesktopWidgetWindow.FitLayoutToScreen(_widgetConfig, SystemParameters.PrimaryScreenWidth, SystemParameters.PrimaryScreenHeight);
+            _widgetOpacityPercentText = Math.Round(_widgetConfig.Opacity * 100).ToString();
             RaiseAllWidgetProps();
             WidgetsChanged?.Invoke(_widgetConfig);
         }
@@ -2242,6 +2519,8 @@ public sealed class PersonalizationViewModel : ObservableObject
             CustomWallpaperPath = wallOverride!;
         }
 
+        // Built-in presets embed a smaller copy of a wallpaper that is already here in 4K.
+        if (!card.IsPersonal && matchedCatalogWall != null) wallOverride = null;
         string effectiveWall = !string.IsNullOrWhiteSpace(wallOverride) && File.Exists(wallOverride)
             ? wallOverride!
             : (matchedCatalogWall?.FullPath4K ?? themeCard.Wallpaper4KPath);
@@ -2256,23 +2535,26 @@ public sealed class PersonalizationViewModel : ObservableObject
 
         var opts = new ThemeApplyOptions
         {
+            Description = $"Applied preset {p.Name}", PreviousState = before, ChangesLayout = true,
             ApplyAppearance = true, AppearanceModeOverride = SelectedAppearanceMode, AccentHexOverride = SelectedAccentHex,
             EnableTransparencyOverride = EnableWindowsTransparency, ApplyWallpaper = true, WallpaperPathOverride = effectiveWall,
             ApplyIcons = true, IconModeOverride = SelectedIconMode, IconTintHexOverride = SelectedIconTintHex,
-            RestartExplorerForIcons = RestartExplorerForIcons, ApplySounds = true, DisableAllSounds = !EnableSounds,
+            // Restarting Explorer blacks out the desktop, so only the Icons and Taskbar pages do that.
+            RestartExplorerForIcons = false, RestartExplorerForTaskbar = false, ApplySounds = true, DisableAllSounds = !EnableSounds,
             ApplyTaskbarPreferences = true, TaskbarStyleOverride = SelectedTaskbarStyle, TaskbarConfigOverride = BuildTaskbarConfig(),
             ApplyCursors = true, CursorSchemeOverride = SelectedCursorScheme, FontFamilyOverride = SelectedFontFamily
         };
 
+        string done = $"Applied preset '{p.Name}'.";
         string? previousPath = ZeroAura.UI.Shared.Controls.DesktopWallpaperTransitionWindow.ResolveLiveWallpaperPath(Harmony.CurrentWallpaperPath);
         if (AnimateDesktopOnWallpaperSwitch && !ReducedMotion && !string.IsNullOrWhiteSpace(previousPath) && File.Exists(effectiveWall))
         {
             DesktopWallpaperTransitionRequested?.Invoke(previousPath, effectiveWall, SelectedTransition, new Point(0.5, 0.5),
-                () => RunTransactionAsync(themeCard.Manifest, opts, $"Applied preset '{p.Name}'", () => TryApplyShellIconsElevated(SelectedIconMode, themeCard.Manifest)));
+                () => RunTransactionAsync(themeCard.Manifest, opts, done));
         }
         else
         {
-            RunTransactionAsync(themeCard.Manifest, opts, $"Applied preset '{p.Name}'", () => TryApplyShellIconsElevated(SelectedIconMode, themeCard.Manifest));
+            RunTransactionAsync(themeCard.Manifest, opts, done);
         }
     }
 
@@ -2288,17 +2570,84 @@ public sealed class PersonalizationViewModel : ObservableObject
         catch { ShowToast("Administrator prompt cancelled.", true); }
     }
 
+    private WallpaperItemViewModel MakeLocalWallpaper(string path) => new(new WallpaperEntry
+    {
+        Id = "local-" + Path.GetFileName(path), Name = Path.GetFileNameWithoutExtension(path), Category = WallpaperItemViewModel.LocalCategory,
+        Description = "Your own image, stored only on this PC.", Path4K = path, PathLaptop = path, ThumbnailPath = path
+    }, _catalog.AssetsRoot);
+
     private void BrowseCustomWallpaper()
     {
-        var dlg = new OpenFileDialog { Title = "Choose a wallpaper image", Filter = "Images (*.png;*.jpg;*.jpeg;*.bmp)|*.png;*.jpg;*.jpeg;*.bmp" };
-        if (dlg.ShowDialog() == true && File.Exists(dlg.FileName))
+        var dlg = new OpenFileDialog { Title = "Add your own wallpapers", Filter = "Images (*.png;*.jpg;*.jpeg;*.bmp)|*.png;*.jpg;*.jpeg;*.bmp", Multiselect = true };
+        if (dlg.ShowDialog() != true) return;
+        WallpaperItemViewModel? added = null;
+        string? error = null;
+        foreach (string file in dlg.FileNames)
         {
-            CustomWallpaperPath = dlg.FileName;
-            _currentHeroWallpaperPath = dlg.FileName;
-            OnPropertyChanged(nameof(CurrentHeroWallpaperPath));
-            PreviewWallpaperRequested?.Invoke(dlg.FileName, SelectedTransition, new Point(0.5, 0.5));
-            PersistPrefs();
+            try
+            {
+                string path = _localWallpapers.Import(file);
+                added = _allWallpapers.FirstOrDefault(w => string.Equals(w.FullPath4K, path, StringComparison.OrdinalIgnoreCase));
+                if (added == null) _allWallpapers.Add(added = MakeLocalWallpaper(path));
+            }
+            catch (Exception ex) { error = $"Could not add {Path.GetFileName(file)}: {ex.Message}"; }
         }
+        if (added != null)
+        {
+            SelectedWallpaperCategory = WallpaperItemViewModel.LocalCategory;
+            ApplyWallpaperFilter();
+            SelectAndPreviewWallpaper(added, new Point(0.5, 0.5));
+        }
+        if (error != null) ShowToast(error, true);
+    }
+
+    private void RemoveLocalWallpaper(WallpaperItemViewModel? item)
+    {
+        if (item?.IsLocal != true) return;
+        if (MessageBox.Show($"Remove '{item.Name}' from ZERO AURA? Your original file is not touched.", "Remove wallpaper", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
+        try
+        {
+            _localWallpapers.Remove(item.FullPath4K);
+            _allWallpapers.Remove(item);
+            ApplyWallpaperFilter();
+            // The desktop keeps showing its installed copy; only the selection has to move on.
+            if (ReferenceEquals(SelectedWallpaper, item) && _allWallpapers.FirstOrDefault(w => !w.IsLockScreen) is { } next) SelectAndPreviewWallpaper(next, new Point(0.5, 0.5));
+        }
+        catch (Exception ex) { ShowToast($"Could not remove it: {ex.Message}", true); }
+    }
+
+    private async void CheckOrInstallUpdate()
+    {
+        SetUpdating(true);
+        try
+        {
+            if (_availableUpdate == null)
+            {
+                UpdateText = "Checking...";
+                _availableUpdate = await AppUpdater.CheckAsync(CurrentVersion);
+                UpdateText = _availableUpdate == null ? "Up to date" : $"Update to v{_availableUpdate.Version}";
+                return;
+            }
+            string installDir = AppDomain.CurrentDomain.BaseDirectory;
+            var progress = new Progress<int>(p => UpdateText = $"Downloading {p}%");
+            var release = _availableUpdate;
+            string staged = await Task.Run(() => AppUpdater.DownloadAsync(release, _paths.UpdatesDir, installDir, progress));
+            AppUpdater.StartFinish(staged, installDir);
+            QuitForUpdateRequested?.Invoke();
+        }
+        catch (Exception ex)
+        {
+            UpdateText = _availableUpdate == null ? "Check for updates" : $"Update to v{_availableUpdate.Version}";
+            _logger.Error("Update", ex.ToString());
+            ShowToast($"Update failed: {ex.Message}", true);
+        }
+        finally { SetUpdating(false); }
+    }
+
+    private void SetUpdating(bool value)
+    {
+        _isUpdating = value;
+        UpdateCommand.RaiseCanExecuteChanged();
     }
 
     private void ReplayWallpaperTransition()
@@ -2360,32 +2709,46 @@ public sealed class PersonalizationViewModel : ObservableObject
 
     private void RestoreLatest()
     {
-        IsBusy = true; ProgressLabel = "Restoring previous snapshot...";
-        Task.Run(() =>
-        {
-            var res = _manager.RestoreLatestSnapshot();
-            Application.Current?.Dispatcher.Invoke(() =>
-            {
-                IsBusy = false; ProgressPercent = 0; ProgressLabel = string.Empty;
-                RefreshHarmonyAndState(); RefreshSnapshots(); RefreshLogs();
-                ShowToast(res.Succeeded ? $"Restored {res.RestoredRegistryValues} settings." : $"Restore failed: {string.Join("; ", res.Errors)}", !res.Succeeded);
-            });
-        });
+        if (Snapshots.Count > 0) RestoreSpecific(Snapshots[0].SnapshotId);
     }
 
     private void RestoreSpecific(string snapshotId)
     {
-        IsBusy = true; ProgressLabel = "Restoring selected snapshot...";
-        Task.Run(() =>
+        if (!IsBusy) _lastChange = RestoreAfter(_lastChange, snapshotId);
+    }
+
+    private async Task RestoreAfter(Task previous, string snapshotId)
+    {
+        try { await previous; } catch { }
+        IsBusy = true; ProgressLabel = "Restoring...";
+        string name = Snapshots.FirstOrDefault(s => s.SnapshotId == snapshotId)?.Description ?? "that change";
+        await Task.Run(() =>
         {
             var res = _manager.RestoreSnapshot(snapshotId);
             Application.Current?.Dispatcher.Invoke(() =>
             {
                 IsBusy = false; ProgressPercent = 0; ProgressLabel = string.Empty;
+                ShowRestoredState();
                 RefreshHarmonyAndState(); RefreshSnapshots(); RefreshLogs();
-                ShowToast(res.Succeeded ? $"Restored snapshot ({res.RestoredRegistryValues} keys)." : $"Restore failed: {string.Join("; ", res.Errors)}", !res.Succeeded);
+                ShowToast(res.Succeeded ? string.Join(" ", new[] { $"Back to before: {name}." }.Concat(res.Warnings.Take(1))) : $"Restore failed: {string.Join("; ", res.Errors)}", !res.Succeeded);
             });
         });
+    }
+
+    /// <summary>
+    /// System-wide icon entries need admin rights. If the prompt is declined, Reset sees them and keeps the icon files.
+    /// </summary>
+    private static void ClearShellIconsElevated()
+    {
+        if (!ZeroAura.ThemeEngine.Appliers.IconPackApplier.HasOwnedShellIcons(new ZeroAura.ThemeEngine.Platform.WindowsRegistryStore()) ||
+            new ZeroAura.ThemeEngine.Platform.WindowsShellNotifier().IsProcessElevated()) return;
+        try
+        {
+            string exe = System.Reflection.Assembly.GetExecutingAssembly().Location;
+            using var helper = Process.Start(new ProcessStartInfo(exe, "--clear-shell-icons") { UseShellExecute = true, Verb = "runas" });
+            helper?.WaitForExit(60000);
+        }
+        catch { }
     }
 
     private void ResetToDefaults()
@@ -2394,12 +2757,14 @@ public sealed class PersonalizationViewModel : ObservableObject
         bool restartExp = RestartExplorerForIcons;
         Task.Run(() =>
         {
+            ClearShellIconsElevated();
             var res = _manager.ResetToWindowsDefaults(restartExp);
             Application.Current?.Dispatcher.Invoke(() =>
             {
                 IsBusy = false; ProgressPercent = 0; ProgressLabel = string.Empty;
                 if (res.Succeeded)
                 {
+                    _applied = _manager.LoadUserState();
                     _widgetConfig.Enabled = false;
                     RaiseAllWidgetProps();
                     WidgetsChanged?.Invoke(_widgetConfig);
@@ -2423,7 +2788,7 @@ public sealed class PersonalizationViewModel : ObservableObject
                 RefreshIconPreviewGrid();
                 RefreshSnapshots();
                 RefreshLogs();
-                ShowToast(res.Succeeded ? "Reset to stock Windows appearance (Project Zero preserved)." : $"Reset failed: {string.Join("; ", res.Errors)}", !res.Succeeded);
+                ShowToast(res.Succeeded ? string.Join(" ", new[] { "Reset to stock Windows appearance (Project Zero preserved)." }.Concat(res.Warnings.Take(1))) : $"Reset failed: {string.Join("; ", res.Errors)}", !res.Succeeded);
             });
         });
     }
@@ -2440,21 +2805,34 @@ public sealed class PersonalizationViewModel : ObservableObject
         OnPropertyChanged(nameof(WidgetShowNotes));
         OnPropertyChanged(nameof(WidgetShowMediaPlayer));
         OnPropertyChanged(nameof(WidgetShowWeather));
+        OnPropertyChanged(nameof(WidgetShowStorage));
+        OnPropertyChanged(nameof(WidgetShowNetwork));
+        OnPropertyChanged(nameof(WidgetShowProgress));
         OnPropertyChanged(nameof(WidgetOpacity));
         OnPropertyChanged(nameof(WidgetOpacityPercentText));
         OnPropertyChanged(nameof(WidgetOpacityLabel));
         OnPropertyChanged(nameof(WidgetStatusText));
     }
 
-    private void RunTransactionAsync(AuraThemeManifest manifest, ThemeApplyOptions opts, string successLabel, Action? afterSuccess = null)
+    // A wallpaper change starts from its animation, so another change can arrive before it. They run one after another.
+    private Task _lastChange = Task.CompletedTask;
+
+    private Task RunTransactionAsync(AuraThemeManifest manifest, ThemeApplyOptions opts, string successLabel, Action? afterSuccess = null) =>
+        _lastChange = RunTransactionAfter(_lastChange, manifest, opts, successLabel, afterSuccess);
+
+    private async Task RunTransactionAfter(Task previous, AuraThemeManifest manifest, ThemeApplyOptions opts, string successLabel, Action? afterSuccess)
     {
+        try { await previous; } catch { }
         IsBusy = true; ProgressPercent = 5; ProgressLabel = "Preparing snapshot...";
+        // Choices are saved as soon as they are clicked, so what was really applied before comes from _applied.
+        opts.PreviousState ??= _manager.LoadUserState();
+        ThemeTransactionManager.CopySections(_applied, opts.PreviousState, ThemeTransactionManager.SectionsOf(opts).Where(s => s != "Layout").ToList());
         var prog = new Progress<ThemeApplyProgress>(p => Application.Current?.Dispatcher.BeginInvoke(new Action(() =>
         {
             ProgressPercent = p.Percent; ProgressLabel = p.Stage;
         })));
 
-        Task.Run(() =>
+        await Task.Run(() =>
         {
             var res = _manager.ApplyTheme(manifest, opts, prog);
             Application.Current?.Dispatcher.Invoke(() =>
@@ -2462,6 +2840,7 @@ public sealed class PersonalizationViewModel : ObservableObject
                 IsBusy = false; ProgressPercent = 0; ProgressLabel = string.Empty;
                 if (res.Succeeded)
                 {
+                    ThemeTransactionManager.CopySections(_manager.LoadUserState(), _applied, ThemeTransactionManager.SectionsOf(opts));
                     if (opts.ApplyAppearance && opts.ApplyWallpaper && opts.ApplyIcons) AppliedThemeId = manifest.Id;
                     string msg = res.Warnings.Count > 0 ? $"{successLabel} ({res.Warnings[0]})" : successLabel;
                     ShowToast(msg, false);
@@ -2481,9 +2860,17 @@ public sealed class PersonalizationViewModel : ObservableObject
     {
         Snapshots.Clear();
         foreach (var s in _snapshots.ListSnapshots()) Snapshots.Add(new SnapshotItemViewModel(s));
+        RaiseSnapshotProps();
+        RestoreLatestSnapshotCommand.RaiseCanExecuteChanged();
+    }
+
+    private void RaiseSnapshotProps()
+    {
         OnPropertyChanged(nameof(SnapshotCount));
         OnPropertyChanged(nameof(HasNoSnapshots));
-        RestoreLatestSnapshotCommand.RaiseCanExecuteChanged();
+        OnPropertyChanged(nameof(VisibleSnapshots));
+        OnPropertyChanged(nameof(HasMoreSnapshots));
+        OnPropertyChanged(nameof(SnapshotToggleText));
     }
 
     private void RefreshLogs()
@@ -2549,6 +2936,11 @@ public sealed class PersonalizationViewModel : ObservableObject
     private void PersistPrefs()
     {
         if (_isInitializing) return;
+        lock (_manager.StateLock) SavePrefs();
+    }
+
+    private void SavePrefs()
+    {
         var st = _manager.LoadUserState();
         if (SelectedTheme != null) st.ActiveThemeId = SelectedTheme.Id;
         st.ActiveAppearanceMode = SelectedAppearanceMode.ToString();
@@ -2574,6 +2966,8 @@ public sealed class PersonalizationViewModel : ObservableObject
         st.LaunchAtStartup = _launchAtStartup;
         st.KeepRunningInTray = _keepRunningInTray;
         st.AutoPauseInGames = _autoPauseInGames;
+        st.DockHideWhenCovered = _dockHideWhenCovered;
+        st.LastPage = _selectedNavIndex;
         st.CustomStartMenuEnabled = _customStartMenuEnabled;
         st.StartMenuHookWinKey = _startMenuHookWinKey;
         st.StartMenuLayout = _startMenuLayout;

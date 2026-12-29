@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using ZeroAura.Core.Serialization;
 using ZeroAura.ThemeEngine.Abstractions;
 
 namespace ZeroAura.ThemeEngine.Platform;
@@ -26,6 +27,9 @@ public sealed class WindowsFileSystem : IFileSystem
         EnsureParent(path);
         File.WriteAllText(path, content, Utf8NoBom);
     }
+
+    public void ReplaceAllText(string path, string content, string backupPath) =>
+        AtomicFile.WriteAllText(path, content, backupPath);
 
     public void CopyFile(string sourcePath, string destinationPath, bool overwrite = true)
     {

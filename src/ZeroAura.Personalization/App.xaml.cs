@@ -18,6 +18,8 @@ public partial class App : Application
     private Mutex? _instanceMutex;
     private EventWaitHandle? _showEvent;
     private CancellationTokenSource? _listenCts;
+    private AuraDiagnosticsLogger? _logger;
+    private const string AfterCrashArgument = "--after-crash";
 
     protected override void OnStartup(StartupEventArgs e)
     {
@@ -35,6 +37,15 @@ public partial class App : Application
             {
                 startInTray = true;
             }
+        }
+
+        int finish = Array.IndexOf(e.Args, AppUpdater.FinishArgument);
+        if (finish >= 0 && e.Args.Length > finish + 2 && int.TryParse(e.Args[finish + 2], out int oldPid))
+        {
+            string? error = AppUpdater.Finish(e.Args[finish + 1], oldPid);
+            if (error != null) MessageBox.Show($"The update was not installed, so your current version was kept.\n\n{error}", "ZERO AURA", MessageBoxButton.OK, MessageBoxImage.Warning);
+            Shutdown(0);
+            return;
         }
 
         bool isCapture = !string.IsNullOrWhiteSpace(captureDir);
@@ -84,12 +95,13 @@ public partial class App : Application
         {
             if (!args.Handled)
             {
-                WindowsShellNotifier.RestoreNativeTaskbarStatic();
+                WindowsShellNotifier.RestoreNativeTaskbarIfHidden();
             }
         };
-        AppDomain.CurrentDomain.UnhandledException += (_, _) =>
+        AppDomain.CurrentDomain.UnhandledException += (_, args) =>
         {
-            WindowsShellNotifier.RestoreNativeTaskbarStatic();
+            WindowsShellNotifier.RestoreNativeTaskbarIfHidden();
+            if (!isCapture) LogAndRestart(args.ExceptionObject);
         };
         TaskScheduler.UnobservedTaskException += (_, args) =>
         {
@@ -101,7 +113,7 @@ public partial class App : Application
         {
             bool createdNew;
             _instanceMutex = new Mutex(true, SingleInstanceMutexName, out createdNew);
-            if (!createdNew)
+            if (!createdNew && !(Array.IndexOf(e.Args, AfterCrashArgument) >= 0 && WaitForCrashedInstance(_instanceMutex)))
             {
                 try
                 {
@@ -124,12 +136,13 @@ public partial class App : Application
         var shell = new WindowsShellNotifier();
         var catalog = new ThemeCatalogService(fs, assetsRoot, paths);
         var snapshots = new SnapshotRepository(fs, paths);
-        var logger = new AuraDiagnosticsLogger(fs, paths);
+        var logger = _logger = new AuraDiagnosticsLogger(fs, paths);
+        if (!isCapture) AppUpdater.CleanUp(paths.UpdatesDir);
         var sync = new ProjectZeroSyncService(registry, fs, shell, paths);
         var manager = new ThemeTransactionManager(registry, fs, shell, paths, catalog, snapshots, logger);
         var presets = new PresetService(paths, assetsRoot);
 
-        var vm = new PersonalizationViewModel(manager, catalog, sync, snapshots, logger, paths, presets);
+        var vm = new PersonalizationViewModel(manager, catalog, sync, snapshots, logger, paths, presets, deferLists: startInTray);
         var window = new MainWindow(vm, isDemoCapture: isCapture);
 
         AuraThemeManager.ApplyTheme(
@@ -139,6 +152,8 @@ public partial class App : Application
             vm.SelectedBackdropMode,
             vm.ReducedTransparency,
             vm.ReducedMotion);
+        // The theme file brings its own accent; put the saved one back before the dock and widgets are built.
+        window.OnLiveAccentPreview(vm.SelectedAccentHex);
 
         MainWindow = window;
 
@@ -167,23 +182,48 @@ public partial class App : Application
         else if (startInTray && (vm.FloatingDockEnabled || vm.WidgetsEnabled || vm.CustomStartMenuEnabled))
         {
             // Boot silently into system tray while keeping Floating Dock, Widgets, and Start Menu active.
-            window.InitializeBackgroundShell();
+            window.InitializeBackgroundShell(prewarmDelay: TimeSpan.FromSeconds(60));
         }
         else
         {
+            vm.EnsureListsLoaded();
             window.Show();
         }
     }
 
+    /// <summary>Writes the error to the log and brings the dock and widgets back.</summary>
+    private void LogAndRestart(object error)
+    {
+        try
+        {
+            (_logger ?? new AuraDiagnosticsLogger(new WindowsFileSystem(), new AuraPaths())).Error("Crash", error?.ToString() ?? "Unknown error");
+            using var self = System.Diagnostics.Process.GetCurrentProcess();
+            // A crash right after starting would repeat forever.
+            if (!ShouldRestartAfterCrash(DateTime.Now - self.StartTime)) return;
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(
+                System.Reflection.Assembly.GetExecutingAssembly().Location, "--tray " + AfterCrashArgument) { UseShellExecute = false });
+        }
+        catch { return; }
+        Environment.Exit(1); // skips the Windows error dialog, which would hold the single-instance lock
+    }
+
+    internal static bool ShouldRestartAfterCrash(TimeSpan uptime) => uptime > TimeSpan.FromSeconds(60);
+
+    private static bool WaitForCrashedInstance(Mutex mutex)
+    {
+        try { return mutex.WaitOne(TimeSpan.FromSeconds(15)); }
+        catch (AbandonedMutexException) { return true; }
+    }
+
     private static void OnSessionEnding(object? sender, SessionEndingEventArgs e)
     {
-        WindowsShellNotifier.RestoreNativeTaskbarStatic();
+        WindowsShellNotifier.RestoreNativeTaskbarIfHidden();
     }
 
     protected override void OnExit(ExitEventArgs e)
     {
         try { SystemEvents.SessionEnding -= OnSessionEnding; } catch { }
-        try { WindowsShellNotifier.RestoreNativeTaskbarStatic(); } catch { }
+        try { WindowsShellNotifier.RestoreNativeTaskbarIfHidden(); } catch { }
         try { _listenCts?.Cancel(); } catch { }
         try { _showEvent?.Dispose(); } catch { }
         try

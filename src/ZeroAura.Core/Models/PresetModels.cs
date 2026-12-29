@@ -95,11 +95,64 @@ public sealed class AuraWidgetConfig
     [DataMember(Name = "weatherY", Order = 30)]
     public double WeatherY { get; set; } = 590.0;
 
+    [DataMember(Name = "showStorage", Order = 42)]
+    public bool ShowStorage { get; set; }
+
+    [DataMember(Name = "storageX", Order = 43)]
+    public double StorageX { get; set; } = NewColumnX;
+
+    [DataMember(Name = "storageY", Order = 44)]
+    public double StorageY { get; set; } = 48.0;
+
+    [DataMember(Name = "showNetwork", Order = 45)]
+    public bool ShowNetwork { get; set; }
+
+    [DataMember(Name = "networkX", Order = 46)]
+    public double NetworkX { get; set; } = NewColumnX;
+
+    [DataMember(Name = "networkY", Order = 47)]
+    public double NetworkY { get; set; } = 238.0;
+
+    [DataMember(Name = "showProgress", Order = 48)]
+    public bool ShowProgress { get; set; }
+
+    [DataMember(Name = "progressX", Order = 49)]
+    public double ProgressX { get; set; } = NewColumnX;
+
+    [DataMember(Name = "progressY", Order = 50)]
+    public double ProgressY { get; set; } = 376.0;
+
+    private const double NewColumnX = 916.0;
+
+    // Settings and presets saved before 1.6.3 do not have these, and reading them skips the defaults above.
+    [OnDeserializing]
+    private void SetNewWidgetPlaces(StreamingContext context)
+    {
+        StorageX = NetworkX = ProgressX = NewColumnX;
+        StorageY = 48.0;
+        NetworkY = 238.0;
+        ProgressY = 376.0;
+    }
+
     [DataMember(Name = "weatherCity", Order = 31)]
     public string WeatherCity { get; set; } = string.Empty;
 
     [DataMember(Name = "widgetOpacities", Order = 32)]
     public Dictionary<string, double> WidgetOpacities { get; set; } = new();
+
+    /// <summary>Widget size by kind; 1 is the default size.</summary>
+    [DataMember(Name = "widgetScales", Order = 33)]
+    public Dictionary<string, double> WidgetScales { get; set; } = new();
+
+    /// <summary>Kinds that cannot be moved or resized until unlocked.</summary>
+    [DataMember(Name = "lockedWidgets", Order = 34)]
+    public List<string> LockedWidgets { get; set; } = new();
+
+    public const double MinScale = 0.6;
+    public const double MaxScale = 2.0;
+
+    public double GetScale(string kindKey) =>
+        WidgetScales != null && WidgetScales.TryGetValue(kindKey, out double s) && !double.IsNaN(s) ? Math.Max(MinScale, Math.Min(MaxScale, s)) : 1.0;
 
     public double GetEffectiveOpacity(string kindKey)
     {
@@ -109,6 +162,13 @@ public sealed class AuraWidgetConfig
         }
         return Math.Max(0.0, Math.Min(1.0, Opacity));
     }
+
+    /// <summary>Screen size (in WPF units) the positions were made for. 0 means unknown, so positions are used as they are.</summary>
+    [DataMember(Name = "layoutWidth", Order = 40)]
+    public double LayoutWidth { get; set; }
+
+    [DataMember(Name = "layoutHeight", Order = 41)]
+    public double LayoutHeight { get; set; }
 
     public AuraWidgetConfig Clone() => new()
     {
@@ -142,7 +202,20 @@ public sealed class AuraWidgetConfig
         ShowWeather = ShowWeather,
         WeatherX = WeatherX,
         WeatherY = WeatherY,
+        ShowStorage = ShowStorage,
+        StorageX = StorageX,
+        StorageY = StorageY,
+        ShowNetwork = ShowNetwork,
+        NetworkX = NetworkX,
+        NetworkY = NetworkY,
+        ShowProgress = ShowProgress,
+        ProgressX = ProgressX,
+        ProgressY = ProgressY,
         WeatherCity = WeatherCity,
+        LayoutWidth = LayoutWidth,
+        LayoutHeight = LayoutHeight,
+        WidgetScales = WidgetScales != null ? new Dictionary<string, double>(WidgetScales) : new Dictionary<string, double>(),
+        LockedWidgets = LockedWidgets != null ? new List<string>(LockedWidgets) : new List<string>(),
         WidgetOpacities = WidgetOpacities != null ? new Dictionary<string, double>(WidgetOpacities, StringComparer.OrdinalIgnoreCase) : new Dictionary<string, double>()
     };
 }

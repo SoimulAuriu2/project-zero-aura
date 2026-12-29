@@ -51,8 +51,14 @@ public sealed class WindowsGpuUsageReader : IDisposable
     private bool _primed;
     private bool _failed;
     private bool _disposed;
+    private readonly object _sync = new();
 
     public double SamplePercent()
+    {
+        lock (_sync) return SampleLocked();
+    }
+
+    private double SampleLocked()
     {
         if (_disposed || _failed) return 0.0;
 
@@ -126,13 +132,16 @@ public sealed class WindowsGpuUsageReader : IDisposable
 
     public void Dispose()
     {
-        if (_disposed) return;
-        _disposed = true;
-        if (_query != IntPtr.Zero)
+        lock (_sync)
         {
-            try { PdhCloseQuery(_query); } catch { }
-            _query = IntPtr.Zero;
-            _counter = IntPtr.Zero;
+            if (_disposed) return;
+            _disposed = true;
+            if (_query != IntPtr.Zero)
+            {
+                try { PdhCloseQuery(_query); } catch { }
+                _query = IntPtr.Zero;
+                _counter = IntPtr.Zero;
+            }
         }
     }
 }

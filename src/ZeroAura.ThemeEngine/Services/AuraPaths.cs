@@ -23,6 +23,8 @@ public sealed class AuraPaths
         PersonalPresetsDir = Path.Combine(PresetsDir, "Personal");
         CustomThemesDir = Path.Combine(DataRoot, "CustomThemes");
         LogsDir = Path.Combine(DataRoot, "Logs");
+        UserWallpapersDir = Path.Combine(DataRoot, "MyWallpapers");
+        UpdatesDir = Path.Combine(DataRoot, "Updates");
         StateFilePath = Path.Combine(DataRoot, "state.json");
 
         string programData = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
@@ -52,6 +54,8 @@ public sealed class AuraPaths
     public string PersonalPresetsDir { get; }
     public string CustomThemesDir { get; }
     public string LogsDir { get; }
+    public string UserWallpapersDir { get; }
+    public string UpdatesDir { get; }
     public string StateFilePath { get; }
     public string SharedLockScreenDir { get; }
     public string ProjectZeroInstallDir { get; }

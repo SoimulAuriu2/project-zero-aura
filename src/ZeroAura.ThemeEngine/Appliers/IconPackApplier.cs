@@ -107,6 +107,7 @@ public static class IconPackApplier
         if (appliedMode == AuraIconMode.WindowsDefault)
         {
             RemoveOwnedOverrides(recorder, registry);
+            CleanOwnedUserFolderDesktopIni(recorder, fs, shell, paths);
             recorder.WriteRegistry("HKCU", ProjectZeroSyncService.HarmonyRegKey, ProjectZeroSyncService.ActiveIconOwnerValue, "WindowsDefault", "String");
             return;
         }
@@ -199,12 +200,8 @@ public static class IconPackApplier
                 recorder.WriteRegistry("HKLM", ShellIconsKey, kv.Key, icoPath + ",0", "String");
             }
         }
-        else
-        {
-            recorder.AddWarning("Applied per-user shell and user-folder icons. Run as Administrator to also theme standard Explorer folders and drives via Shell Icons.");
-        }
 
-        ApplyUserFolderDesktopIni(recorder, fs, shell, targetIconsDir);
+        ApplyUserFolderDesktopIni(recorder, fs, shell, paths, targetIconsDir);
 
         string ownerLabel = appliedMode == AuraIconMode.Mixed ? "Mixed" : "ZeroAura";
         recorder.WriteRegistry("HKCU", ProjectZeroSyncService.HarmonyRegKey, ProjectZeroSyncService.ActiveIconOwnerValue, ownerLabel, "String");
@@ -243,6 +240,11 @@ public static class IconPackApplier
             }
         }
     }
+
+    /// <summary>True while system-wide Shell Icons entries still point at ZERO AURA icon files.</summary>
+    public static bool HasOwnedShellIcons(IRegistryStore registry) =>
+        ShellIconsMap.Any(kv => registry.Read("HKLM", ShellIconsKey, kv.Key).Value is string s &&
+                                s.IndexOf(OwnedPathToken, StringComparison.OrdinalIgnoreCase) >= 0);
 
     private static void RemoveOwnedProgIdOverrides(TransactionRecorder recorder, IRegistryStore registry)
     {
@@ -314,61 +316,112 @@ public static class IconPackApplier
         catch { }
     }
 
+    private static (string Path, string Ico, int ResId)[] UserFolders(IFileSystem fs)
+    {
+        string userProfile = fs.GetUserProfilePath();
+        return new (string Path, string Ico, int ResId)[]
+        {
+            (fs.GetSpecialFolderPath(Environment.SpecialFolder.DesktopDirectory), "folder-desktop.ico", -21769),
+            (fs.GetSpecialFolderPath(Environment.SpecialFolder.MyDocuments), "folder-documents.ico", -21770),
+            (string.IsNullOrWhiteSpace(userProfile) ? string.Empty : Path.Combine(userProfile, "Downloads"), "folder-downloads.ico", -21798),
+            (fs.GetSpecialFolderPath(Environment.SpecialFolder.MyPictures), "folder-pictures.ico", -21779),
+            (fs.GetSpecialFolderPath(Environment.SpecialFolder.MyMusic), "folder-music.ico", -21790),
+            (fs.GetSpecialFolderPath(Environment.SpecialFolder.MyVideos), "folder-videos.ico", -21791),
+            (fs.GetSpecialFolderPath(Environment.SpecialFolder.Favorites), "folder-favorites.ico", -21796)
+        };
+    }
+
+    // Outside Installed, so Reset does not delete the originals.
+    private static string OriginalIniPath(AuraPaths paths, string ico) =>
+        Path.Combine(paths.DataRoot, "OriginalDesktopIni", Path.ChangeExtension(ico, ".ini"));
+
+    private static string DecodeIni(byte[] raw)
+    {
+        bool isUtf16Le = raw.Length >= 2 &&
+            ((raw[0] == 0xFF && raw[1] == 0xFE) || (raw.Length >= 4 && raw[1] == 0 && raw[3] == 0));
+        bool isUtf8 = raw.Length >= 3 && raw[0] == 0xEF && raw[1] == 0xBB && raw[2] == 0xBF;
+        Encoding enc = isUtf16Le ? Encoding.Unicode : isUtf8 ? Encoding.UTF8 : Encoding.Default;
+        return enc.GetString(raw).TrimStart('\uFEFF');
+    }
+
+    private static int FindIconLine(IReadOnlyList<string> lines, out int header)
+    {
+        header = -1;
+        for (int i = 0; i < lines.Count; i++)
+        {
+            string line = lines[i].Trim();
+            if (header < 0)
+            {
+                if (line.Equals("[.ShellClassInfo]", StringComparison.OrdinalIgnoreCase)) header = i;
+            }
+            else if (line.StartsWith("[", StringComparison.Ordinal)) return -1;
+            else if (line.Split('=')[0].Trim().Equals("IconResource", StringComparison.OrdinalIgnoreCase)) return i;
+        }
+        return -1;
+    }
+
+    private static string? GetIconLine(string ini)
+    {
+        string[] lines = ini.Replace("\r\n", "\n").Split('\n');
+        int icon = FindIconLine(lines, out _);
+        return icon < 0 ? null : lines[icon];
+    }
+
+    /// <summary>Replaces, adds or (null) removes only the folder icon line; every other line stays as it is.</summary>
+    private static string SetIconLine(string ini, string? iconLine)
+    {
+        var lines = ini.Replace("\r\n", "\n").Split('\n').ToList();
+        int icon = FindIconLine(lines, out int header);
+        if (icon >= 0) lines.RemoveAt(icon);
+        if (iconLine != null)
+        {
+            if (header < 0)
+            {
+                header = 0;
+                lines.Insert(0, "[.ShellClassInfo]");
+            }
+            lines.Insert(icon >= 0 ? icon : header + 1, iconLine);
+        }
+        return string.Join("\r\n", lines);
+    }
+
+    private static bool IsOwned(string? iconLine) =>
+        iconLine != null && iconLine.IndexOf(OwnedPathToken, StringComparison.OrdinalIgnoreCase) >= 0;
+
     public static void CleanOwnedUserFolderDesktopIni(
         TransactionRecorder recorder,
         IFileSystem fs,
-        IShellNotifier shell)
+        IShellNotifier shell,
+        AuraPaths paths)
     {
-        string userProfile = fs.GetUserProfilePath();
-        string[] folders =
+        foreach (var folder in UserFolders(fs))
         {
-            fs.GetSpecialFolderPath(Environment.SpecialFolder.DesktopDirectory),
-            fs.GetSpecialFolderPath(Environment.SpecialFolder.MyDocuments),
-            string.IsNullOrWhiteSpace(userProfile) ? string.Empty : Path.Combine(userProfile, "Downloads"),
-            fs.GetSpecialFolderPath(Environment.SpecialFolder.MyPictures),
-            fs.GetSpecialFolderPath(Environment.SpecialFolder.MyMusic),
-            fs.GetSpecialFolderPath(Environment.SpecialFolder.MyVideos),
-            fs.GetSpecialFolderPath(Environment.SpecialFolder.Favorites)
-        };
-
-        foreach (string folder in folders)
-        {
-            if (string.IsNullOrWhiteSpace(folder) || !fs.DirectoryExists(folder)) continue;
-            string iniPath = Path.Combine(folder, "desktop.ini");
+            if (string.IsNullOrWhiteSpace(folder.Path) || !fs.DirectoryExists(folder.Path)) continue;
+            string iniPath = Path.Combine(folder.Path, "desktop.ini");
             if (!fs.FileExists(iniPath)) continue;
 
             try
             {
-                byte[] raw = fs.ReadAllBytes(iniPath);
-                if (raw.Length == 0) continue;
-                bool isUtf16Le = raw.Length >= 2 &&
-                    ((raw[0] == 0xFF && raw[1] == 0xFE) || (raw.Length >= 4 && raw[1] == 0 && raw[3] == 0));
-                Encoding enc = isUtf16Le ? new UnicodeEncoding(bigEndian: false, byteOrderMark: false) : Encoding.UTF8;
-                string content = enc.GetString(raw).TrimStart('\uFEFF');
-                if (content.IndexOf(OwnedPathToken, StringComparison.OrdinalIgnoreCase) < 0)
+                string content = DecodeIni(fs.ReadAllBytes(iniPath));
+                string? ownedLine = GetIconLine(content);
+                if (!IsOwned(ownedLine)) continue;
+
+                string originalPath = OriginalIniPath(paths, folder.Ico);
+                byte[]? originalRaw = fs.FileExists(originalPath) ? fs.ReadAllBytes(originalPath) : null;
+                string? original = originalRaw == null ? null : DecodeIni(originalRaw);
+                if (original != null && SetIconLine(original, ownedLine) == SetIconLine(content, ownedLine))
                 {
-                    continue;
+                    recorder.WriteManagedBinaryFile(iniPath, originalRaw!);
                 }
-
-                string[] lines = content.Split(new[] { "\r\n", "\n" }, StringSplitOptions.None);
-                var kept = lines
-                    .Where(l => !(l.TrimStart().StartsWith("IconResource=", StringComparison.OrdinalIgnoreCase) &&
-                                  l.IndexOf(OwnedPathToken, StringComparison.OrdinalIgnoreCase) >= 0))
-                    .ToList();
-
-                // Trim trailing blank lines cleanly
-                while (kept.Count > 0 && string.IsNullOrWhiteSpace(kept[kept.Count - 1]))
+                else
                 {
-                    kept.RemoveAt(kept.Count - 1);
+                    // The user changed other lines since, so put back only the icon line.
+                    recorder.WriteManagedTextFile(iniPath, SetIconLine(content, original == null ? null : GetIconLine(original)), Encoding.Unicode);
                 }
-
-                string updated = kept.Count == 0 ? string.Empty : string.Join(Environment.NewLine, kept) + Environment.NewLine;
-                try { fs.SetFileAttributes(iniPath, FileAttributes.Normal); } catch { }
-                recorder.WriteManagedTextFile(iniPath, updated, new UnicodeEncoding(bigEndian: false, byteOrderMark: false));
                 try
                 {
                     fs.SetFileAttributes(iniPath, FileAttributes.Hidden | FileAttributes.System);
-                    shell.MakeSystemFolder(folder);
+                    shell.MakeSystemFolder(folder.Path);
                 }
                 catch { }
             }
@@ -383,33 +436,48 @@ public static class IconPackApplier
         TransactionRecorder recorder,
         IFileSystem fs,
         IShellNotifier shell,
+        AuraPaths paths,
         string targetIconsDir)
     {
-        string userProfile = fs.GetUserProfilePath();
-        var folders = new (string Path, string Ico, int ResId)[]
-        {
-            (fs.GetSpecialFolderPath(Environment.SpecialFolder.DesktopDirectory), "folder-desktop.ico", -21769),
-            (fs.GetSpecialFolderPath(Environment.SpecialFolder.MyDocuments), "folder-documents.ico", -21770),
-            (string.IsNullOrWhiteSpace(userProfile) ? string.Empty : Path.Combine(userProfile, "Downloads"), "folder-downloads.ico", -21798),
-            (fs.GetSpecialFolderPath(Environment.SpecialFolder.MyPictures), "folder-pictures.ico", -21779),
-            (fs.GetSpecialFolderPath(Environment.SpecialFolder.MyMusic), "folder-music.ico", -21790),
-            (fs.GetSpecialFolderPath(Environment.SpecialFolder.MyVideos), "folder-videos.ico", -21791),
-            (fs.GetSpecialFolderPath(Environment.SpecialFolder.Favorites), "folder-favorites.ico", -21796)
-        };
-
-        foreach (var folder in folders)
+        foreach (var folder in UserFolders(fs))
         {
             if (string.IsNullOrWhiteSpace(folder.Path) || !fs.DirectoryExists(folder.Path)) continue;
             string icoPath = Path.Combine(targetIconsDir, folder.Ico);
             if (!fs.FileExists(icoPath)) continue;
 
             string iniPath = Path.Combine(folder.Path, "desktop.ini");
-            string content =
-                $"[.ShellClassInfo]{Environment.NewLine}" +
-                $"LocalizedResourceName=@%SystemRoot%\\system32\\shell32.dll,{folder.ResId}{Environment.NewLine}" +
-                $"IconResource={icoPath},0{Environment.NewLine}";
+            string iconLine = $"IconResource={icoPath},0";
+            string content;
+            try
+            {
+                string originalPath = OriginalIniPath(paths, folder.Ico);
+                if (fs.FileExists(iniPath))
+                {
+                    byte[] raw = fs.ReadAllBytes(iniPath);
+                    string existing = DecodeIni(raw);
+                    if (!IsOwned(GetIconLine(existing)))
+                    {
+                        fs.CreateDirectory(Path.GetDirectoryName(originalPath)!);
+                        fs.WriteAllBytes(originalPath, raw);
+                    }
+                    content = SetIconLine(existing, iconLine);
+                }
+                else
+                {
+                    if (fs.FileExists(originalPath)) fs.DeleteFile(originalPath);
+                    content =
+                        $"[.ShellClassInfo]{Environment.NewLine}" +
+                        $"LocalizedResourceName=@%SystemRoot%\\system32\\shell32.dll,{folder.ResId}{Environment.NewLine}" +
+                        $"{iconLine}{Environment.NewLine}";
+                }
+            }
+            catch (Exception ex)
+            {
+                recorder.AddWarning($"Skipped the icon for '{folder.Path}' because its desktop.ini could not be saved first: {ex.Message}");
+                continue;
+            }
 
-            recorder.WriteManagedTextFile(iniPath, content, new UnicodeEncoding(bigEndian: false, byteOrderMark: false));
+            recorder.WriteManagedTextFile(iniPath, content, Encoding.Unicode);
             try
             {
                 fs.SetFileAttributes(iniPath, FileAttributes.Hidden | FileAttributes.System);

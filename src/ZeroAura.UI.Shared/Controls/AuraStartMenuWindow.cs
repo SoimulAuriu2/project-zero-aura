@@ -17,6 +17,7 @@ using System.Windows.Media.Imaging;
 using System.Windows.Shell;
 using System.Windows.Shapes;
 using System.Windows.Threading;
+using ZeroAura.Core.Design;
 using ZeroAura.Core.Models;
 using ZeroAura.UI.Shared.Helpers;
 
@@ -78,7 +79,10 @@ public sealed class AuraStartMenuWindow : Window
     private readonly Border _card;
     private readonly Grid _glassClipHost;
     private readonly Image _backdropImage;
+    private readonly Border _readabilityTint;
     private readonly Border _glassTintLayer;
+    private Color _rawInkSecondary;
+    private bool _brightBackdrop;
     private readonly Border _innerBevel;
     private readonly Border _sidebarPanel;
     private readonly Grid _outerHost;
@@ -200,6 +204,8 @@ public sealed class AuraStartMenuWindow : Window
     private Brush _pillBgBrush = Brushes.Transparent;
     private Brush _accentSoftBrush = Brushes.Transparent;
     private DateTime _lastDeactivatedUtc = DateTime.MinValue;
+    private DateTime _catalogLoadedUtc = DateTime.MinValue;
+    private string? _resultsQuery;
 
     private double _menuWidth = 824.0;
     private double _menuHeight = 588.0;
@@ -693,7 +699,12 @@ public sealed class AuraStartMenuWindow : Window
         ScrollViewer.SetPanningDeceleration(_resultsList, 0.003);
         _resultsList.Loaded += (_, _) => EnsureResultsScrollViewerHooked();
         _resultsList.PreviewMouseWheel += OnResultsPreviewMouseWheel;
-        _resultsList.MouseLeftButtonUp += (_, _) => ExecuteSelectedResult();
+        _resultsList.MouseLeftButtonUp += (_, e) =>
+        {
+            // Only a click on a row opens it, not one on the empty space below the results.
+            if (ItemsControl.ContainerFromElement(_resultsList, (DependencyObject)e.OriginalSource) != null) ExecuteSelectedResult();
+        };
+        _resultsList.ContextMenu = new ContextMenu(); // Without one, WPF ignores the first right-click.
         _resultsList.ContextMenuOpening += OnResultsContextMenuOpening;
         listLayer.Children.Add(_resultsList);
         listLayer.Children.Add(_loadingHint);
@@ -790,6 +801,7 @@ public sealed class AuraStartMenuWindow : Window
             Effect = SharedGlassBlur,
             CacheMode = new BitmapCache()
         };
+        _readabilityTint = new Border { IsHitTestVisible = false };
         _glassTintLayer = new Border { IsHitTestVisible = false };
 
         _innerBevel = new Border
@@ -805,6 +817,7 @@ public sealed class AuraStartMenuWindow : Window
             Clip = new RectangleGeometry(new Rect(0, 0, _menuWidth - 2.0, _menuHeight - 2.0), CornerRadiusPx - 1.0, CornerRadiusPx - 1.0)
         };
         _glassClipHost.Children.Add(_backdropImage);
+        _glassClipHost.Children.Add(_readabilityTint);
         _glassClipHost.Children.Add(_glassTintLayer);
         _glassClipHost.Children.Add(_innerBevel);
         _glassClipHost.Children.Add(mainGrid);
@@ -901,19 +914,14 @@ public sealed class AuraStartMenuWindow : Window
         _inkPrimary = TryFindResource("AuraInkPrimaryColor") is Color ik ? ik : Color.FromRgb(0xF5, 0xF7, 0xFB);
         Color rawSec = TryFindResource("AuraInkSecondaryColor") is Color sk ? sk : Color.FromRgb(0xB8, 0xC4, 0xD6);
         _isDark = (0.299 * _surfaceColor.R + 0.587 * _surfaceColor.G + 0.114 * _surfaceColor.B) / 255.0 < 0.5;
-        // Boost secondary label vibrancy over translucent dark glass so headings stay sharp over vivid wallpapers.
-        _inkSecondary = _isDark
-            ? Color.FromRgb(
-                (byte)Math.Min(255, Math.Round(rawSec.R + (255 - rawSec.R) * 0.32)),
-                (byte)Math.Min(255, Math.Round(rawSec.G + (255 - rawSec.G) * 0.32)),
-                (byte)Math.Min(255, Math.Round(rawSec.B + (255 - rawSec.B) * 0.32)))
-            : rawSec;
-
         if (!string.IsNullOrWhiteSpace(fontFamily)) FontFamily = new FontFamily(fontFamily);
 
         double glassOpacity = Math.Max(0.15, Math.Min(1.0, _options.GlassOpacity));
         double tOp = Math.Max(0.0, Math.Min(1.0, (glassOpacity - 0.15) / 0.85));
         _glassTintLayer.Background = MakeGlassFill(_isDark, _surfaceColor, reducedTransparency, glassOpacity);
+        _rawInkSecondary = rawSec;
+        FitTintToBackdrop();
+        _inkSecondary = MutedInk(_brightBackdrop);
         _card.Background = Brushes.Transparent;
         _card.BorderBrush = MakeGlassRim(_isDark);
         _card.Effect = MakeSoftShadow(_isDark);
@@ -1041,6 +1049,7 @@ public sealed class AuraStartMenuWindow : Window
                 _recentFiles = recents;
                 _userFiles = userFiles;
                 _catalogLoaded = true;
+                _catalogLoadedUtc = DateTime.UtcNow;
                 _catalogLoading = false;
                 _loadingHint.Visibility = Visibility.Collapsed;
                 RebuildRecentGrid();
@@ -1121,8 +1130,13 @@ public sealed class AuraStartMenuWindow : Window
         _lastMediaTrackKey = string.Empty;
     }
 
-    public void ToggleNearBottomCenter(double anchorBottomDip)
+    /// <param name="pressedUtc">When the button behind this call was pressed. Pressing it takes focus, which already closes an open menu.</param>
+    public void ToggleNearBottomCenter(double anchorBottomDip, DateTime? pressedUtc = null, Rect? workArea = null)
     {
+        if (pressedUtc is DateTime pressed && pressed >= _lastDeactivatedUtc && (pressed - _lastDeactivatedUtc).TotalMilliseconds < 150)
+        {
+            return;
+        }
         if (IsVisible && !_isClosing)
         {
             DismissAnimated();
@@ -1148,6 +1162,12 @@ public sealed class AuraStartMenuWindow : Window
             _loadingHint.Visibility = Visibility.Visible;
             PrewarmCatalogAsync();
         }
+        else if ((DateTime.UtcNow - _catalogLoadedUtc).TotalMinutes >= 5.0)
+        {
+            // Pick up newly installed apps and recent files; the current list stays usable meanwhile.
+            _catalogLoaded = false;
+            PrewarmCatalogAsync();
+        }
 
         bool needPills = !string.Equals(_activeCategory, "All", StringComparison.OrdinalIgnoreCase) || _categoryPillsPanel.Children.Count == 0;
         _showingAllApps = false;
@@ -1156,7 +1176,7 @@ public sealed class AuraStartMenuWindow : Window
         if (needPills) RebuildCategoryPills();
         if (_defaultRightView.Visibility != Visibility.Visible) UpdateRightPaneView();
 
-        var work = SystemParameters.WorkArea;
+        var work = workArea ?? SystemParameters.WorkArea;
         Left = work.Left + (work.Width - _menuWidth) * 0.5 - ShadowMargin;
         Top = Math.Max(work.Top + 10, anchorBottomDip - _menuHeight - 12) - ShadowMargin;
 
@@ -1172,6 +1192,7 @@ public sealed class AuraStartMenuWindow : Window
             int sh = (int)Math.Round((_menuHeight + 48.0) * _dpiScaleY);
             _backdropImage.Source = AuraGlassBackdrop.CaptureLiveGlassBackdrop(sx, sy, sw, sh);
             _backdropImage.Visibility = _backdropImage.Source != null ? Visibility.Visible : Visibility.Collapsed;
+            if (FitTintToBackdrop()) ApplyThemeStyle(_reducedTransparency);
         }
         else if (_reducedTransparency)
         {
@@ -1351,8 +1372,16 @@ public sealed class AuraStartMenuWindow : Window
         _resultsHeading.Text = searching
             ? (hits.Count == 0 ? "No matches found" : $"Results ({hits.Count})")
             : $"{_activeCategory} ({hits.Count})";
+        // Late results for the same search must not drop the highlight, or Enter would do nothing.
+        string resultsQuery = _activeCategory + "|" + q;
+        string? keep = resultsQuery == _resultsQuery ? (_resultsList.SelectedItem as StartMenuSearchItem)?.TargetPath : null;
+        _resultsQuery = resultsQuery;
         _resultsList.ItemsSource = hits;
-        if (hits.Count > 0 && !isLiveAppend) _resultsList.SelectedIndex = 0;
+        if (hits.Count > 0)
+        {
+            _resultsList.SelectedIndex = Math.Max(0, keep == null ? 0 : hits.FindIndex(h => h.TargetPath == keep));
+            if (_resultsList.SelectedIndex > 0) _resultsList.ScrollIntoView(_resultsList.SelectedItem);
+        }
         HydrateResultIconsAsync(hits, Interlocked.Increment(ref _iconHydrateGen));
     }
 
@@ -1775,7 +1804,7 @@ public sealed class AuraStartMenuWindow : Window
             openLoc.Click += (_, _) =>
             {
                 Hide();
-                try { Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{target}\"") { UseShellExecute = true }); } catch { }
+                try { Process.Start(SystemPrograms.StartInfo("explorer.exe", $"/select,\"{target}\"")); } catch { }
             };
             menu.Items.Add(openLoc);
         }
@@ -2109,10 +2138,10 @@ public sealed class AuraStartMenuWindow : Window
             if (string.IsNullOrWhiteSpace(target)) return;
             if (target.StartsWith(@"shell:AppsFolder\", StringComparison.OrdinalIgnoreCase))
             {
-                Process.Start(new ProcessStartInfo("explorer.exe", target) { UseShellExecute = true });
+                Process.Start(SystemPrograms.StartInfo("explorer.exe", target));
                 return;
             }
-            Process.Start(new ProcessStartInfo(target, args ?? string.Empty) { UseShellExecute = true });
+            Process.Start(SystemPrograms.StartInfo(target, args));
         }
         catch { }
     }
@@ -2160,6 +2189,117 @@ public sealed class AuraStartMenuWindow : Window
             sc.ScaleX = 1.0;
             sc.ScaleY = 1.0;
         };
+    }
+
+    /// <summary>
+    /// Small labels, a step brighter over dark glass so they stay sharp over vivid wallpapers.
+    /// Over a backdrop that fights the text they move closer to the main text color.
+    /// </summary>
+    private Color MutedInk(bool strong)
+    {
+        double t = strong ? 0.78 : _isDark ? 0.32 : 0.0;
+        double to = _isDark ? 255.0 : 0.0;
+        byte Mix(byte c) => (byte)Math.Round(c + (to - c) * t);
+        return Color.FromRgb(Mix(_rawInkSecondary.R), Mix(_rawInkSecondary.G), Mix(_rawInkSecondary.B));
+    }
+
+    /// <summary>
+    /// Tints the glass just enough to read the text over what is behind the menu right now, and only where it is
+    /// needed: a bright sky is toned down while the dark sea below stays clear. Over a wallpaper that
+    /// already suits the theme nothing changes. Returns true when the small labels need their other color.
+    /// </summary>
+    private bool FitTintToBackdrop()
+    {
+        if (_reducedTransparency) { _readabilityTint.Background = null; return false; }
+        if (_backdropImage.Source is not BitmapSource shot || _glassTintLayer.Background is not GradientBrush glass) return false;
+
+        const int cols = 16, rows = 10;
+        var cells = AverageCells(shot, cols, rows);
+        Color tint = _isDark ? Color.FromRgb(0x0A, 0x10, 0x1C) : Colors.White;
+        // Cards add a little white of their own over the glass.
+        AuraRgb card = _isDark ? new AuraRgb(26, 255, 255, 255) : new AuraRgb(0, 255, 255, 255);
+
+        double[] Needed(Color ink)
+        {
+            var need = new double[cells.Length];
+            for (int i = 0; i < cells.Length; i++)
+            {
+                Color g = ColorAt(glass, ((i % cols + 0.5) / cols + (i / cols + 0.5) / rows) * 0.5);
+                need[i] = ContrastMath.TintForContrast(cells[i], Rgb(tint), Rgb(ink), 4.5, Rgb(g), card);
+            }
+            return need;
+        }
+
+        bool before = _brightBackdrop;
+        // A bright icon or two must not change the whole menu.
+        _brightBackdrop = Needed(MutedInk(false)).Count(n => n > 0.0) > cells.Length / 12;
+        _readabilityTint.Background = _brightBackdrop ? TintMap(Needed(MutedInk(true)), cols, rows, tint) : null;
+        return before != _brightBackdrop;
+    }
+
+    /// <summary>One soft-edged pixel per cell, stretched over the menu.</summary>
+    private static Brush TintMap(double[] need, int cols, int rows, Color tint)
+    {
+        var px = new byte[need.Length * 4];
+        for (int i = 0; i < need.Length; i++)
+        {
+            double sum = 0; int n = 0;
+            for (int y = Math.Max(0, i / cols - 1); y <= Math.Min(rows - 1, i / cols + 1); y++)
+            {
+                for (int x = Math.Max(0, i % cols - 1); x <= Math.Min(cols - 1, i % cols + 1); x++, n++) sum += need[y * cols + x];
+            }
+            px[i * 4] = tint.B; px[i * 4 + 1] = tint.G; px[i * 4 + 2] = tint.R;
+            px[i * 4 + 3] = (byte)Math.Round(255 * Math.Max(need[i], sum / n));
+        }
+        var map = BitmapSource.Create(cols, rows, 96, 96, PixelFormats.Bgra32, null, px, cols * 4);
+        // Half a pixel in on every side, or the stretched edge fades out.
+        var brush = new ImageBrush(map) { Stretch = Stretch.Fill, Viewbox = new Rect(0.5 / cols, 0.5 / rows, 1.0 - 1.0 / cols, 1.0 - 1.0 / rows) };
+        brush.Freeze();
+        return brush;
+    }
+
+    private static AuraRgb Rgb(Color c) => new(c.A, c.R, c.G, c.B);
+
+    private static AuraRgb[] AverageCells(BitmapSource shot, int cols, int rows)
+    {
+        var bmp = new FormatConvertedBitmap(shot, PixelFormats.Bgr32, null, 0);
+        int w = bmp.PixelWidth, h = bmp.PixelHeight;
+        var px = new byte[w * h * 4];
+        bmp.CopyPixels(px, w * 4, 0);
+        var cells = new AuraRgb[cols * rows];
+        for (int i = 0; i < cells.Length; i++)
+        {
+            int x0 = i % cols * w / cols, x1 = Math.Max(x0 + 1, (i % cols + 1) * w / cols);
+            int y0 = i / cols * h / rows, y1 = Math.Max(y0 + 1, (i / cols + 1) * h / rows);
+            long r = 0, g = 0, b = 0, n = 0;
+            for (int y = y0; y < y1 && y < h; y++)
+            {
+                for (int x = x0; x < x1 && x < w; x++, n++)
+                {
+                    int p = (y * w + x) * 4;
+                    b += px[p]; g += px[p + 1]; r += px[p + 2];
+                }
+            }
+            n = Math.Max(1, n);
+            cells[i] = new AuraRgb(255, (byte)(r / n), (byte)(g / n), (byte)(b / n));
+        }
+        return cells;
+    }
+
+    private static Color ColorAt(GradientBrush brush, double at)
+    {
+        GradientStop a = brush.GradientStops[0];
+        foreach (GradientStop b in brush.GradientStops)
+        {
+            if (b.Offset >= at)
+            {
+                double t = b.Offset > a.Offset ? (at - a.Offset) / (b.Offset - a.Offset) : 0.0;
+                byte Mix(byte x, byte y) => (byte)Math.Round(x + (y - x) * t);
+                return Color.FromArgb(Mix(a.Color.A, b.Color.A), Mix(a.Color.R, b.Color.R), Mix(a.Color.G, b.Color.G), Mix(a.Color.B, b.Color.B));
+            }
+            a = b;
+        }
+        return a.Color;
     }
 
     private static Brush MakeGlassFill(bool isDark, Color surface, bool reducedTransparency, double opacity = 0.88)

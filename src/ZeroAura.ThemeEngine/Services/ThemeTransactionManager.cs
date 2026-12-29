@@ -22,6 +22,10 @@ public sealed class ThemeTransactionManager
     private readonly ThemeCatalogService _catalog;
     private readonly SnapshotRepository _snapshots;
     private readonly AuraDiagnosticsLogger _logger;
+    private bool _stateUnreadable;
+
+    /// <summary>Hold this across a load-change-save of the user state so concurrent saves are not lost.</summary>
+    public object StateLock { get; } = new();
 
     public ThemeTransactionManager(
         IRegistryStore registry,
@@ -66,7 +70,10 @@ public sealed class ThemeTransactionManager
         }
 
         string snapshotId = BuildSnapshotId(manifest.Id);
-        var recorder = new TransactionRecorder(_registry, _fs, snapshotId, manifest.Id, $"Before applying {manifest.Name}");
+        var recorder = new TransactionRecorder(_registry, _fs, snapshotId, manifest.Id,
+            string.IsNullOrWhiteSpace(opts.Description) ? SnapshotNames.ForOptions(manifest, opts) : opts.Description!);
+        recorder.Snapshot.PreviousState = AuraJson.Serialize(opts.PreviousState ?? LoadUserState());
+        recorder.Snapshot.Sections = SectionsOf(opts);
         result.SnapshotId = snapshotId;
 
         string appliedMode = manifest.AppearanceMode;
@@ -103,7 +110,7 @@ public sealed class ThemeTransactionManager
             if (opts.ApplySounds)
             {
                 progress?.Report(new ThemeApplyProgress(75, "Configuring sound scheme", "Staging original PCM audio events..."));
-                appliedSoundScheme = SoundSchemeApplier.Apply(recorder, _fs, _paths, _catalog, manifest, opts);
+                appliedSoundScheme = SoundSchemeApplier.Apply(recorder, _registry, _fs, _paths, _catalog, manifest, opts);
                 result.AppliedSteps.Add($"Sounds ({appliedSoundScheme})");
             }
 
@@ -125,26 +132,39 @@ public sealed class ThemeTransactionManager
             result.SnapshotPath = _snapshots.Save(recorder.Snapshot);
             _snapshots.PruneOldSnapshots(25);
 
-            var state = LoadUserState();
-            state.ActiveThemeId = manifest.Id;
-            state.ActiveAppearanceMode = appliedMode;
-            state.ActiveAccentHex = appliedAccent;
-            if (!string.IsNullOrEmpty(appliedWallpaper)) state.ActiveWallpaperPath = appliedWallpaper;
-            state.ActiveIconMode = appliedIconMode.ToString();
-            if (opts.ApplyIcons && !string.IsNullOrWhiteSpace(opts.IconTintHexOverride)) state.ActiveIconTintHex = opts.IconTintHexOverride!;
-            state.ActiveSoundScheme = appliedSoundScheme;
-            state.ActiveTaskbarStyle = appliedTaskbarStyle.ToString();
-            if (opts.TaskbarConfigOverride != null)
+            lock (StateLock)
             {
-                state.TaskbarHideSearch = opts.TaskbarConfigOverride.HideSearch;
-                state.TaskbarHideTaskView = opts.TaskbarConfigOverride.HideTaskView;
-                state.TaskbarHideWidgets = opts.TaskbarConfigOverride.HideWidgets;
+                var state = LoadUserState();
+                if (opts.ApplyAppearance)
+                {
+                    state.ActiveThemeId = manifest.Id;
+                    state.ActiveAppearanceMode = appliedMode;
+                    state.ActiveAccentHex = appliedAccent;
+                }
+                if (!string.IsNullOrEmpty(appliedWallpaper))
+                {
+                    // Keep the original path for built-in and own wallpapers so the app can show which one is active after a restart.
+                    string source = WallpaperApplier.ResolveWallpaperSource(_fs, _catalog, manifest, opts);
+                    bool bundled = source.StartsWith(Path.Combine(_catalog.AssetsRoot, "wallpapers"), StringComparison.OrdinalIgnoreCase)
+                        || source.StartsWith(_paths.UserWallpapersDir, StringComparison.OrdinalIgnoreCase);
+                    state.ActiveWallpaperPath = bundled ? source : appliedWallpaper;
+                }
+                if (opts.ApplyIcons) state.ActiveIconMode = appliedIconMode.ToString();
+                if (opts.ApplyIcons && !string.IsNullOrWhiteSpace(opts.IconTintHexOverride)) state.ActiveIconTintHex = opts.IconTintHexOverride!;
+                if (opts.ApplySounds) state.ActiveSoundScheme = appliedSoundScheme;
+                if (opts.ApplyTaskbarPreferences) state.ActiveTaskbarStyle = appliedTaskbarStyle.ToString();
+                if (opts.ApplyTaskbarPreferences && opts.TaskbarConfigOverride != null)
+                {
+                    state.TaskbarHideSearch = opts.TaskbarConfigOverride.HideSearch;
+                    state.TaskbarHideTaskView = opts.TaskbarConfigOverride.HideTaskView;
+                    state.TaskbarHideWidgets = opts.TaskbarConfigOverride.HideWidgets;
+                }
+                if (!string.IsNullOrEmpty(appliedCursorScheme)) state.ActiveCursorScheme = appliedCursorScheme;
+                if (!string.IsNullOrWhiteSpace(opts.FontFamilyOverride)) state.PreferredFontFamily = opts.FontFamilyOverride!;
+                state.LastSnapshotId = snapshotId;
+                state.UpdatedUtc = DateTimeOffset.UtcNow.ToString("O");
+                SaveUserState(state);
             }
-            if (!string.IsNullOrEmpty(appliedCursorScheme)) state.ActiveCursorScheme = appliedCursorScheme;
-            if (!string.IsNullOrWhiteSpace(opts.FontFamilyOverride)) state.PreferredFontFamily = opts.FontFamilyOverride!;
-            state.LastSnapshotId = snapshotId;
-            state.UpdatedUtc = DateTimeOffset.UtcNow.ToString("O");
-            SaveUserState(state);
 
             progress?.Report(new ThemeApplyProgress(92, "Refreshing shell", "Notifying Windows of appearance changes..."));
             _shell.BroadcastSettingChange("ImmersiveColorSet");
@@ -170,6 +190,7 @@ public sealed class ThemeTransactionManager
             progress?.Report(new ThemeApplyProgress(97, "Verifying", "Confirming written values and assets..."));
             result.Verified = VerifyAppliedState(opts, appliedMode, appliedWallpaper);
             result.Warnings.AddRange(recorder.Snapshot.Warnings);
+            foreach (string warning in recorder.Snapshot.Warnings) _logger.Warning("Apply", warning);
             result.Succeeded = true;
             _logger.Info("Apply", $"Applied '{manifest.Id}' (snapshot {snapshotId}, verified={result.Verified}, warnings={result.Warnings.Count}).");
             progress?.Report(new ThemeApplyProgress(100, "Complete", $"{manifest.Name} is active."));
@@ -208,8 +229,11 @@ public sealed class ThemeTransactionManager
 
     public RestoreResult RestoreSnapshot(string snapshotId)
     {
-        var snapshot = _snapshots.Load(snapshotId);
-        if (snapshot == null)
+        // Newest first. Each snapshot only knows what its own change replaced, so going back to an older one
+        // means undoing every later change too.
+        var all = _snapshots.ListSnapshots().ToList();
+        int target = all.FindIndex(s => s.SnapshotId == snapshotId);
+        if (target < 0)
         {
             return new RestoreResult
             {
@@ -218,24 +242,140 @@ public sealed class ThemeTransactionManager
             };
         }
 
-        _logger.Info("Restore", $"Restoring snapshot '{snapshotId}' (theme '{snapshot.ThemeId}').");
-        var res = ReplayRollback(snapshot);
+        var chain = all.Take(target + 1).ToList();
+        var snapshot = chain[target];
+        string name = SnapshotNames.For(snapshot);
+        _logger.Info("Restore", $"Undoing {chain.Count} change(s), back to before '{name}' ({snapshotId}).");
 
+        // The restore is a change like any other, so it can be undone as well.
+        string undoId = BuildSnapshotId("restore");
+        var undo = new TransactionRecorder(_registry, _fs, undoId, snapshot.ThemeId, SnapshotNames.ForRestore(snapshot));
+        undo.Snapshot.PreviousState = AuraJson.Serialize(LoadUserState());
+        undo.Snapshot.Sections = AllSections.ToList();
+        foreach (var s in chain) undo.CaptureCurrent(s);
+
+        var res = new RestoreResult { Succeeded = true };
+        foreach (var s in chain)
+        {
+            var one = ReplayRollback(s, keepInstalledFiles: true, refreshScreen: false);
+            res.Succeeded &= one.Succeeded;
+            res.RestoredRegistryValues += one.RestoredRegistryValues;
+            res.DeletedRegistryValues += one.DeletedRegistryValues;
+            res.RemovedZeroAuraFiles += one.RemovedZeroAuraFiles;
+            res.RestoredOriginalFiles += one.RestoredOriginalFiles;
+            res.Warnings.AddRange(one.Warnings.Except(res.Warnings).ToList());
+            res.Errors.AddRange(one.Errors.Except(res.Errors).ToList());
+        }
+        RefreshScreen(chain, res);
+        undo.FinishCapture();
+        _snapshots.Save(undo.Snapshot);
+        _snapshots.PruneOldSnapshots(25);
+
+        AuraUserState state;
+        lock (StateLock)
+        {
+            state = LoadUserState();
+            foreach (var s in chain)
+            {
+                if (s.PreviousState != null) CopySections(AuraJson.Deserialize<AuraUserState>(s.PreviousState), state, s.Sections ?? AllSections.ToList());
+            }
+            if (snapshot.PreviousState == null) ReadStateFromWindows(state);
+            state.LastSnapshotId = undoId;
+            state.UpdatedUtc = DateTimeOffset.UtcNow.ToString("O");
+            SaveUserState(state);
+        }
+
+        bool icons = chain.Any(s => s.RegistryBackups.Any(b => b.KeyPath.EndsWith("DefaultIcon", StringComparison.OrdinalIgnoreCase)));
         _shell.BroadcastSettingChange("ImmersiveColorSet");
-        _shell.NotifyShellIconsChanged();
+        _shell.BroadcastSettingChange("Policy");
+        if (chain.Any(s => s.RegistryBackups.Any(b => b.KeyPath == TaskbarPreferenceApplier.ExplorerAdvancedKey)))
+        {
+            _shell.BroadcastSettingChange("TraySettings");
+            _shell.SetTaskbarAutoHide(state.FloatingDockEnabled && state.ReplaceNativeTaskbar != false);
+        }
+        _shell.NotifyShellIconsChanged(rebuildCache: icons, restartExplorer: false);
 
-        var state = LoadUserState();
-        state.UpdatedUtc = DateTimeOffset.UtcNow.ToString("O");
-        SaveUserState(state);
-
+        foreach (string warning in res.Warnings) _logger.Warning("Restore", warning);
+        foreach (string error in res.Errors) _logger.Error("Restore", error);
         return res;
+    }
+
+    private const string Appearance = "Appearance", Wallpaper = "Wallpaper", Icons = "Icons", Sounds = "Sounds",
+        Taskbar = "Taskbar", Cursors = "Cursors", Layout = "Layout";
+    private static readonly string[] AllSections = { Appearance, Wallpaper, Icons, Sounds, Taskbar, Cursors, Layout };
+
+    public static List<string> SectionsOf(ThemeApplyOptions o) => new[]
+    {
+        (o.ApplyAppearance, Appearance), (o.ApplyWallpaper, Wallpaper), (o.ApplyIcons, Icons), (o.ApplySounds, Sounds),
+        (o.ApplyTaskbarPreferences, Taskbar), (o.ApplyCursors, Cursors), (o.ChangesLayout, Layout)
+    }.Where(s => s.Item1).Select(s => s.Item2).ToList();
+
+    public static void CopySections(AuraUserState from, AuraUserState to, ICollection<string> sections)
+    {
+        if (sections.Contains(Appearance))
+        {
+            to.ActiveThemeId = from.ActiveThemeId;
+            to.ActiveAppearanceMode = from.ActiveAppearanceMode;
+            to.ActiveAccentHex = from.ActiveAccentHex;
+        }
+        if (sections.Contains(Wallpaper)) to.ActiveWallpaperPath = from.ActiveWallpaperPath;
+        if (sections.Contains(Icons))
+        {
+            to.ActiveIconMode = from.ActiveIconMode;
+            to.ActiveIconTintHex = from.ActiveIconTintHex;
+        }
+        if (sections.Contains(Sounds)) to.ActiveSoundScheme = from.ActiveSoundScheme;
+        if (sections.Contains(Cursors)) to.ActiveCursorScheme = from.ActiveCursorScheme;
+        if (sections.Contains(Taskbar))
+        {
+            to.ActiveTaskbarStyle = from.ActiveTaskbarStyle;
+            to.TaskbarHideSearch = from.TaskbarHideSearch;
+            to.TaskbarHideTaskView = from.TaskbarHideTaskView;
+            to.TaskbarHideWidgets = from.TaskbarHideWidgets;
+            to.FloatingDockEnabled = from.FloatingDockEnabled;
+            to.ReplaceNativeTaskbar = from.ReplaceNativeTaskbar;
+        }
+        if (sections.Contains(Layout))
+        {
+            to.Widgets = from.Widgets;
+            to.PinnedDockApps = from.PinnedDockApps;
+            to.PreferredFontFamily = from.PreferredFontFamily;
+            to.WallpaperTransition = from.WallpaperTransition;
+            to.ReducedMotion = from.ReducedMotion;
+            to.ReducedTransparency = from.ReducedTransparency;
+        }
+    }
+
+    /// <summary>For snapshots without saved settings: shows what Windows has now instead of the undone choice.</summary>
+    private void ReadStateFromWindows(AuraUserState state)
+    {
+        if (_registry.Read("HKCU", AppearanceApplier.PersonalizeKey, "AppsUseLightTheme").Value is int light)
+        {
+            string mode = light == 1 ? nameof(AuraAppearanceMode.Light) : nameof(AuraAppearanceMode.Dark);
+            if (state.ActiveAppearanceMode != mode)
+            {
+                state.ActiveAppearanceMode = mode;
+                state.ActiveThemeId = light == 1 ? "aura-light" : "aura-dark";
+                state.ActiveAccentHex = string.Empty; // the theme's own
+            }
+        }
+        if (_registry.Read("HKCU", WallpaperApplier.DesktopKey, "WallPaper").Value is string wall && wall.Length > 0) state.ActiveWallpaperPath = wall;
+        string? owner = _registry.Read("HKCU", ProjectZeroSyncService.HarmonyRegKey, ProjectZeroSyncService.ActiveIconOwnerValue).Value as string;
+        state.ActiveIconMode = owner switch
+        {
+            "ProjectZero" => nameof(AuraIconMode.ProjectZeroSync),
+            "ZeroAura" or "Mixed" => owner,
+            _ => nameof(AuraIconMode.WindowsDefault)
+        };
     }
 
     public RestoreResult ResetToWindowsDefaults(bool restartExplorer = false)
     {
         var result = new RestoreResult();
         string snapshotId = BuildSnapshotId("before-reset");
-        var recorder = new TransactionRecorder(_registry, _fs, snapshotId, "windows-default", "Before resetting ZERO AURA to stock Windows appearance");
+        var recorder = new TransactionRecorder(_registry, _fs, snapshotId, "windows-default", "Reset to stock Windows");
+        recorder.Snapshot.PreviousState = AuraJson.Serialize(LoadUserState());
+        recorder.Snapshot.Sections = AllSections.ToList();
 
         try
         {
@@ -282,7 +422,7 @@ public sealed class ThemeTransactionManager
 
             // 4. Remove Zero Aura-owned icon overrides & clean user folder desktop.ini entries
             IconPackApplier.RemoveOwnedOverrides(recorder, _registry);
-            IconPackApplier.CleanOwnedUserFolderDesktopIni(recorder, _fs, _shell);
+            IconPackApplier.CleanOwnedUserFolderDesktopIni(recorder, _fs, _shell, _paths);
             recorder.WriteRegistry("HKCU", ProjectZeroSyncService.HarmonyRegKey, ProjectZeroSyncService.ActiveIconOwnerValue, "WindowsDefault", "String");
 
             // 5. Restore stock cursors
@@ -302,18 +442,25 @@ public sealed class ThemeTransactionManager
             // 7. Restore stock Windows 11 taskbar defaults
             recorder.WriteRegistry("HKCU", TaskbarPreferenceApplier.ExplorerAdvancedKey, "TaskbarAl", 1, "DWord");
             recorder.WriteRegistry("HKCU", TaskbarPreferenceApplier.ExplorerAdvancedKey, "ShowTaskViewButton", 1, "DWord");
-            recorder.WriteRegistry("HKCU", TaskbarPreferenceApplier.ExplorerAdvancedKey, "TaskbarDa", 1, "DWord");
+            TaskbarPreferenceApplier.WriteWidgetsButton(recorder, 1);
             recorder.WriteRegistry("HKCU", TaskbarPreferenceApplier.ExplorerAdvancedKey, "TaskbarMn", 0, "DWord");
             recorder.WriteRegistry("HKCU", TaskbarPreferenceApplier.SearchKey, "SearchboxTaskbarMode", 2, "DWord");
             recorder.WriteRegistry("HKCU", ProjectZeroSyncService.HarmonyRegKey, ProjectZeroSyncService.TaskbarStyleValue, nameof(AuraTaskbarStyle.Classic), "String");
 
             _snapshots.Save(recorder.Snapshot);
 
-            // 8. Remove only files strictly inside Zero Aura managed InstalledRootDir
+            // 8. Remove only files strictly inside Zero Aura managed InstalledRootDir.
+            // Keep the icons while system-wide entries still use them, or Explorer folders lose their icons.
+            bool keepIcons = IconPackApplier.HasOwnedShellIcons(_registry);
+            if (keepIcons)
+            {
+                result.Warnings.Add("System-wide folder icons were not removed because administrator approval is needed. Run Reset again and approve the prompt.");
+            }
             if (_fs.DirectoryExists(_paths.InstalledRootDir))
             {
                 foreach (string file in _fs.EnumerateFiles(_paths.InstalledRootDir, "*", recursive: true))
                 {
+                    if (keepIcons && IsInstalledIcon(file)) continue;
                     if (_paths.IsManagedPath(file))
                     {
                         try
@@ -336,26 +483,31 @@ public sealed class ThemeTransactionManager
             _shell.BroadcastSettingChange("TraySettings");
             _shell.NotifyShellIconsChanged(rebuildCache: true, restartExplorer: restartExplorer);
 
-            var state = LoadUserState();
-            state.ActiveThemeId = "windows-default";
-            state.ActiveAppearanceMode = nameof(AuraAppearanceMode.Light);
-            state.ActiveAccentHex = stockAccent;
-            state.ActiveWallpaperPath = _fs.FileExists(stockWallpaper) ? stockWallpaper : string.Empty;
-            state.ActiveIconMode = nameof(AuraIconMode.WindowsDefault);
-            state.ActiveIconTintHex = "Default";
-            state.ActiveCursorScheme = "WindowsDefault";
-            state.ActiveSoundScheme = ".Default";
-            state.ActiveTaskbarStyle = nameof(AuraTaskbarStyle.Classic);
-            state.TaskbarHideSearch = false;
-            state.TaskbarHideTaskView = false;
-            state.TaskbarHideWidgets = false;
-            state.FloatingDockEnabled = false;
-            state.Widgets ??= new AuraWidgetConfig();
-            state.Widgets.Enabled = false;
-            state.LastSnapshotId = snapshotId;
-            state.UpdatedUtc = DateTimeOffset.UtcNow.ToString("O");
-            SaveUserState(state);
+            lock (StateLock)
+            {
+                var state = LoadUserState();
+                state.ActiveThemeId = "windows-default";
+                state.ActiveAppearanceMode = nameof(AuraAppearanceMode.Light);
+                state.ActiveAccentHex = stockAccent;
+                state.ActiveWallpaperPath = _fs.FileExists(stockWallpaper) ? stockWallpaper : string.Empty;
+                state.ActiveIconMode = nameof(AuraIconMode.WindowsDefault);
+                state.ActiveIconTintHex = "Default";
+                state.ActiveCursorScheme = "WindowsDefault";
+                state.ActiveSoundScheme = ".Default";
+                state.ActiveTaskbarStyle = nameof(AuraTaskbarStyle.Classic);
+                state.TaskbarHideSearch = false;
+                state.TaskbarHideTaskView = false;
+                state.TaskbarHideWidgets = false;
+                state.FloatingDockEnabled = false;
+                state.Widgets ??= new AuraWidgetConfig();
+                state.Widgets.Enabled = false;
+                state.LastSnapshotId = snapshotId;
+                state.UpdatedUtc = DateTimeOffset.UtcNow.ToString("O");
+                SaveUserState(state);
+            }
 
+            result.Warnings.AddRange(recorder.Snapshot.Warnings);
+            foreach (string warning in result.Warnings) _logger.Warning("Reset", warning);
             result.Succeeded = true;
             _logger.Info("Reset", $"Reset ZERO AURA personalization to Windows defaults (removed {result.RemovedZeroAuraFiles} managed files).");
         }
@@ -371,29 +523,94 @@ public sealed class ThemeTransactionManager
 
     public AuraUserState LoadUserState()
     {
-        if (!_fs.FileExists(_paths.StateFilePath))
+        lock (StateLock)
         {
-            return new AuraUserState();
-        }
-
-        try
-        {
-            return AuraJson.Deserialize<AuraUserState>(_fs.ReadAllText(_paths.StateFilePath));
-        }
-        catch
-        {
-            return new AuraUserState();
+            bool busy = false;
+            var state = TryReadState(_paths.StateFilePath, isMain: true, ref busy)
+                ?? TryReadState(StateBackupPath, isMain: false, ref busy);
+            // The file may be fine but locked: saving defaults over it would wipe the user's pins and widgets.
+            if (state == null && busy) _stateUnreadable = true;
+            return state ?? new AuraUserState();
         }
     }
 
     public void SaveUserState(AuraUserState state)
     {
         if (state == null) throw new ArgumentNullException(nameof(state));
-        _fs.CreateDirectory(_paths.DataRoot);
-        _fs.WriteAllText(_paths.StateFilePath, AuraJson.Serialize(state));
+        lock (StateLock)
+        {
+            if (_stateUnreadable)
+            {
+                _logger.Warning("State", "Settings were not saved because the existing settings file could not be read. Restart ZERO AURA to try again.");
+                return;
+            }
+
+            try
+            {
+                RetryWhileBusy(() =>
+                {
+                    _fs.ReplaceAllText(_paths.StateFilePath, AuraJson.Serialize(state), StateBackupPath);
+                    return true;
+                });
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                _logger.Error("State", $"Settings could not be saved: {ex.Message}");
+            }
+        }
     }
 
-    private RestoreResult ReplayRollback(RestorationSnapshot snapshot)
+    private string StateBackupPath => _paths.StateFilePath + ".bak";
+
+    private AuraUserState? TryReadState(string path, bool isMain, ref bool busy)
+    {
+        if (!_fs.FileExists(path)) return null;
+        try
+        {
+            string json = RetryWhileBusy(() => _fs.ReadAllText(path));
+            try
+            {
+                return AuraJson.Deserialize<AuraUserState>(json);
+            }
+            catch (Exception ex)
+            {
+                _logger.Error("State", $"Settings file '{path}' is damaged: {ex.Message}");
+                if (isMain)
+                {
+                    // Move it aside so the next save cannot rotate the damaged file over the good backup.
+                    _fs.CopyFile(path, path + ".corrupt", overwrite: true);
+                    _fs.DeleteFile(path);
+                }
+                return null;
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            busy = true;
+            _logger.Error("State", $"Settings file '{path}' could not be read: {ex.Message}");
+            return null;
+        }
+    }
+
+    private static T RetryWhileBusy<T>(Func<T> action)
+    {
+        for (int attempt = 1; ; attempt++)
+        {
+            try
+            {
+                return action();
+            }
+            catch (IOException) when (attempt < 5)
+            {
+                Thread.Sleep(40);
+            }
+        }
+    }
+
+    private bool IsInstalledIcon(string path) =>
+        path.StartsWith(_paths.InstalledIconsDir + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
+
+    private RestoreResult ReplayRollback(RestorationSnapshot snapshot, bool keepInstalledFiles = false, bool refreshScreen = true)
     {
         var result = new RestoreResult { Succeeded = true };
 
@@ -403,6 +620,13 @@ public sealed class ThemeTransactionManager
             var entry = snapshot.RegistryBackups[i];
             try
             {
+                var now = _registry.Read(entry.Hive, entry.KeyPath, entry.ValueName);
+                if (entry.Existed == now.Exists && (!now.Exists || RegistryValueCodec.Encode(now.Value, now.ValueKind) == entry.PreviousValue)) continue;
+                if (entry.Hive == "HKLM" && !_registry.CanWriteHive("HKLM"))
+                {
+                    if (!result.Warnings.Contains(NeedsAdmin)) result.Warnings.Add(NeedsAdmin);
+                    continue;
+                }
                 if (entry.Existed)
                 {
                     object decoded = RegistryValueCodec.Decode(entry.PreviousValue, entry.ValueKind);
@@ -423,6 +647,8 @@ public sealed class ThemeTransactionManager
         }
 
         // 2. Replay installed files in reverse order — strictly protect user-modified files!
+        bool hasSystemIcons = IconPackApplier.HasOwnedShellIcons(_registry);
+        bool keptIcons = false;
         for (int i = snapshot.InstalledFiles.Count - 1; i >= 0; i--)
         {
             var record = snapshot.InstalledFiles[i];
@@ -444,6 +670,14 @@ public sealed class ThemeTransactionManager
                 }
                 else if (record.CreatedByZeroAura && _fs.FileExists(record.DestinationPath))
                 {
+                    // Undoing a restore needs these files again; Reset removes them.
+                    if (keepInstalledFiles && _paths.IsManagedPath(record.DestinationPath)) continue;
+                    if (hasSystemIcons && IsInstalledIcon(record.DestinationPath))
+                    {
+                        keptIcons = true;
+                        continue;
+                    }
+
                     bool inManagedDir = _paths.IsManagedPath(record.DestinationPath);
                     bool hashMatches = !string.IsNullOrEmpty(record.Sha256)
                         && string.Equals(_fs.ComputeSha256(record.DestinationPath), record.Sha256, StringComparison.OrdinalIgnoreCase);
@@ -465,8 +699,38 @@ public sealed class ThemeTransactionManager
                 result.Errors.Add($"File restore failed for '{record.DestinationPath}': {ex.Message}");
             }
         }
+        if (keptIcons)
+        {
+            result.Warnings.Add("Icon files were kept because system-wide folder icons still use them.");
+        }
 
+        if (refreshScreen) RefreshScreen(new[] { snapshot }, result);
         return result;
+    }
+
+    private const string NeedsAdmin = "System-wide icons or the lock screen were left as they are because they need administrator rights.";
+
+    /// <summary>Registry values alone do not change what is on screen.</summary>
+    private void RefreshScreen(IReadOnlyCollection<RestorationSnapshot> snapshots, RestoreResult result)
+    {
+        var backups = snapshots.SelectMany(s => s.RegistryBackups).ToList();
+        if (backups.Any(b => b.KeyPath == WallpaperApplier.DesktopKey && b.ValueName == "WallPaper"))
+        {
+            string wallpaper = Environment.ExpandEnvironmentVariables(
+                _registry.Read("HKCU", WallpaperApplier.DesktopKey, "WallPaper").Value as string ?? string.Empty);
+            if (wallpaper.Length > 0 && !_fs.FileExists(wallpaper))
+            {
+                result.Warnings.Add($"The previous wallpaper '{wallpaper}' no longer exists.");
+            }
+            else if (!_shell.SetDesktopWallpaper(wallpaper))
+            {
+                result.Warnings.Add($"Windows did not accept the previous wallpaper '{wallpaper}'.");
+            }
+        }
+        if (backups.Any(b => b.KeyPath == CursorApplier.CursorsKey))
+        {
+            _shell.RefreshCursors();
+        }
     }
 
     private bool VerifyAppliedState(ThemeApplyOptions opts, string expectedMode, string appliedWallpaper)

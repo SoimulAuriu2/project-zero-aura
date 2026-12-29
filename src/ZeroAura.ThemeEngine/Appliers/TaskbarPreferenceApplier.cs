@@ -30,7 +30,7 @@ public static class TaskbarPreferenceApplier
         // Supported native per-user Windows 11 taskbar keys (zero explorer.exe injection!)
         recorder.WriteRegistry("HKCU", ExplorerAdvancedKey, "TaskbarAl", alignCenter ? 1 : 0, "DWord");
         recorder.WriteRegistry("HKCU", ExplorerAdvancedKey, "ShowTaskViewButton", hideTaskView ? 0 : 1, "DWord");
-        recorder.WriteRegistry("HKCU", ExplorerAdvancedKey, "TaskbarDa", hideWidgets ? 0 : 1, "DWord");
+        WriteWidgetsButton(recorder, hideWidgets ? 0 : 1);
         recorder.WriteRegistry("HKCU", ExplorerAdvancedKey, "TaskbarMn", style == AuraTaskbarStyle.Classic ? 1 : 0, "DWord");
 
         int searchMode = style switch
@@ -43,5 +43,18 @@ public static class TaskbarPreferenceApplier
 
         recorder.WriteRegistry("HKCU", ProjectZeroSyncService.HarmonyRegKey, ProjectZeroSyncService.TaskbarStyleValue, style.ToString(), "String");
         return style;
+    }
+
+    /// <summary>Current Windows 11 builds deny apps write access to TaskbarDa, so a denial is only a warning.</summary>
+    internal static void WriteWidgetsButton(TransactionRecorder recorder, int value)
+    {
+        try
+        {
+            recorder.WriteRegistry("HKCU", ExplorerAdvancedKey, "TaskbarDa", value, "DWord");
+        }
+        catch (UnauthorizedAccessException)
+        {
+            recorder.AddWarning("Windows blocked changing the taskbar Widgets button. Change it in Settings > Personalization > Taskbar.");
+        }
     }
 }

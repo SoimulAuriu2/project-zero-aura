@@ -11,5 +11,6 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\ZeroAura.Core\ZeroAura.Core.csproj" />
+    <ProjectReference Include="..\..\src\ZeroAura.UI.Shared\ZeroAura.UI.Shared.csproj" />
   </ItemGroup>
 </Project>

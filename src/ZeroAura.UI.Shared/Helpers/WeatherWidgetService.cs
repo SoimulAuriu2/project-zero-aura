@@ -32,16 +32,23 @@ public sealed class WeatherSnapshot
 
     [DataMember(Name = "queryCity")]
     public string QueryCity { get; set; } = string.Empty;
+
+    [DataMember(Name = "lat", EmitDefaultValue = false)]
+    public double? Latitude { get; set; }
+
+    [DataMember(Name = "lon", EmitDefaultValue = false)]
+    public double? Longitude { get; set; }
 }
 
 /// <summary>
-/// Lightweight Open-Meteo weather client with zero API key, 20-minute local JSON cache,
+/// Lightweight Open-Meteo weather client with zero API key, 15-minute local JSON cache,
 /// and automatic approximate city lookup via ipwho.is when no custom city is configured.
 /// </summary>
 public static class WeatherWidgetService
 {
     private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(8) };
-    private static readonly TimeSpan CacheDuration = TimeSpan.FromMinutes(20);
+    // Shorter than the widget's 20-minute timer, or every second refresh would still find a fresh cache.
+    private static readonly TimeSpan CacheDuration = TimeSpan.FromMinutes(15);
 
     public static (string Label, string IconKind) DescribeWmoCode(int code, bool isDay)
     {
@@ -74,9 +81,9 @@ public static class WeatherWidgetService
 
         try
         {
-            double lat = 44.4268;
-            double lon = 26.1025;
-            string cityName = "Bucharest";
+            double lat;
+            double lon;
+            string cityName;
 
             if (!string.IsNullOrEmpty(normalizedQuery))
             {
@@ -96,19 +103,26 @@ public static class WeatherWidgetService
             }
             else
             {
-                try
-                {
-                    string ipJson = await Http.GetStringAsync("https://ipwho.is/").ConfigureAwait(false);
-                    if (TryExtractDouble(ipJson, "\"latitude\"", out double iLat) &&
-                        TryExtractDouble(ipJson, "\"longitude\"", out double iLon))
-                    {
-                        lat = iLat;
-                        lon = iLon;
-                        string? c = TryExtractString(ipJson, "\"city\"");
-                        if (!string.IsNullOrWhiteSpace(c)) cityName = c!;
-                    }
-                }
+                string ipJson = string.Empty;
+                try { ipJson = await Http.GetStringAsync("https://ipwho.is/").ConfigureAwait(false); }
                 catch { }
+                if (TryExtractDouble(ipJson, "\"latitude\"", out double iLat) &&
+                    TryExtractDouble(ipJson, "\"longitude\"", out double iLon))
+                {
+                    lat = iLat;
+                    lon = iLon;
+                    cityName = TryExtractString(ipJson, "\"city\"") ?? "My location";
+                }
+                else if (cached is { QueryCity: "", Latitude: double lastLat, Longitude: double lastLon })
+                {
+                    lat = lastLat;
+                    lon = lastLon;
+                    cityName = cached.City;
+                }
+                else
+                {
+                    return cached;
+                }
             }
 
             string url = string.Format(
@@ -134,7 +148,9 @@ public static class WeatherWidgetService
                 WeatherCode = (int)Math.Round(wmo),
                 IsDay = isDayNum >= 0.5,
                 FetchedUtc = DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture),
-                QueryCity = normalizedQuery
+                QueryCity = normalizedQuery,
+                Latitude = lat,
+                Longitude = lon
             };
             SaveCache(snap);
             return snap;

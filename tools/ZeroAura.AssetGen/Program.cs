@@ -25,7 +25,7 @@ internal static class Program
 
         if (presetsOnly)
         {
-            Console.WriteLine("  Regenerating 5 curated community .aurapreset packages ONLY...");
+            Console.WriteLine("  Regenerating the curated community .aurapreset packages ONLY...");
             CommunityPresetGenerator.Generate(assetsRoot);
             Console.WriteLine("[ZeroAura.AssetGen] Done.");
             return 0;
@@ -49,7 +49,7 @@ internal static class Program
         Console.WriteLine("  6/7 Writing theme manifests & rendering 1280x720 theme previews...");
         ThemeManifestAndPreviewGenerator.Generate(assetsRoot);
 
-        Console.WriteLine("  7/7 Bundling 5 curated community .aurapreset packages...");
+        Console.WriteLine("  7/7 Bundling the curated community .aurapreset packages...");
         CommunityPresetGenerator.Generate(assetsRoot);
 
         Console.WriteLine("[ZeroAura.AssetGen] Done.");

@@ -9,6 +9,7 @@ public sealed class FakeRegistryStore : IRegistryStore
 
     public bool AllowHklmWrites { get; set; }
     public Func<string, string, string, bool>? FailOnWrite { get; set; }
+    public Func<string, bool>? DenyWrite { get; set; }
     public int WriteCount { get; private set; }
 
     public void SeedKey(string hive, string keyPath)
@@ -27,6 +28,11 @@ public sealed class FakeRegistryStore : IRegistryStore
         if (FailOnWrite != null && FailOnWrite(hive, keyPath, valueName))
         {
             throw new IOException($"Injected write failure for {hive}\\{keyPath}\\{valueName}");
+        }
+
+        if (DenyWrite != null && DenyWrite(valueName))
+        {
+            throw new UnauthorizedAccessException($"Write denied for {keyPath}\\{valueName}");
         }
 
         if (string.Equals(hive, "HKLM", StringComparison.OrdinalIgnoreCase) && !AllowHklmWrites)

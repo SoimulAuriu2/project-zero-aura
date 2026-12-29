@@ -30,6 +30,7 @@ public sealed class PresetService
     public const string PresetExtension = ".aurapreset";
     public const long MaxArchiveBytes = 64L * 1024L * 1024L;
     public const long MaxSingleEntryBytes = 32L * 1024L * 1024L;
+    private const int MaxSharedPins = 20; // Keeps the whole approval list visible on screen.
 
     private static readonly HashSet<string> AllowedExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -79,6 +80,11 @@ public sealed class PresetService
             manifest.EmbeddedWallpaperFile = "assets/wallpaper" + ext.ToLowerInvariant();
         }
 
+        if (!string.IsNullOrWhiteSpace(manifest.EmbeddedWallpaperFile) && new FileInfo(wallpaperSourcePath!).Length > MaxSingleEntryBytes)
+        {
+            throw new InvalidDataException($"The wallpaper is larger than {MaxSingleEntryBytes / (1024 * 1024)} MB, too big to share.");
+        }
+
         if (File.Exists(archivePath)) File.Delete(archivePath);
 
         using (var fs = new FileStream(archivePath, FileMode.Create, FileAccess.Write, FileShare.None))
@@ -116,7 +122,30 @@ public sealed class PresetService
         File.Copy(presetArchivePath, destinationPath, overwrite: true);
     }
 
-    public PresetEntry ImportPreset(string sourceZipPath)
+    /// <summary>
+    /// Shared presets come from other people, so a pin may only open a local app: no arguments, no network
+    /// paths, and no links other than Windows Settings pages and installed Store apps.
+    /// </summary>
+    public static bool IsSafeSharedPin(AuraDockAppItem? pin)
+    {
+        if (pin == null || !string.IsNullOrWhiteSpace(pin.Arguments)) return false;
+        string target = Environment.ExpandEnvironmentVariables(pin.TargetPath ?? string.Empty).Trim(' ', '\t', '"').Replace('/', '\\');
+        if (target.Length == 0 || target.Length > 260 || target.Any(char.IsControl) || target.StartsWith(@"\\", StringComparison.Ordinal)) return false;
+        if (target.StartsWith("ms-settings:", StringComparison.OrdinalIgnoreCase) ||
+            target.StartsWith(@"shell:AppsFolder\", StringComparison.OrdinalIgnoreCase)) return true;
+
+        int colon = target.IndexOf(':');
+        if (colon < 0) return true;
+        if (colon != 1 || !char.IsLetter(target[0])) return false;
+        try { return new DriveInfo(target.Substring(0, 1)).DriveType != DriveType.Network; }
+        catch { return false; }
+    }
+
+    /// <param name="approvePins">
+    /// Receives the safe pins and the number of blocked ones; returns true to keep the safe pins.
+    /// Without it, no pins are imported.
+    /// </param>
+    public PresetEntry ImportPreset(string sourceZipPath, Func<IReadOnlyList<AuraDockAppItem>, int, bool>? approvePins = null)
     {
         if (string.IsNullOrWhiteSpace(sourceZipPath) || !File.Exists(sourceZipPath))
         {
@@ -132,6 +161,13 @@ public sealed class PresetService
         AuraPresetManifest manifest = ValidateArchiveAndReadManifest(sourceZipPath);
         manifest.Id = SanitizeId(string.IsNullOrWhiteSpace(manifest.Id) ? manifest.Name : manifest.Id);
         manifest.Source = "Personal";
+
+        if (manifest.Taskbar?.PinnedApps is { Count: > 0 } pins)
+        {
+            var safePins = pins.Where(IsSafeSharedPin).Take(MaxSharedPins).ToList();
+            bool approved = approvePins?.Invoke(safePins, pins.Count - safePins.Count) == true;
+            manifest.Taskbar.PinnedApps = approved ? safePins : new List<AuraDockAppItem>();
+        }
 
         Directory.CreateDirectory(_paths.PersonalPresetsDir);
         string destPath = Path.Combine(_paths.PersonalPresetsDir, manifest.Id + PresetExtension);
@@ -168,7 +204,7 @@ public sealed class PresetService
             ?? throw new InvalidDataException("Imported preset archive could not be verified.");
     }
 
-    public PresetEntry CloneCommunityToPersonal(string communityArchivePath) => ImportPreset(communityArchivePath);
+    public PresetEntry CloneCommunityToPersonal(string communityArchivePath) => ImportPreset(communityArchivePath, (_, _) => true);
 
     public bool DeletePersonalPreset(string archivePath)
     {
