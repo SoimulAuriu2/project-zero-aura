@@ -10,6 +10,7 @@ All notable changes to **ZERO AURA** are documented in this file. Every released
 
 ### Fixed
 - Pressing the Windows key or the dock's Start button quickly several times ignored some presses. Every press now counts, and one during the animation turns it around.
+- Text in the Start menu could look soft, most of all right after pressing a Recent Activity card. It now sits on whole pixels and stays sharp.
 
 ## [1.6.3] - 2026-12-29
 

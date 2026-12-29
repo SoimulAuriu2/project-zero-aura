@@ -232,6 +232,10 @@ public sealed class AuraStartMenuWindow : Window
         WindowStyle = WindowStyle.None;
         ResizeMode = ResizeMode.NoResize;
         AllowsTransparency = true;
+        // Whole pixels and pixel-fitted letters, as in the other menus. Fixed: Auto lets text go soft whenever something moves.
+        UseLayoutRounding = true;
+        TextOptions.SetTextFormattingMode(this, TextFormattingMode.Display);
+        TextOptions.SetTextHintingMode(this, TextHintingMode.Fixed);
         Background = Brushes.Transparent;
         ShowInTaskbar = false;
         Topmost = true;
