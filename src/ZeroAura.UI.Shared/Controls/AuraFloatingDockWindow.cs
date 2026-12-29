@@ -178,7 +178,8 @@ public sealed partial class AuraFloatingDockWindow : Window
         public string AppId { get; set; } = string.Empty;
         public BitmapSource? Icon { get; set; }
         public bool IsActive { get; set; }
-        public int WindowCount { get; set; } = 1;
+        public List<(IntPtr Hwnd, string Title)> Windows { get; } = new();
+        public int WindowCount => Windows.Count;
     }
 
     private sealed class DockItemState : IDisposable
@@ -1128,6 +1129,7 @@ public sealed partial class AuraFloatingDockWindow : Window
             btnRef.IsPinnedItem = true;
             btnRef.ExeKey = exeKey;
             btnRef.MatchedRunningHwnd = matchedRunning != null ? matchedRunning.Hwnd : IntPtr.Zero;
+            AttachPreview(btnRef);
             _pinnedItems.Add(btnRef);
             _pinnedPanel.Children.Add(btnRef.Slot);
         }
@@ -1190,6 +1192,7 @@ public sealed partial class AuraFloatingDockWindow : Window
     {
         if (_autoPauseInGames && DesktopOcclusionMonitor.IsFullscreenAppOrGameActive())
         {
+            ClosePreview();
             if (Visibility == Visibility.Visible) Visibility = Visibility.Hidden;
             return;
         }
@@ -1291,6 +1294,7 @@ public sealed partial class AuraFloatingDockWindow : Window
             var btn = MakeDockIconButton(tip, icon, true, () => ToggleFocusWindow(hwnd), isHighlighted: entry.IsActive, dotColor: accent, isDark: _isDark, menu: menu);
             btn.ExeKey = entry.ExeKey;
             btn.MatchedRunningHwnd = hwnd;
+            AttachPreview(btn);
             _runningItems.Add(btn);
             _runningPanel.Children.Add(btn.Slot);
         }
@@ -1415,7 +1419,7 @@ public sealed partial class AuraFloatingDockWindow : Window
 
             if (seen.TryGetValue(groupKey, out var existing))
             {
-                existing.WindowCount++;
+                existing.Windows.Add((entry.Hwnd, entry.Title));
                 if (entry.IsActive)
                 {
                     existing.IsActive = true;
@@ -1429,6 +1433,7 @@ public sealed partial class AuraFloatingDockWindow : Window
             }
             else
             {
+                entry.Windows.Add((entry.Hwnd, entry.Title));
                 seen[groupKey] = entry;
                 grouped.Add(entry);
             }

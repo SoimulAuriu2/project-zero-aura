@@ -36,6 +36,16 @@ public sealed class DailyComfortTests
     }
 
     [Fact]
+    public void DockPreview_KeepsTheWindowShape_AndStaysOnTheScreen()
+    {
+        var box = new AuraFloatingDockWindow.PixelRect { Left = 0, Top = 0, Right = 200, Bottom = 100 };
+        var tall = AuraFloatingDockWindow.FitThumbnail(500, 1000, box);
+        Assert.Equal((75, 0, 125, 100), (tall.Left, tall.Top, tall.Right, tall.Bottom));
+        var icon = new AuraFloatingDockWindow.PixelRect { Left = 1900, Top = 1000, Right = 1920, Bottom = 1060 };
+        Assert.Equal((1920 - 400 - 8, 1000 - 200 - 8), AuraFloatingDockWindow.PlacePreview(icon, 400, 200, 0, 1920, 8));
+    }
+
+    [Fact]
     public void Dock_WaitsForAMenu_OnlyWhereThereIsOne()
     {
         Exception? failure = null;

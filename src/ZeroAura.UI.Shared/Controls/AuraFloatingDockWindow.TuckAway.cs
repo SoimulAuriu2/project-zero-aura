@@ -91,6 +91,8 @@ public sealed partial class AuraFloatingDockWindow
             menu.Closed += OnMenuClosed;
         }), true);
 
+        InitPreview();
+
         var root = new Grid();
         root.Children.Add(dock);
         root.Children.Add(_edge);
@@ -114,6 +116,7 @@ public sealed partial class AuraFloatingDockWindow
         _coverCheck.Stop();
         _edgeRest.Stop();
         _leaveWatch.Stop();
+        ClosePreview();
     }
 
     /// <summary>At most one check per interval, also while a window keeps moving.</summary>
@@ -124,7 +127,7 @@ public sealed partial class AuraFloatingDockWindow
 
     private void OnLeaveWatch()
     {
-        bool inUse = MenuOpen || _holdOpen || _trayOverflowOpen || Mouse.LeftButton == MouseButtonState.Pressed || PointerInDock();
+        bool inUse = MenuOpen || PreviewOpen || _holdOpen || _trayOverflowOpen || Mouse.LeftButton == MouseButtonState.Pressed || PointerInDock();
         if (inUse) { _ticksOutside = Math.Min(_ticksOutside, 0); return; }
         if (++_ticksOutside < LeaveTicks) return;
         _leaveWatch.Stop();
@@ -142,7 +145,7 @@ public sealed partial class AuraFloatingDockWindow
         if (_calledBack) _leaveWatch.Start();
         else _leaveWatch.Stop();
 
-        bool tuck = covered && !_calledBack && !_holdOpen && !MenuOpen && !_trayOverflowOpen && !_nativeTrayGuard;
+        bool tuck = covered && !_calledBack && !_holdOpen && !MenuOpen && !PreviewOpen && !_trayOverflowOpen && !_nativeTrayGuard;
         if (tuck != _tucked) SetTucked(tuck);
     }
 
