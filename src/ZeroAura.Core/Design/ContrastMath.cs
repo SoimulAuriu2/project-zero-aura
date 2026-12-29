@@ -111,6 +111,40 @@ public static class ContrastMath
         return 1.0;
     }
 
+    /// <summary>
+    /// True when a good part of what is behind the text makes the ink hard to read and the other ink reads better there.
+    /// The glass is the see-through color between them. Light text wins a close call: its dark shadow holds up better on a busy photo.
+    /// </summary>
+    public static bool OtherInkReadsBetter(IReadOnlyList<AuraRgb> behind, AuraRgb glass, AuraRgb ink, AuraRgb other)
+    {
+        if (behind.Count == 0) return false;
+        double inkLight = RelativeLuminance(ink), otherLight = RelativeLuminance(other), sum = 0.0, otherSum = 0.0;
+        int poor = 0;
+        foreach (AuraRgb cell in behind)
+        {
+            double seen = RelativeLuminance(Over(cell, glass));
+            double contrast = ContrastRatio(inkLight, seen);
+            if (contrast < 3.0) poor++;
+            sum += contrast;
+            otherSum += ContrastRatio(otherLight, seen);
+        }
+        const double lightBonus = 1.35;
+        if (inkLight > otherLight) sum *= lightBonus; else otherSum *= lightBonus;
+        return poor * 4 > behind.Count && otherSum > sum;
+    }
+
+    /// <summary>Moves a color toward the ink only as far as it needs to stand out from what is behind it.</summary>
+    public static AuraRgb StandOut(AuraRgb color, AuraRgb ink, AuraRgb behind, double ratio)
+    {
+        double back = RelativeLuminance(behind);
+        for (double share = 0.0; share < 1.0; share += 0.05)
+        {
+            AuraRgb mixed = Over(color, new AuraRgb((byte)Math.Round(share * 255), ink.R, ink.G, ink.B));
+            if (ContrastRatio(RelativeLuminance(mixed), back) >= ratio) return mixed;
+        }
+        return ink;
+    }
+
     private static AuraRgb Over(AuraRgb below, AuraRgb above)
     {
         double a = above.A / 255.0;

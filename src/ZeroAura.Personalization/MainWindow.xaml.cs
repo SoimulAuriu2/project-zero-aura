@@ -347,7 +347,7 @@ public partial class MainWindow : Window
                 NavigateTo(6, fromKeyboard: false);
             })));
         sm.ApplyThemeStyle(_vm.ReducedTransparency, _vm.SelectedFontFamily, BuildStartMenuOptions());
-        sm.IsVisibleChanged += (_, _) => { foreach (var dock in AllDocks) dock.HoldOpen = sm.IsVisible; };
+        sm.IsVisibleChanged += (_, _) => { foreach (var dock in AllDocks) dock.HoldOpen = sm.IsVisible && !sm.IsWarmingUp; };
         return sm;
     }
 

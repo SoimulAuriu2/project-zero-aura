@@ -14,6 +14,7 @@ using System.Windows.Media.Imaging;
 using System.Windows.Shapes;
 using System.Windows.Threading;
 using Microsoft.Win32;
+using ZeroAura.Core.Design;
 using ZeroAura.Core.Models;
 using ZeroAura.Core.Serialization;
 using ZeroAura.UI.Shared.Helpers;
@@ -158,6 +159,7 @@ public sealed class AuraDesktopWidgetWindow : Window
     private bool _isSleeping;
     private bool _reducedTransparency;
     private double? _opacityOverride;
+    private int _lookBehindRequest;
     private double _globalOpacity;
     private string? _lastFontFamily;
 
@@ -229,6 +231,7 @@ public sealed class AuraDesktopWidgetWindow : Window
         MouseEnter += (_, _) => { sized.Background = HitFill; ShowGrip(!_locked); };
         MouseLeave += (_, _) => { if (!_resizing) { sized.Background = null; ShowGrip(false); } };
         SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
+        SystemEvents.UserPreferenceChanged += OnUserPreferenceChanged;
 
         _timer = new DispatcherTimer(DispatcherPriority.Background) { Interval = GetInterval(kind) };
         _face.BatteryIntervalChanged += interval =>
@@ -250,12 +253,14 @@ public sealed class AuraDesktopWidgetWindow : Window
             _face.TickUpdate();
             UpdateLayout();
             RestorePosition();
+            LookBehind();
             StartOrStopTimer();
             if (_hwnd != IntPtr.Zero) DesktopOcclusionMonitor.Shared.Register(_hwnd, OnOcclusionChanged);
         };
         Closed += (_, _) =>
         {
             SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
+            SystemEvents.UserPreferenceChanged -= OnUserPreferenceChanged;
             _timer.Stop();
             _face.Dispose();
             if (_hwnd != IntPtr.Zero) DesktopOcclusionMonitor.Shared.Unregister(_hwnd);
@@ -335,6 +340,28 @@ public sealed class AuraDesktopWidgetWindow : Window
         if (weatherCity != null) _face.SetWeatherCity(weatherCity, refreshNow: false);
         double effective = _opacityOverride.HasValue ? _opacityOverride.Value : _globalOpacity;
         _face.ApplyTheme(fontFamily, effective, reducedTransparency);
+        LookBehind();
+    }
+
+    /// <summary>Gives the face the wallpaper colors behind it, so its text can stay readable there.</summary>
+    private async void LookBehind()
+    {
+        if (!IsLoaded || _dragging || _resizing) return;
+        int request = ++_lookBehindRequest;
+        try
+        {
+            var cells = await WallpaperBehind.CellsAsync(new Rect(Left + FacePadLeft, Top + FacePadTop,
+                Math.Max(0, ActualWidth - FacePadLeft - FacePadRight), Math.Max(0, ActualHeight - FacePadTop - FacePadBottom)));
+            // Moved or closed meanwhile.
+            if (cells == null || request != _lookBehindRequest || !IsLoaded) return;
+            _face.SetBehind(cells);
+        }
+        catch { }
+    }
+
+    private void OnUserPreferenceChanged(object sender, UserPreferenceChangedEventArgs e)
+    {
+        if (e.Category == UserPreferenceCategory.Desktop) Dispatcher.BeginInvoke(new Action(LookBehind), DispatcherPriority.Background);
     }
 
     public void ApplyLayout(AuraWidgetConfig cfg)
@@ -369,6 +396,7 @@ public sealed class AuraDesktopWidgetWindow : Window
     {
         if (_dragging || _resizing) return;
         MoveOnScreen(_savedPosition.X, _savedPosition.Y);
+        LookBehind();
     }
 
     private void MoveOnScreen(double left, double top)
@@ -458,6 +486,7 @@ public sealed class AuraDesktopWidgetWindow : Window
         MoveOnScreen(Left, Top);
         _savedPosition = new Point(Left, Top);
         _onPositionChanged?.Invoke(Left, Top);
+        LookBehind();
         DesktopOcclusionMonitor.Shared.NotifyLayoutChanged();
     }
 
@@ -1020,7 +1049,15 @@ public sealed class AuraDesktopWidgetWindow : Window
         private Color _lastWaveColor;
         private bool _lastWaveHasBattery;
         private SolidColorBrush? _lastWaveFillBrush;
-        private static readonly DropShadowEffect SharedLegibilityShadow = CreateSharedLegibilityShadow();
+        private static readonly DropShadowEffect SharedLegibilityShadow = CreateSharedLegibilityShadow(false);
+        private static readonly DropShadowEffect SharedLegibilityGlow = CreateSharedLegibilityShadow(true);
+        // Colors set while building the face; they have to follow a later change too.
+        private readonly List<Action> _recolor = new();
+        private IReadOnlyList<AuraRgb> _behind = Array.Empty<AuraRgb>();
+        private bool _otherInk;
+        private bool _onWallpaper;
+        private DropShadowEffect? _digitShadow;
+        private string _weatherIconKind = "PartlyCloudy";
         private static readonly SolidColorBrush DarkBtnInkBrush = CreateStaticFrozenBrush(Color.FromRgb(0x0E, 0x12, 0x1A));
 
         private static SolidColorBrush CreateStaticFrozenBrush(Color c)
@@ -1030,13 +1067,13 @@ public sealed class AuraDesktopWidgetWindow : Window
             return b;
         }
 
-        private static DropShadowEffect CreateSharedLegibilityShadow()
+        private static DropShadowEffect CreateSharedLegibilityShadow(bool forDarkText)
         {
             var eff = new DropShadowEffect
             {
-                Color = Colors.Black,
+                Color = forDarkText ? Colors.White : Colors.Black,
                 BlurRadius = 6,
-                ShadowDepth = 1.5,
+                ShadowDepth = forDarkText ? 0 : 1.5,
                 Direction = 270,
                 Opacity = 0.65,
                 RenderingBias = RenderingBias.Performance
@@ -1164,6 +1201,53 @@ public sealed class AuraDesktopWidgetWindow : Window
             _inkPrimary = GetColor("AuraInkPrimaryColor", Color.FromRgb(0xF5, 0xF7, 0xFB));
             _inkSecondary = GetColor("AuraInkSecondaryColor", Color.FromRgb(0xB4, 0xBE, 0xCE));
             _isDark = (0.299 * _surfaceColor.R + 0.587 * _surfaceColor.G + 0.114 * _surfaceColor.B) / 255.0 < 0.5;
+            SuitWhatIsBehind();
+        }
+
+        /// <summary>
+        /// With little or no glass the wallpaper decides whether text can be read, not the theme: light text over a bright
+        /// sky, or dark text over a night photo, takes the look of the other theme.
+        /// </summary>
+        private void SuitWhatIsBehind()
+        {
+            _otherInk = false;
+            _onWallpaper = !_reducedTrans && _opacity <= 0.18;
+            if (_behind.Count > 0 && !_reducedTrans) SwapInkIfNeeded();
+            if (!_onWallpaper && !_otherInk) return;
+            // Grey labels need glass behind them; straight on a photo they fade away.
+            if (_onWallpaper) _inkSecondary = MixColor(_inkSecondary, _inkPrimary, 0.7);
+            _accentColor = StandOut(_accentColor);
+        }
+
+        private void SwapInkIfNeeded()
+        {
+            Color ink = _isDark ? Color.FromRgb(0x1B, 0x1D, 0x22) : Color.FromRgb(0xF5, 0xF7, 0xFB);
+            var glass = new AuraRgb((byte)Math.Round(_opacity * 215), _surfaceColor.R, _surfaceColor.G, _surfaceColor.B);
+            if (!ContrastMath.OtherInkReadsBetter(_behind, glass, Rgb(_inkPrimary), Rgb(ink))) return;
+
+            _otherInk = true;
+            _isDark = !_isDark;
+            _inkPrimary = ink;
+            _inkSecondary = _isDark ? Color.FromRgb(0xD3, 0xDA, 0xE6) : Color.FromRgb(0x33, 0x39, 0x44);
+            _surfaceColor = _isDark ? Color.FromRgb(0x16, 0x1A, 0x24) : Color.FromRgb(0xF6, 0xF8, 0xFB);
+        }
+
+        /// <summary>The color itself, unless it would get lost on the wallpaper.</summary>
+        private Color StandOut(Color c)
+        {
+            if (_behind.Count == 0 || (!_onWallpaper && !_otherInk)) return c;
+            var average = new AuraRgb(255, (byte)_behind.Average(b => b.R), (byte)_behind.Average(b => b.G), (byte)_behind.Average(b => b.B));
+            AuraRgb seen = ContrastMath.StandOut(Rgb(c), Rgb(_inkPrimary), average, 3.0);
+            return Color.FromRgb(seen.R, seen.G, seen.B);
+        }
+
+        private static AuraRgb Rgb(Color c) => new(c.A, c.R, c.G, c.B);
+
+        public void SetBehind(IReadOnlyList<AuraRgb> cells)
+        {
+            if (_behind.SequenceEqual(cells)) return;
+            _behind = cells;
+            ApplyTheme(null, _opacity, _reducedTrans);
         }
 
         private static SolidColorBrush FrozenBrush(Color c)
@@ -1266,8 +1350,9 @@ public sealed class AuraDesktopWidgetWindow : Window
             for (int i = 0; i < 4; i++)
             {
                 double a = i * Math.PI / 2.0;
-                var dot = new Ellipse { Width = 4.2, Height = 4.2, Fill = new SolidColorBrush(Color.FromArgb(130, _inkPrimary.R, _inkPrimary.G, _inkPrimary.B)), HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(size / 2 + Math.Sin(a) * size * 0.365 - 2.1, size / 2 - Math.Cos(a) * size * 0.365 - 2.1, 0, 0) };
+                var dot = new Ellipse { Width = 4.2, Height = 4.2, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(size / 2 + Math.Sin(a) * size * 0.365 - 2.1, size / 2 - Math.Cos(a) * size * 0.365 - 2.1, 0, 0) };
                 grid.Children.Add(dot);
+                _recolor.Add(() => dot.Fill = FrozenBrush(Color.FromArgb(130, _inkPrimary.R, _inkPrimary.G, _inkPrimary.B)));
             }
 
             _hourRot = new RotateTransform(0);
@@ -1297,7 +1382,7 @@ public sealed class AuraDesktopWidgetWindow : Window
                 HorizontalAlignment = HorizontalAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Center
             };
-            var digitShadow = new DropShadowEffect
+            var digitShadow = _digitShadow = new DropShadowEffect
             {
                 Color = Colors.Black,
                 BlurRadius = 10,
@@ -1469,9 +1554,12 @@ public sealed class AuraDesktopWidgetWindow : Window
             ring.Children.Add(track); ring.Children.Add(arc); ring.Children.Add(valueText);
 
             var meta = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-            meta.Children.Add(new TextBlock { Text = label, FontSize = 10, FontWeight = FontWeights.SemiBold, Foreground = FrozenBrush(_inkSecondary) });
-            subText = new TextBlock { Text = label == "CPU" ? "load" : label == "GPU" ? "3D" : "used", FontSize = 10.5, FontWeight = FontWeights.Medium, Foreground = FrozenBrush(_inkPrimary) };
+            var name = new TextBlock { Text = label, FontSize = 10, FontWeight = FontWeights.SemiBold };
+            meta.Children.Add(name);
+            subText = new TextBlock { Text = label == "CPU" ? "load" : label == "GPU" ? "3D" : "used", FontSize = 10.5, FontWeight = FontWeights.Medium };
             meta.Children.Add(subText);
+            var sub = subText;
+            _recolor.Add(() => { name.Foreground = FrozenBrush(_inkSecondary); sub.Foreground = FrozenBrush(_inkPrimary); });
             stack.Children.Add(ring); stack.Children.Add(meta);
             return stack;
         }
@@ -1496,7 +1584,8 @@ public sealed class AuraDesktopWidgetWindow : Window
             for (int i = 0; i < 7; i++)
             {
                 dowRow.ColumnDefinitions.Add(new ColumnDefinition());
-                var tb = new TextBlock { Text = days[i], FontSize = 10.5, FontWeight = FontWeights.SemiBold, HorizontalAlignment = HorizontalAlignment.Center, Foreground = new SolidColorBrush(Color.FromArgb(160, _inkSecondary.R, _inkSecondary.G, _inkSecondary.B)) };
+                var tb = new TextBlock { Text = days[i], FontSize = 10.5, FontWeight = FontWeights.SemiBold, HorizontalAlignment = HorizontalAlignment.Center };
+                _recolor.Add(() => tb.Foreground = FrozenBrush(Color.FromArgb(_onWallpaper || _otherInk ? (byte)230 : (byte)160, _inkSecondary.R, _inkSecondary.G, _inkSecondary.B)));
                 Grid.SetColumn(tb, i); dowRow.Children.Add(tb);
             }
             Grid.SetRow(dowRow, 1); layout.Children.Add(dowRow);
@@ -1787,7 +1876,7 @@ public sealed class AuraDesktopWidgetWindow : Window
             foreach (var row in _barRows)
             {
                 bool nearlyFull = _kind == WidgetKind.Storage && row.Share >= 0.9;
-                Color c = nearlyFull ? Color.FromRgb(0xE0, 0x6C, 0x75) : _accentColor;
+                Color c = nearlyFull ? StandOut(Color.FromRgb(0xE0, 0x6C, 0x75)) : _accentColor;
                 if ((row.Fill.Background as SolidColorBrush)?.Color != c) row.Fill.Background = FrozenBrush(c);
             }
         }
@@ -1865,8 +1954,15 @@ public sealed class AuraDesktopWidgetWindow : Window
             layout.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
 
             var header = new Grid { Margin = new Thickness(0, 0, 0, 8) };
-            header.Children.Add(new TextBlock { Text = "Quick notes", FontSize = 13, FontWeight = FontWeights.SemiBold, Foreground = new SolidColorBrush(_inkPrimary) });
-            header.Children.Add(new TextBlock { Text = "Local only", FontSize = 10.5, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center, Foreground = new SolidColorBrush(Color.FromArgb(150, _inkSecondary.R, _inkSecondary.G, _inkSecondary.B)) });
+            var notesTitle = new TextBlock { Text = "Quick notes", FontSize = 13, FontWeight = FontWeights.SemiBold };
+            var notesHint = new TextBlock { Text = "Local only", FontSize = 10.5, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
+            header.Children.Add(notesTitle);
+            header.Children.Add(notesHint);
+            _recolor.Add(() =>
+            {
+                notesTitle.Foreground = FrozenBrush(_inkPrimary);
+                notesHint.Foreground = FrozenBrush(Color.FromArgb(_onWallpaper || _otherInk ? (byte)230 : (byte)150, _inkSecondary.R, _inkSecondary.G, _inkSecondary.B));
+            });
             layout.Children.Add(header);
 
             _notesBox = new TextBox
@@ -1895,7 +1991,7 @@ public sealed class AuraDesktopWidgetWindow : Window
                 Content = text, FontSize = 11.5, FontWeight = FontWeights.SemiBold, Padding = new Thickness(10, 5, 10, 5),
                 Cursor = Cursors.Hand, FocusVisualStyle = null, BorderThickness = new Thickness(1),
                 BorderBrush = FrozenBrush(Color.FromArgb(40, 255, 255, 255)),
-                Background = new SolidColorBrush(Color.FromArgb(30, 255, 255, 255)), Foreground = new SolidColorBrush(_inkPrimary)
+                Background = new SolidColorBrush(Color.FromArgb(30, 255, 255, 255))
             };
             var tpl = new ControlTemplate(typeof(Button));
             var border = new FrameworkElementFactory(typeof(Border));
@@ -1910,6 +2006,7 @@ public sealed class AuraDesktopWidgetWindow : Window
             border.AppendChild(cp);
             tpl.VisualTree = border;
             btn.Template = tpl;
+            _recolor.Add(() => btn.Foreground = FrozenBrush(_inkPrimary));
             btn.Click += (_, _) => onClick();
             return btn;
         }
@@ -1946,10 +2043,10 @@ public sealed class AuraDesktopWidgetWindow : Window
             if (_weatherTemp != null) _weatherTemp.Text = $"{Math.Round(snap.TemperatureC):F0}°";
             if (_weatherCond != null) _weatherCond.Text = label;
             if (_weatherCityLine != null) _weatherCityLine.Text = $"{snap.City} · {Math.Round(snap.WindKmh):F0} km/h";
-            if (_weatherIconHost != null) _weatherIconHost.Child = BuildWeatherIcon(iconKind);
+            if (_weatherIconHost != null) _weatherIconHost.Child = BuildWeatherIcon(_weatherIconKind = iconKind);
         }
 
-        private static DropShadowEffect MakeLegibilityShadow() => SharedLegibilityShadow;
+        private DropShadowEffect MakeLegibilityShadow() => _isDark ? SharedLegibilityShadow : SharedLegibilityGlow;
 
         public void ApplyTheme(string? fontFamily, double opacity, bool reducedTransparency)
         {
@@ -1957,6 +2054,7 @@ public sealed class AuraDesktopWidgetWindow : Window
             _opacity = Math.Max(0.0, Math.Min(1.0, opacity));
             _reducedTrans = reducedTransparency;
             ResolvePalette();
+            foreach (var recolor in _recolor) recolor();
             var ff = new FontFamily(_fontFamily);
             bool zeroBg = !_reducedTrans && _opacity <= 0.01;
             bool lowBg = !_reducedTrans && _opacity <= 0.18;
@@ -2001,7 +2099,7 @@ public sealed class AuraDesktopWidgetWindow : Window
                 }
                 if (_hourHand != null) { _hourHand.Fill = FrozenBrush(_inkPrimary); _hourHand.Effect = textShadow; }
                 if (_minHand != null) { _minHand.Fill = FrozenBrush(_accentColor); _minHand.Effect = textShadow; }
-                if (_secPill != null) _secPill.Background = FrozenBrush(MixColor(_accentColor, Colors.White, 0.35));
+                if (_secPill != null) _secPill.Background = FrozenBrush(MixColor(_accentColor, Colors.White, _otherInk ? 0.0 : 0.35));
             }
 
             var inkPrimBrush = FrozenBrush(_inkPrimary);
@@ -2010,6 +2108,7 @@ public sealed class AuraDesktopWidgetWindow : Window
 
             if (_digHour != null) { _digHour.FontFamily = ff; _digHour.Foreground = inkPrimBrush; }
             if (_digMin != null) { _digMin.FontFamily = ff; _digMin.Foreground = FrozenBrush(MixColor(_accentColor, Colors.White, _isDark ? 0.16 : 0.0)); }
+            if (_digHour != null && _digMin != null) _digHour.Effect = _digMin.Effect = _otherInk && !_isDark ? textShadow : _digitShadow;
             if (_digDate != null) { _digDate.FontFamily = ff; _digDate.Foreground = FrozenBrush(MixColor(_accentColor, _isDark ? Colors.White : _inkPrimary, _isDark ? 0.28 : 0.08)); _digDate.Effect = textShadow; }
             if (_digDatePill != null) { _digDatePill.Background = zeroBg ? Brushes.Transparent : FrozenBrush(Color.FromArgb((byte)Math.Round((_isDark ? 52 : 36) * _opacity), _accentColor.R, _accentColor.G, _accentColor.B)); }
 
@@ -2022,8 +2121,8 @@ public sealed class AuraDesktopWidgetWindow : Window
             if (_gpuTrack != null) _gpuTrack.Stroke = trackBrush;
             if (_ramTrack != null) _ramTrack.Stroke = trackBrush;
             if (_cpuRing != null) { _cpuRing.Stroke = accentBrush; _cpuRing.Effect = textShadow; }
-            if (_gpuRing != null) { _gpuRing.Stroke = FrozenBrush(Color.FromRgb(0x5E, 0xB8, 0x8A)); _gpuRing.Effect = textShadow; }
-            if (_ramRing != null) { _ramRing.Stroke = FrozenBrush(MixColor(_accentColor, Color.FromRgb(0xA4, 0x8F, 0xE2), 0.45)); _ramRing.Effect = textShadow; }
+            if (_gpuRing != null) { _gpuRing.Stroke = FrozenBrush(StandOut(Color.FromRgb(0x5E, 0xB8, 0x8A))); _gpuRing.Effect = textShadow; }
+            if (_ramRing != null) { _ramRing.Stroke = FrozenBrush(StandOut(MixColor(_accentColor, Color.FromRgb(0xA4, 0x8F, 0xE2), 0.45))); _ramRing.Effect = textShadow; }
             if (_sparkLine != null) { _sparkLine.Stroke = accentBrush; _sparkLine.Effect = textShadow; }
             if (_sparkFill != null)
             {
@@ -2067,7 +2166,7 @@ public sealed class AuraDesktopWidgetWindow : Window
             if (_weatherTemp != null) { _weatherTemp.FontFamily = ff; _weatherTemp.Foreground = inkPrimBrush; _weatherTemp.Effect = textShadow; }
             if (_weatherCond != null) { _weatherCond.FontFamily = ff; _weatherCond.Foreground = inkPrimBrush; _weatherCond.Effect = textShadow; }
             if (_weatherCityLine != null) { _weatherCityLine.FontFamily = ff; _weatherCityLine.Foreground = inkSecBrush; _weatherCityLine.Effect = textShadow; }
-            if (_weatherIconHost != null) _weatherIconHost.Effect = textShadow;
+            if (_weatherIconHost != null) { _weatherIconHost.Effect = textShadow; _weatherIconHost.Child = BuildWeatherIcon(_weatherIconKind); }
             if (_notesBox != null) { _notesBox.FontFamily = ff; _notesBox.Foreground = inkPrimBrush; _notesBox.CaretBrush = accentBrush; _notesBox.Effect = textShadow; }
 
             foreach (var row in _barRows)
@@ -2082,7 +2181,7 @@ public sealed class AuraDesktopWidgetWindow : Window
             foreach (var tb in _plainTitles) { tb.FontFamily = ff; tb.Foreground = inkPrimBrush; tb.Effect = textShadow; }
             foreach (var tb in _plainNotes) { tb.FontFamily = ff; tb.Foreground = inkSecBrush; tb.Effect = textShadow; }
             if (_downArrow != null) _downArrow.Stroke = accentBrush;
-            if (_upArrow != null) _upArrow.Stroke = FrozenBrush(Color.FromRgb(0x5E, 0xB8, 0x8A));
+            if (_upArrow != null) _upArrow.Stroke = FrozenBrush(StandOut(Color.FromRgb(0x5E, 0xB8, 0x8A)));
 
             TickUpdate();
         }

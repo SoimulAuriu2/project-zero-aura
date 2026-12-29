@@ -49,6 +49,39 @@ public sealed class DailyComfortTests
     }
 
     [Fact]
+    public void WidgetText_SwitchesOnlyWhereTheWallpaperHidesIt()
+    {
+        var light = new AuraRgb(255, 0xF5, 0xF7, 0xFB);
+        var dark = new AuraRgb(255, 0x1B, 0x1D, 0x22);
+        var noGlass = new AuraRgb(0, 0, 0, 0);
+        AuraRgb[] Wall(byte r, byte g, byte b) => Enumerable.Repeat(new AuraRgb(255, r, g, b), 24).ToArray();
+
+        Assert.True(ContrastMath.OtherInkReadsBetter(Wall(150, 225, 230), noGlass, light, dark)); // bright sky
+        Assert.False(ContrastMath.OtherInkReadsBetter(Wall(20, 40, 60), noGlass, light, dark)); // night
+        Assert.True(ContrastMath.OtherInkReadsBetter(Wall(20, 40, 60), noGlass, dark, light));
+        Assert.False(ContrastMath.OtherInkReadsBetter(Wall(70, 130, 135), noGlass, light, dark)); // a close call stays light
+        // The normal dark card keeps its light text even over white.
+        Assert.False(ContrastMath.OtherInkReadsBetter(Wall(255, 255, 255), new AuraRgb(133, 0x16, 0x1A, 0x24), light, dark));
+
+        var grey = ContrastMath.StandOut(new AuraRgb(255, 0xB5, 0xBD, 0xC9), dark, new AuraRgb(255, 150, 225, 230), 3.0);
+        Assert.True(ContrastMath.RelativeLuminance(grey) < 0.25);
+        var fine = ContrastMath.StandOut(light, light, new AuraRgb(255, 20, 26, 38), 3.0);
+        Assert.Equal((light.R, light.G, light.B), (fine.R, fine.G, fine.B));
+    }
+
+    [Fact]
+    public void WallpaperBehind_FindsTheRightSpot_WhenThePictureIsCropped()
+    {
+        // 4x1 picture on a 2:1 screen: only its middle half is visible. Blue left, red right.
+        byte[] px = { 255, 0, 0, 0, 255, 0, 0, 0, 0, 0, 255, 0, 0, 0, 255, 0 };
+        var screen = new System.Windows.Rect(100, 0, 200, 100);
+        var left = ZeroAura.UI.Shared.Helpers.WallpaperBehind.Pick(px, 4, 1, screen, new System.Windows.Rect(110, 10, 50, 50));
+        var right = ZeroAura.UI.Shared.Helpers.WallpaperBehind.Pick(px, 4, 1, screen, new System.Windows.Rect(240, 10, 50, 50));
+        Assert.All(left, c => Assert.Equal((0, 255), ((int)c.R, (int)c.B)));
+        Assert.All(right, c => Assert.Equal((255, 0), ((int)c.R, (int)c.B)));
+    }
+
+    [Fact]
     public void LastPageAndDockSetting_SurviveSaving_AndOldFilesStillLoad()
     {
         var back = Read<AuraUserState>(Write(new AuraUserState { LastPage = 4, DockHideWhenCovered = false }));

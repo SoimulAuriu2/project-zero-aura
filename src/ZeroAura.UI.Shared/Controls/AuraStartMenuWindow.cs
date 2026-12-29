@@ -86,6 +86,10 @@ public sealed class AuraStartMenuWindow : Window
     private readonly Border _innerBevel;
     private readonly Border _sidebarPanel;
     private readonly Grid _outerHost;
+    // The shadow lives beside the card, not on it: an effect on the card would be redone with the whole menu on every
+    // caret blink. Clipped to the outside so the see-through glass never shows it.
+    private readonly Border _shadowCaster = new() { CornerRadius = new CornerRadius(CornerRadiusPx), Background = Brushes.Black };
+    private readonly Grid _shadowHost = new() { IsHitTestVisible = false, CacheMode = new BitmapCache() };
     private readonly TranslateTransform _openShift = new(0, 14);
     private readonly ScaleTransform _openScale = new(0.962, 0.962);
     private readonly AuraSpringAnimator _openSpring;
@@ -797,9 +801,7 @@ public sealed class AuraStartMenuWindow : Window
         {
             Stretch = Stretch.Fill,
             Margin = new Thickness(-24),
-            IsHitTestVisible = false,
-            Effect = SharedGlassBlur,
-            CacheMode = new BitmapCache()
+            IsHitTestVisible = false
         };
         _readabilityTint = new Border { IsHitTestVisible = false };
         _glassTintLayer = new Border { IsHitTestVisible = false };
@@ -843,6 +845,8 @@ public sealed class AuraStartMenuWindow : Window
             RenderTransform = cardTransform,
             Opacity = 0.0
         };
+        _shadowHost.Children.Add(_shadowCaster);
+        _outerHost.Children.Add(_shadowHost);
         _outerHost.Children.Add(_card);
         Content = _outerHost;
 
@@ -908,6 +912,13 @@ public sealed class AuraStartMenuWindow : Window
         var clipGeo = new RectangleGeometry(new Rect(0, 0, _menuWidth - 2.0, _menuHeight - 2.0), CornerRadiusPx - 1.0, CornerRadiusPx - 1.0);
         clipGeo.Freeze();
         _glassClipHost.Clip = clipGeo;
+        _shadowHost.Width = _shadowCaster.Width = _menuWidth;
+        _shadowHost.Height = _shadowCaster.Height = _menuHeight;
+        var outside = new CombinedGeometry(GeometryCombineMode.Exclude,
+            new RectangleGeometry(new Rect(-60, -60, _menuWidth + 120, _menuHeight + 120)),
+            new RectangleGeometry(new Rect(0.5, 0.5, _menuWidth - 1.0, _menuHeight - 1.0), CornerRadiusPx, CornerRadiusPx));
+        outside.Freeze();
+        _shadowHost.Clip = outside;
 
         _surfaceColor = TryFindResource("AuraSurfaceColor") is Color c ? c : Color.FromRgb(0x14, 0x18, 0x22);
         _accentColor = TryFindResource("AuraAccentColor") is Color ac ? ac : Color.FromRgb(0x82, 0xAC, 0xD9);
@@ -924,7 +935,7 @@ public sealed class AuraStartMenuWindow : Window
         _inkSecondary = MutedInk(_brightBackdrop);
         _card.Background = Brushes.Transparent;
         _card.BorderBrush = MakeGlassRim(_isDark);
-        _card.Effect = MakeSoftShadow(_isDark);
+        _shadowCaster.Effect = MakeSoftShadow(_isDark);
         _innerBevel.BorderBrush = FrozenBrush(Color.FromArgb(_isDark ? (byte)54 : (byte)195, 255, 255, 255));
         if (reducedTransparency)
         {
@@ -1054,6 +1065,7 @@ public sealed class AuraStartMenuWindow : Window
                 _loadingHint.Visibility = Visibility.Collapsed;
                 RebuildRecentGrid();
                 if (IsVisible) UpdateRightPaneView();
+                else WarmUp();
             }));
         });
     }
@@ -1130,12 +1142,58 @@ public sealed class AuraStartMenuWindow : Window
         _lastMediaTrackKey = string.Empty;
     }
 
+    /// <summary>Blurs the small screenshot once, so nothing has to blur it again while the menu is open.</summary>
+    private static BitmapSource? Blur(BitmapSource? shot, double shownWidth)
+    {
+        if (shot == null) return null;
+        var image = new Image
+        {
+            Source = shot,
+            Stretch = Stretch.Fill,
+            Effect = new BlurEffect { Radius = SharedGlassBlur.Radius * shot.PixelWidth / shownWidth, KernelType = KernelType.Gaussian }
+        };
+        var area = new Rect(0, 0, shot.PixelWidth, shot.PixelHeight);
+        image.Measure(area.Size);
+        image.Arrange(area);
+        var done = new RenderTargetBitmap(shot.PixelWidth, shot.PixelHeight, 96, 96, PixelFormats.Pbgra32);
+        done.Render(image);
+        done.Freeze();
+        return done;
+    }
+
+    public bool IsWarmingUp { get; private set; }
+
+    /// <summary>Shows the menu once outside every screen, so the first real opening is as quick as the later ones.</summary>
+    private void WarmUp()
+    {
+        if (IsVisible || new WindowInteropHelper(this).Handle != IntPtr.Zero) return;
+        IsWarmingUp = true;
+        ShowActivated = false;
+        Left = SystemParameters.VirtualScreenLeft - Width - 200.0;
+        Top = SystemParameters.VirtualScreenTop - Height - 200.0;
+        Show();
+        Dispatcher.BeginInvoke(new Action(() =>
+        {
+            // Opened for real meanwhile.
+            if (!IsWarmingUp) return;
+            Hide();
+            IsWarmingUp = false;
+            ShowActivated = true;
+        }), DispatcherPriority.ApplicationIdle);
+    }
+
     /// <param name="pressedUtc">When the button behind this call was pressed. Pressing it takes focus, which already closes an open menu.</param>
     public void ToggleNearBottomCenter(double anchorBottomDip, DateTime? pressedUtc = null, Rect? workArea = null)
     {
         if (pressedUtc is DateTime pressed && pressed >= _lastDeactivatedUtc && (pressed - _lastDeactivatedUtc).TotalMilliseconds < 150)
         {
             return;
+        }
+        if (IsWarmingUp)
+        {
+            Hide();
+            IsWarmingUp = false;
+            ShowActivated = true;
         }
         if (IsVisible && !_isClosing)
         {
@@ -1190,7 +1248,7 @@ public sealed class AuraStartMenuWindow : Window
             int sy = (int)Math.Round((Top + ShadowMargin - 24.0) * _dpiScaleY);
             int sw = (int)Math.Round((_menuWidth + 48.0) * _dpiScaleX);
             int sh = (int)Math.Round((_menuHeight + 48.0) * _dpiScaleY);
-            _backdropImage.Source = AuraGlassBackdrop.CaptureLiveGlassBackdrop(sx, sy, sw, sh);
+            _backdropImage.Source = Blur(AuraGlassBackdrop.CaptureLiveGlassBackdrop(sx, sy, sw, sh), _menuWidth + 48.0);
             _backdropImage.Visibility = _backdropImage.Source != null ? Visibility.Visible : Visibility.Collapsed;
             if (FitTintToBackdrop()) ApplyThemeStyle(_reducedTransparency);
         }
