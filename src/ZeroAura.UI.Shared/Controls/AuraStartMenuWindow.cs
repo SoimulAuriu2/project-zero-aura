@@ -35,16 +35,6 @@ public sealed class StartMenuAppearanceOptions
     public string WeatherCity { get; set; } = string.Empty;
 }
 
-[DataContract]
-internal sealed class StartTaskItem
-{
-    [DataMember(Name = "text")]
-    public string Text { get; set; } = string.Empty;
-
-    [DataMember(Name = "done")]
-    public bool Done { get; set; }
-}
-
 /// <summary>
 /// Airy two-pane Liquid Glass Start Menu powered by native Windows 11 DWM Acrylic blur
 /// (DWMSBT_TRANSIENTWINDOW + DWMWCP_ROUND + WindowChrome), crisp Lucide 8-tooth Settings icons,
@@ -194,7 +184,7 @@ public sealed class AuraStartMenuWindow : Window
     private List<StartMenuAppEntry> _allApps = new();
     private List<RecentFileEntry> _recentFiles = new();
     private List<RecentFileEntry> _userFiles = new();
-    private List<StartTaskItem> _tasks = new();
+    private static List<StartTaskItem> _tasks => DailyData.Tasks;
     private bool _catalogLoaded;
     private bool _catalogLoading;
     private bool _showingAllApps;
@@ -263,7 +253,8 @@ public sealed class AuraStartMenuWindow : Window
 
         _pinnedApps = (pinnedApps != null && pinnedApps.Count > 0 ? pinnedApps : AuraTaskbarConfig.CreateDefaultPinnedApps())
             .Select(a => a.Clone()).ToList();
-        _tasks = LoadTasks();
+        DailyData.Changed += RebuildTasksUI;
+        Closed += (_, _) => DailyData.Changed -= RebuildTasksUI;
 
         _indexSearchTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(120) };
         _indexSearchTimer.Tick += (_, _) =>
@@ -500,10 +491,8 @@ public sealed class AuraStartMenuWindow : Window
             if (e.Key == Key.Enter && !string.IsNullOrWhiteSpace(_newTaskBox.Text))
             {
                 _tasks.Add(new StartTaskItem { Text = _newTaskBox.Text.Trim(), Done = false });
-                if (_tasks.Count > 4) _tasks.RemoveAt(0);
                 _newTaskBox.Text = string.Empty;
-                SaveTasks(_tasks);
-                RebuildTasksUI();
+                DailyData.SaveTasks();
                 e.Handled = true;
             }
         };
@@ -1690,10 +1679,9 @@ public sealed class AuraStartMenuWindow : Window
         var mutedBrush = FrozenBrush(_inkSecondary);
         var accentBrush = FrozenBrush(_accentColor);
 
-        for (int i = 0; i < _tasks.Count; i++)
+        // Room for four: the newest open ones first. The To-do widget shows the whole list.
+        foreach (var item in _tasks.OrderByDescending(t => t.Done).Skip(Math.Max(0, _tasks.Count - 4)))
         {
-            int idx = i;
-            var item = _tasks[idx];
             var row = new Grid { Margin = new Thickness(4, 3, 2, 3), Cursor = Cursors.Hand };
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -1727,17 +1715,15 @@ public sealed class AuraStartMenuWindow : Window
             row.MouseLeftButtonUp += (_, _) =>
             {
                 item.Done = !item.Done;
-                SaveTasks(_tasks);
-                RebuildTasksUI();
+                DailyData.SaveTasks();
             };
 
             var ctx = new ContextMenu();
             var del = new MenuItem { Header = "Remove task" };
             del.Click += (_, _) =>
             {
-                _tasks.RemoveAt(idx);
-                SaveTasks(_tasks);
-                RebuildTasksUI();
+                _tasks.Remove(item);
+                DailyData.SaveTasks();
             };
             ctx.Items.Add(del);
             row.ContextMenu = ctx;
@@ -1788,6 +1774,7 @@ public sealed class AuraStartMenuWindow : Window
             tile.MouseLeave += (_, _) => tile.Background = Brushes.Transparent;
             tile.MouseLeftButtonUp += (_, _) =>
             {
+                if (WantsAdmin) { RunAsAdmin(captured.TargetPath, captured.Arguments); return; }
                 HideImmediate();
                 LaunchTarget(captured.TargetPath, captured.Arguments);
             };
@@ -1802,6 +1789,7 @@ public sealed class AuraStartMenuWindow : Window
                 _onPinnedAppsChanged?.Invoke(_pinnedApps.Select(a => a.Clone()).ToList());
             };
             ctx.Items.Add(unpinItem);
+            AddAppActions(ctx, captured.TargetPath, captured.Arguments, canUninstall: true);
             tile.ContextMenu = ctx;
 
             _pinnedGrid.Children.Add(tile);
@@ -1896,16 +1884,7 @@ public sealed class AuraStartMenuWindow : Window
             menu.Items.Add(pinItem);
         }
 
-        if (!string.IsNullOrWhiteSpace(target) && (File.Exists(target) || Directory.Exists(target)))
-        {
-            var openLoc = new MenuItem { Header = "Open file location" };
-            openLoc.Click += (_, _) =>
-            {
-                Hide();
-                try { Process.Start(SystemPrograms.StartInfo("explorer.exe", $"/select,\"{target}\"")); } catch { }
-            };
-            menu.Items.Add(openLoc);
-        }
+        AddAppActions(menu, target, item.Arguments, canUninstall: item.Kind == "App");
 
         if (menu.Items.Count == 0) { e.Handled = true; return; }
         _resultsList.ContextMenu = menu;
@@ -1960,6 +1939,7 @@ public sealed class AuraStartMenuWindow : Window
             _onOpenPersonalization?.Invoke();
             return;
         }
+        if (WantsAdmin && item.Kind == "App") { RunAsAdmin(item.TargetPath, item.Arguments); return; }
         Hide();
         LaunchTarget(item.TargetPath, item.Arguments);
     }
@@ -2193,40 +2173,65 @@ public sealed class AuraStartMenuWindow : Window
         return userName.Length >= 1 ? char.ToUpperInvariant(userName[0]).ToString() : "U";
     }
 
-    private static string GetTasksFilePath()
-    {
-        string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        return System.IO.Path.Combine(local, "ZeroAura", "start-tasks.json");
-    }
+    private static bool WantsAdmin => Keyboard.Modifiers == (ModifierKeys.Control | ModifierKeys.Shift);
 
-    private static List<StartTaskItem> LoadTasks()
+    private const string TerminalApp = AppsFolder + "Microsoft.WindowsTerminal_8wekyb3d8bbwe!App";
+    private const string AppsFolder = @"shell:AppsFolder\";
+
+    private void AddAppActions(ContextMenu menu, string target, string? args, bool canUninstall)
     {
-        try
+        void Add(string header, Action action)
         {
-            string p = GetTasksFilePath();
-            if (File.Exists(p))
+            var entry = new MenuItem { Header = header };
+            entry.Click += (_, _) => action();
+            menu.Items.Add(entry);
+        }
+
+        if (target.Equals("wt.exe", StringComparison.OrdinalIgnoreCase)) target = TerminalApp;
+        string? program = null;
+        try { program = StartMenuAppCatalog.ProgramPath(target); } catch { }
+        bool isStoreApp = target.StartsWith(AppsFolder, StringComparison.OrdinalIgnoreCase) && target.IndexOf('!') > 0;
+        bool canElevate = isStoreApp
+            ? target.IndexOf("Terminal", StringComparison.OrdinalIgnoreCase) >= 0 || target.IndexOf("PowerShell", StringComparison.OrdinalIgnoreCase) >= 0
+            : program != null && System.IO.Path.GetExtension(program).ToLowerInvariant() is ".exe" or ".bat" or ".cmd" or ".msc";
+
+        if (canElevate) Add("Run as administrator", () => RunAsAdmin(target, args));
+
+        string? location = program ?? (target.IndexOf(@":\") == 1 && Directory.Exists(target) ? target : null);
+        if (location != null)
+        {
+            Add("Open file location", () =>
             {
-                using var fs = File.OpenRead(p);
-                var ser = new DataContractJsonSerializer(typeof(List<StartTaskItem>));
-                if (ser.ReadObject(fs) is List<StartTaskItem> list) return list;
-            }
+                Hide();
+                try { Process.Start(SystemPrograms.StartInfo("explorer.exe", $"/select,\"{location}\"")); } catch { }
+            });
         }
-        catch { }
 
-        return new List<StartTaskItem>();
+        if (canUninstall && (isStoreApp || (program != null && !SystemPrograms.IsPartOfWindows(program))))
+        {
+            // Like the Windows Start menu, this opens Windows' own list, where the user picks Uninstall.
+            Add("Uninstall…", () => { Hide(); LaunchTarget("ms-settings:appsfeatures", null); });
+        }
     }
 
-    private static void SaveTasks(List<StartTaskItem> tasks)
+    /// <summary>The menu stays up until Windows has asked: a request from a hidden app waits unseen in the taskbar.</summary>
+    private void RunAsAdmin(string target, string? args)
     {
-        try
+        var thread = new System.Threading.Thread(() =>
         {
-            string p = GetTasksFilePath();
-            Directory.CreateDirectory(System.IO.Path.GetDirectoryName(p)!);
-            using var fs = new FileStream(p, FileMode.Create, FileAccess.Write, FileShare.None);
-            var ser = new DataContractJsonSerializer(typeof(List<StartTaskItem>));
-            ser.WriteObject(fs, tasks);
-        }
-        catch { }
+            try
+            {
+                var info = SystemPrograms.StartInfo(target, args);
+                info.Verb = "runas";
+                Process.Start(info);
+            }
+            catch (System.ComponentModel.Win32Exception ex) when (ex.NativeErrorCode == 1223) { } // The user said no.
+            catch { LaunchTarget(target, args); } // Most Store apps cannot run as administrator.
+            Dispatcher.BeginInvoke(new Action(() => { if (IsVisible) HideImmediate(); }));
+        });
+        thread.SetApartmentState(System.Threading.ApartmentState.STA);
+        thread.IsBackground = true;
+        thread.Start();
     }
 
     private static void LaunchTarget(string target, string? args)

@@ -1,6 +1,8 @@
 using System.Windows;
+using System.Runtime.InteropServices;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Media.Imaging;
@@ -343,6 +345,8 @@ public partial class MainWindow : Window
                 NavigateTo(6, fromKeyboard: false);
             })));
         sm.ApplyThemeStyle(_vm.ReducedTransparency, _vm.SelectedFontFamily, BuildStartMenuOptions());
+        // Alt+F4 closes it for good; the next press needs a new one.
+        sm.Closed += (_, _) => { if (ReferenceEquals(_startMenu, sm)) _startMenu = null; };
         sm.IsVisibleChanged += (_, _) => { foreach (var dock in AllDocks) dock.HoldOpen = sm.IsVisible && !sm.IsWarmingUp; };
         return sm;
     }
@@ -417,12 +421,38 @@ public partial class MainWindow : Window
         {
             _floatingDock = CreateDock(hideNativeTaskbar, null);
             _floatingDock.Show();
+            HwndSource.FromHwnd(new WindowInteropHelper(_floatingDock).Handle)?.AddHook(OnDockMessage);
         }
         else
         {
             UpdateDock(_floatingDock, hideNativeTaskbar);
         }
         SyncSecondaryDocks();
+    }
+
+    private static readonly int TaskbarCreated = RegisterWindowMessageW("TaskbarCreated");
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int RegisterWindowMessageW(string name);
+
+    /// <summary>Explorer restarted (changing icons does that): its new taskbar knows nothing of the dock.</summary>
+    private IntPtr OnDockMessage(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+    {
+        if (msg == TaskbarCreated)
+        {
+            HideNewTaskbar();
+            // Explorer is still loading its settings and may put auto-hide back.
+            var again = new DispatcherTimer { Interval = TimeSpan.FromSeconds(4) };
+            again.Tick += (_, _) => { again.Stop(); HideNewTaskbar(); };
+            again.Start();
+        }
+        return IntPtr.Zero;
+    }
+
+    private void HideNewTaskbar()
+    {
+        if (_floatingDock != null && _vm.FloatingDockEnabled && _vm.AutoHideNativeTaskbar)
+            new ZeroAura.ThemeEngine.Platform.WindowsShellNotifier().SetNativeTaskbarVisible(false);
     }
 
     private AuraFloatingDockWindow CreateDock(bool hideNativeTaskbar, string? secondaryMonitor)
@@ -551,6 +581,8 @@ public partial class MainWindow : Window
             return;
         }
 
+        // Widgets that are only now appearing make room for the ones already there.
+        AuraDesktopWidgetWindow.SeparateFaces(cfg, k => !_widgets.ContainsKey(k));
         SyncSingleWidget(AuraDesktopWidgetWindow.WidgetKind.AnalogClock, cfg.ShowAnalogClock, cfg);
         SyncSingleWidget(AuraDesktopWidgetWindow.WidgetKind.DigitalClock, cfg.ShowClock, cfg);
         SyncSingleWidget(AuraDesktopWidgetWindow.WidgetKind.SystemStats, cfg.ShowSystemStats, cfg);
@@ -563,6 +595,7 @@ public partial class MainWindow : Window
         SyncSingleWidget(AuraDesktopWidgetWindow.WidgetKind.Storage, cfg.ShowStorage, cfg);
         SyncSingleWidget(AuraDesktopWidgetWindow.WidgetKind.Network, cfg.ShowNetwork, cfg);
         SyncSingleWidget(AuraDesktopWidgetWindow.WidgetKind.Progress, cfg.ShowProgress, cfg);
+        for (var kind = AuraDesktopWidgetWindow.WidgetKind.Tasks; kind <= AuraDesktopWidgetWindow.WidgetKind.Breathe; kind++) SyncSingleWidget(kind, cfg.IsShown(kind.ToString()), cfg);
         _vm.NotifyWidgetVisibilityChanged();
     }
 

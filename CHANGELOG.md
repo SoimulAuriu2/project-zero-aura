@@ -4,11 +4,24 @@ All notable changes to **ZERO AURA** are documented in this file. Every released
 
 ## [1.6.4] - 2026-12-29
 
+### Added
+- Six widgets: To-do (the same list as in the Start menu), World Clock, Countdown, Habits, Sun & Moon, and Breathe, a guided one-minute break. What you write in them stays on this PC and is never part of a shared preset.
+
+- Right-click an app in the Start menu or its search for Run as administrator, Open file location and Uninstall (opens the Windows list of installed apps). `Ctrl+Shift+Enter` and `Ctrl+Shift+click` run it as administrator.
+
 ### Changed
+- Widgets no longer cover each other. One that is added or dropped on top of another moves to the closest free place; locked widgets stay where they are.
+- Clear widgets (0% background) keep a light glass that is as strong as the wallpaper behind them needs, and their colors stay colors instead of fading to grey.
+- The Start menu shows the four newest open tasks and no longer deletes the oldest one when a fifth is added.
 - The Start menu rises further, starts moving at once and lands softly, in about a quarter less time and without slow or uneven frames.
 - The glass behind the Start menu is prepared while the Windows key is still down, so the menu starts moving sooner. The first opening after starting the app is quicker too.
 
 ### Fixed
+- The Windows taskbar no longer comes back over the dock after Explorer restarts, for example when icons are changed.
+- The hidden-icons popup stays above its arrow when a tray app closes while it is open.
+- PowerShell and other apps started from the dock or Start menu no longer open in Zero Aura's own folder.
+- Closing the Start menu with Alt+F4 no longer makes the next opening fail.
+- The Focus Timer's tab bar stayed dark on a light widget and could not be read.
 - Pressing the Windows key or the dock's Start button quickly several times ignored some presses. Every press now counts, and one during the animation turns it around.
 - Text in the Start menu could look soft, most of all right after pressing a Recent Activity card. It now sits on whole pixels and stays sharp.
 

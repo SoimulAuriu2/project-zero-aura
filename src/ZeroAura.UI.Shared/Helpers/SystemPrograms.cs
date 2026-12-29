@@ -11,9 +11,24 @@ public static class SystemPrograms
         string resolved = Resolve(target);
         var info = new ProcessStartInfo(resolved, args ?? string.Empty) { UseShellExecute = true };
         // Names we cannot resolve (App Paths, PATH) are still looked up by Windows, starting in this folder.
-        if (IsBareName(resolved)) info.WorkingDirectory = Environment.SystemDirectory;
+        info.WorkingDirectory = IsBareName(resolved) ? Environment.SystemDirectory : StartFolder(resolved);
         return info;
     }
+
+    /// <summary>A program's own folder, like Explorer does; Windows tools, shortcuts and links start in the user's folder. Never ours.</summary>
+    private static string StartFolder(string path)
+    {
+        string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        if (!IsFile(path) || path.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase)) return home;
+        string folder = Path.GetDirectoryName(Path.GetFullPath(path)) ?? home;
+        return IsPartOfWindows(folder) || folder.EndsWith(@"\Microsoft\WindowsApps", StringComparison.OrdinalIgnoreCase) ? home : folder;
+    }
+
+    /// <summary>Links like "ms-settings:" are not paths; asking Windows about them logs an error on .NET Framework.</summary>
+    public static bool IsFile(string path) => Path.GetInvalidPathChars().All(c => path.IndexOf(c) < 0) && Path.IsPathRooted(path) && File.Exists(path);
+
+    public static bool IsPartOfWindows(string path) =>
+        path.StartsWith(Environment.GetFolderPath(Environment.SpecialFolder.Windows), StringComparison.OrdinalIgnoreCase);
 
     public static string Resolve(string target)
     {

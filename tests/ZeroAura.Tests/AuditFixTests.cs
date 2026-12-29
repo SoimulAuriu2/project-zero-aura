@@ -352,6 +352,13 @@ public sealed class AuditFixTests : IDisposable
     public void OtherTargets_AreNotChanged_AndUnknownNamesNeverStartInTheWorkingDirectory()
     {
         foreach (string target in new[] { "ms-settings:", @"C:\Apps\a.exe" }) Assert.Equal(target, SystemPrograms.StartInfo(target).FileName);
+        string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        foreach (string target in new[] { "powershell.exe", "wt.exe", @"shell:AppsFolder\x!App", @"C:\Apps\a.lnk" })
+            if (SystemPrograms.Resolve(target) != "wt.exe") Assert.Equal(home, SystemPrograms.StartInfo(target).WorkingDirectory);
+        string own = typeof(AuditFixTests).Assembly.Location;
+        Assert.Equal(Path.GetDirectoryName(own), SystemPrograms.StartInfo(own).WorkingDirectory);
+        Assert.EndsWith("cmd.exe", StartMenuAppCatalog.ProgramPath(@"shell:AppsFolder\{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\cmd.exe"), StringComparison.OrdinalIgnoreCase);
+        Assert.Null(StartMenuAppCatalog.ProgramPath("ms-settings:display"));
         var unknown = SystemPrograms.StartInfo("pz-not-real.exe", "/x");
         Assert.Equal(("pz-not-real.exe", "/x", Environment.SystemDirectory), (unknown.FileName, unknown.Arguments, unknown.WorkingDirectory));
     }

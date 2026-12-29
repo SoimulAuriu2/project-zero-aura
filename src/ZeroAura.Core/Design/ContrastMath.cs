@@ -133,19 +133,28 @@ public static class ContrastMath
         return poor * 4 > behind.Count && otherSum > sum;
     }
 
-    /// <summary>Moves a color toward the ink only as far as it needs to stand out from what is behind it.</summary>
+    /// <summary>Darkens or lightens a color, whichever way the ink goes, only until it stands out. It keeps its hue, so it still looks like a color.</summary>
     public static AuraRgb StandOut(AuraRgb color, AuraRgb ink, AuraRgb behind, double ratio)
     {
         double back = RelativeLuminance(behind);
-        for (double share = 0.0; share < 1.0; share += 0.05)
+        if (ContrastRatio(RelativeLuminance(color), back) >= ratio) return color;
+        double max = Math.Max(color.R, Math.Max(color.G, color.B)) / 255.0, min = Math.Min(color.R, Math.Min(color.G, color.B)) / 255.0;
+        double middle = (max + min) / 2, spread = max - min;
+        double vivid = spread <= 0 ? 0 : spread / (1 - Math.Abs(2 * middle - 1));
+        // A pale silver would turn into plain grey, so its slight tint gets stronger.
+        vivid = Math.Max(vivid, Math.Min(0.45, vivid * 3));
+        double end = RelativeLuminance(ink) < back ? 0.0 : 1.0;
+        for (double share = 0.05; share < 1.0; share += 0.05)
         {
-            AuraRgb mixed = Over(color, new AuraRgb((byte)Math.Round(share * 255), ink.R, ink.G, ink.B));
-            if (ContrastRatio(RelativeLuminance(mixed), back) >= ratio) return mixed;
+            double light = middle + (end - middle) * share, reach = (1 - Math.Abs(2 * light - 1)) * vivid;
+            byte Channel(byte c) => (byte)Math.Round(255 * Math.Max(0, Math.Min(1, light + (spread <= 0 ? 0 : ((c / 255.0 - middle) / spread) * reach))));
+            var moved = new AuraRgb(255, Channel(color.R), Channel(color.G), Channel(color.B));
+            if (ContrastRatio(RelativeLuminance(moved), back) >= ratio) return moved;
         }
         return ink;
     }
 
-    private static AuraRgb Over(AuraRgb below, AuraRgb above)
+    public static AuraRgb Over(AuraRgb below, AuraRgb above)
     {
         double a = above.A / 255.0;
         byte Mix(byte b, byte t) => (byte)Math.Round(b + (t - b) * a);

@@ -67,6 +67,7 @@ public sealed class DailyComfortTests
 
         var grey = ContrastMath.StandOut(new AuraRgb(255, 0xB5, 0xBD, 0xC9), dark, new AuraRgb(255, 150, 225, 230), 3.0);
         Assert.True(ContrastMath.RelativeLuminance(grey) < 0.25);
+        Assert.True(grey.B - grey.R > 20); // still a color, not plain grey
         var fine = ContrastMath.StandOut(light, light, new AuraRgb(255, 20, 26, 38), 3.0);
         Assert.Equal((light.R, light.G, light.B), (fine.R, fine.G, fine.B));
     }
@@ -109,6 +110,80 @@ public sealed class DailyComfortTests
         {
             Assert.Equal(AuraDesktopWidgetWindow.GetPosition(fresh, kind), AuraDesktopWidgetWindow.GetPosition(old, kind));
         }
+    }
+
+    [Fact]
+    public void DailyWidgets_AreSaved_AndOffInOldFiles()
+    {
+        var cfg = new AuraWidgetConfig();
+        cfg.SetShown("Tasks", true);
+        cfg.SetPlace("Tasks", 5, 6);
+        var saved = Read<AuraWidgetConfig>(Write(cfg)).Clone();
+        Assert.True(saved.IsShown("Tasks"));
+        Assert.Equal((5, 6), AuraDesktopWidgetWindow.GetPosition(saved, AuraDesktopWidgetWindow.WidgetKind.Tasks));
+        saved.SetPlace("Tasks", 9, 9);
+        Assert.Equal((5, 6), cfg.GetPlace("Tasks"));
+
+        var old = Read<AuraWidgetConfig>("{\"enabled\":true}");
+        foreach (string kind in AuraWidgetConfig.MoreKinds.Keys)
+        {
+            Assert.False(old.IsShown(kind));
+            Assert.Equal(AuraWidgetConfig.MoreKinds[kind], old.GetPlace(kind));
+            Assert.True(Enum.IsDefined(typeof(AuraDesktopWidgetWindow.WidgetKind), kind));
+        }
+    }
+
+    [Fact]
+    public void Widgets_NeverStayOnTopOfEachOther()
+    {
+        var screens = new[] { new System.Windows.Rect(0, 0, 1536, 864) };
+        // Storage was dropped on the calendar.
+        var cfg = new AuraWidgetConfig { ShowClock = false, ShowSystemStats = false, ShowCalendar = true, CalendarX = 912, CalendarY = 37, ShowStorage = true, StorageX = 1063, StorageY = 43 };
+        Assert.True(AuraDesktopWidgetWindow.SeparateFaces(cfg, k => k == AuraDesktopWidgetWindow.WidgetKind.Storage, screens));
+        Assert.Equal((912, 37), (cfg.CalendarX, cfg.CalendarY));
+        var faces = AuraDesktopWidgetWindow.ShownFaces(cfg).Select(f => f.Face).ToList();
+        Assert.False(faces[0].IntersectsWith(faces[1]));
+        Assert.All(faces, f => Assert.True(screens[0].Contains(f)));
+        Assert.False(AuraDesktopWidgetWindow.SeparateFaces(cfg, _ => false, screens)); // settled: nothing moves again
+
+        cfg.StorageX = 1000;
+        cfg.LockedWidgets = new List<string> { "Calendar", "Storage" };
+        Assert.False(AuraDesktopWidgetWindow.SeparateFaces(cfg, _ => true, screens));
+    }
+
+    [Fact]
+    public void DailyMath_GetsDatesAndSkyRight()
+    {
+        var utc = new DateTime(2026, 1, 15, 20, 5, 0, DateTimeKind.Utc);
+        var city = DailyMath.DescribeCity(utc, TimeZoneInfo.FindSystemTimeZoneById("Tokyo Standard Time"), TimeZoneInfo.Utc);
+        Assert.Equal(("05:05", "+9 h, tomorrow", false), city);
+        foreach (var (_, zone) in DailyMath.Cities) Assert.NotNull(TimeZoneInfo.FindSystemTimeZoneById(zone));
+
+        var newYear = DailyMath.DescribeCountdown(new DateTime(2026, 12, 31), null, null, null);
+        Assert.Equal(("New Year 2027", "1", "day to go"), (newYear.Name, newYear.Number, newYear.Unit));
+        var trip = DailyMath.DescribeCountdown(new DateTime(2026, 5, 6), "Trip", "2026-05-06", "2026-05-01");
+        Assert.Equal(("Today", 1.0), (trip.Number, trip.Share));
+        Assert.Equal("days ago", DailyMath.DescribeCountdown(new DateTime(2026, 5, 9), "Trip", "2026-05-06", "2026-05-01").Unit);
+
+        var days = new List<string> { "2026-03-01", "2026-02-28", "2026-02-26" };
+        Assert.Equal(2, DailyMath.Streak(days, new DateTime(2026, 3, 1)));
+        Assert.Equal(2, DailyMath.Streak(days, new DateTime(2026, 3, 2))); // not ticked yet today
+        Assert.Equal(0, DailyMath.Streak(days, new DateTime(2026, 3, 3)));
+
+        var oslo = DailyMath.SunTimes(new DateTime(2026, 6, 21), 59.91, 10.75, out _)!.Value; // published: 01:54 and 20:44 UTC
+        Assert.InRange(oslo.Rise, new DateTime(2026, 6, 21, 1, 49, 0), new DateTime(2026, 6, 21, 1, 59, 0));
+        Assert.InRange(oslo.Set, new DateTime(2026, 6, 21, 20, 39, 0), new DateTime(2026, 6, 21, 20, 49, 0));
+        Assert.Null(DailyMath.SunTimes(new DateTime(2026, 6, 21), 78, 15, out bool up));
+        Assert.True(up);
+        Assert.Null(DailyMath.SunTimes(new DateTime(2026, 12, 21), 78, 15, out up));
+        Assert.False(up);
+
+        Assert.InRange(DailyMath.MoonPhase(new DateTime(2026, 1, 3, 10, 3, 0, DateTimeKind.Utc)), 0.47, 0.53);
+        Assert.Equal("New moon", DailyMath.MoonName(DailyMath.MoonPhase(new DateTime(2026, 8, 12, 17, 37, 0, DateTimeKind.Utc))));
+
+        Assert.Equal((0, 4), DailyMath.BreathAt(0));
+        Assert.Equal((2, 1), DailyMath.BreathAt(13));
+        Assert.Null(DailyMath.BreathAt(56));
     }
 
     [Fact]

@@ -42,7 +42,7 @@ ZERO AURA takes a cleaner approach. It runs as a lightweight per-user desktop co
 | :--- | :--- |
 | **[Project Zero (Zero Builder)](https://github.com/SoimulAuriu2/project-zero)** | Builds clean, bootable Windows 11 x64 ISOs from official Microsoft media without the ADK, with a native WinPE installer and first-boot setup. |
 | **[Project Zero Control](https://github.com/SoimulAuriu2/project-zero-control)** | Portable post-install companion for SHA-256 in-place updates, update-safe icon syncing/tinting, reversible system tweaks, and Winget starter apps. |
-| **[ZERO AURA](https://github.com/SoimulAuriu2/project-zero-aura)** | Optional, per-user desktop companion with zero `explorer.exe` DLL injection, adding a frosted Floating Dock, optional Custom Start Menu, 12 widgets, and snapshot rollback. |
+| **[ZERO AURA](https://github.com/SoimulAuriu2/project-zero-aura)** | Optional, per-user desktop companion with zero `explorer.exe` DLL injection, adding a frosted Floating Dock, optional Custom Start Menu, 18 widgets, and snapshot rollback. |
 
 ---
 
@@ -55,9 +55,9 @@ ZERO AURA takes a cleaner approach. It runs as a lightweight per-user desktop co
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/widgets-showcase.png" alt="12 Desktop Widgets and Floating Dock" width="880" />
+  <img src="docs/screenshots/widgets-showcase.png" alt="18 Desktop Widgets and Floating Dock" width="880" />
   <br />
-  <sub>All 12 widgets (Analog Clock, stacked Digital Clock, Battery Pill, CPU/GPU/RAM System Stats, Calendar, Focus Timer, Now Playing, Quick Notes, Weather, Storage, Network, and Time Progress) with the Floating Dock.</sub>
+  <sub>All 18 widgets (Analog Clock, stacked Digital Clock, Battery Pill, CPU/GPU/RAM System Stats, Calendar, Focus Timer, Now Playing, Quick Notes, Weather, Storage, Network, Time Progress, To-do, World Clock, Countdown, Habits, Sun & Moon, and Breathe) with the Floating Dock.</sub>
 </p>
 
 <p align="center">
@@ -106,9 +106,9 @@ ZERO AURA takes a cleaner approach. It runs as a lightweight per-user desktop co
 | Area | What it includes |
 | :--- | :--- |
 | **Themes & Appearance** | **Aura Dark**, **Aura Light**, and **Aura Lavender**, custom accent colors, typography choices, **5 mouse cursor packs** (including **W11 Concept Dark & Light** by Jepri Creations with animated `.ani` roles, Aura Dark/Light, and Windows Default), and reduced-motion / reduced-transparency accessibility controls. |
-| **Floating Dock & Start Menu** | Pure anti-aliased WPF translucent glass capsule replacing the native Windows taskbar cleanly (automatically restored on disable, close, quit, session ending, or crash). Includes unified Windows 11 Start logo, **optional frosted-glass Custom Start Menu** (live search, pinned apps, virtualized app list, quick folders, power menu; native `Win` key stays intact), live Windows **Pin to taskbar** sync (`.lnk` + Store/UWP), grouped running apps with bounded icon caching, ~60ms `SetWinEventHook` refresh, exact native **Windows 11 system tray overflow** integration, Quick Settings (`Win+A`), and Notifications (`Win+N`). |
-| **12 Desktop Widgets** | **Storage**, **Network Speed**, **Time Progress**, **Analog Clock**, **Digital Clock** (Serpantinum stacked `HH`/`mm` with bold date pill), **System Stats** (CPU, GPU 3D via native PDH, RAM, sparkline), **Calendar**, **Battery Pill** (smart throttled liquid wave), **Focus Timer** (Timer, Stopwatch, Pomodoro), **Now Playing** (Serpantinum-inspired card with album art, timeline bar, and live Windows 11 Global SMTC via `combase.dll`), **Quick Notes** (local only), and **Weather** (Open-Meteo, no API key, 20-minute cache, right-click city picker). |
-| **0-100% Glass Opacity** | Custom slider and exact keyboard `%` input (`Enter` to apply, `Up`/`Down` arrows `±1%`, `Shift+Up/Down` `±5%`). Setting **`0%`** removes the dark card background, border, and shadow so widgets float cleanly right over your wallpaper. |
+| **Floating Dock & Start Menu** | Pure anti-aliased WPF translucent glass capsule replacing the native Windows taskbar cleanly (automatically restored on disable, close, quit, session ending, or crash). Includes unified Windows 11 Start logo, **optional frosted-glass Custom Start Menu** (live search, `Ctrl+Shift+Enter` or right-click to run as administrator, pinned apps, virtualized app list, quick folders, power menu; native `Win` key stays intact), live Windows **Pin to taskbar** sync (`.lnk` + Store/UWP), grouped running apps with bounded icon caching, ~60ms `SetWinEventHook` refresh, exact native **Windows 11 system tray overflow** integration, Quick Settings (`Win+A`), and Notifications (`Win+N`). |
+| **18 Desktop Widgets** | **To-do** (one list with the Start menu), **World Clock**, **Countdown**, **Habits** (7 days and streaks), **Sun & Moon** (daylight arc and moon phase, worked out on your PC), **Breathe** (a guided one-minute break), **Storage**, **Network Speed**, **Time Progress**, **Analog Clock**, **Digital Clock** (Serpantinum stacked `HH`/`mm` with bold date pill), **System Stats** (CPU, GPU 3D via native PDH, RAM, sparkline), **Calendar**, **Battery Pill** (smart throttled liquid wave), **Focus Timer** (Timer, Stopwatch, Pomodoro), **Now Playing** (Serpantinum-inspired card with album art, timeline bar, and live Windows 11 Global SMTC via `combase.dll`), **Quick Notes** (local only), and **Weather** (Open-Meteo, no API key, 20-minute cache, right-click city picker). |
+| **0-100% Glass Opacity** | Custom slider and exact keyboard `%` input (`Enter` to apply, `Up`/`Down` arrows `±1%`, `Shift+Up/Down` `±5%`). Setting **`0%`** gives the clearest look: only as much light glass as your wallpaper needs to keep the text readable. |
 | **Gaming & Daily Driver** | Desktop-only widgets pinned to `HWND_BOTTOM` with zero-idle occlusion sleep/wake. Exclusive and borderless-fullscreen game detection hides the Dock and pauses widgets automatically. Minimizes to system tray on close, supports silent `--tray` startup at login, and saves all preferences immediately. |
 | **Shareable Presets** | Export and import `.aurapreset` workspace bundles containing theme, wallpaper, transition, icons, tint, cursors, sounds, taskbar layout, font, and widget positions. Validated strictly with zero script execution. |
 | **Wallpapers & Transitions** | 16 curated 4K (`3840x2160`), laptop, lock-screen, and thumbnail wallpapers with behind-desktop-icons reveal animations (`Grow`, `Wipe`, `Wave`, `Center`, `Outer`, `Fade`). |
@@ -179,7 +179,7 @@ Requirements:
 # Restore and build all 10 projects in Release mode
 dotnet build "ZeroAura.sln" -c Release
 
-# Run the full xUnit test suite (211 tests)
+# Run the full xUnit test suite (214 tests)
 dotnet test "tests\ZeroAura.Tests\ZeroAura.Tests.csproj" -c Release --no-build
 ```
 
@@ -202,7 +202,7 @@ zero-aura/
 │   ├── ZeroAura.UI.Shared/      # Shared styles, spring physics, Dock, Widgets, SMTC, GPU, Weather, Pin watcher
 │   ├── ZeroAura.Personalization/# .NET 4.7.2 WPF Personalization Center & tray daemon
 │   └── ZeroAura.FirstRun/       # .NET 4.7.2 WPF First-Run Setup Wizard
-├── tests/ZeroAura.Tests/        # xUnit test suite (211 tests)
+├── tests/ZeroAura.Tests/        # xUnit test suite (214 tests)
 ├── tools/ZeroAura.AssetGen/     # Asset generation tooling
 ├── LICENSE                      # GNU General Public License v3.0
 └── SECURITY.md                  # Security design & vulnerability reporting

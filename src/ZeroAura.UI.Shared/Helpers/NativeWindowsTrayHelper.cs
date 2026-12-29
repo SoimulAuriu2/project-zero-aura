@@ -120,6 +120,12 @@ public static class NativeWindowsTrayHelper
     [DllImport("user32.dll")]
     private static extern int SetWindowRgn(IntPtr hWnd, IntPtr hRgn, [MarshalAs(UnmanagedType.Bool)] bool bRedraw);
 
+    [DllImport("user32.dll")]
+    private static extern int GetWindowRgnBox(IntPtr hWnd, out NativeRect lprc);
+
+    /// <summary>True while the window is cut down to nothing (NULLREGION).</summary>
+    public static bool IsClipped(IntPtr hwnd) => GetWindowRgnBox(hwnd, out _) == 1;
+
     [DllImport("gdi32.dll")]
     private static extern IntPtr CreateRectRgn(int nLeftRect, int nTopRect, int nRightRect, int nBottomRect);
 
@@ -455,7 +461,7 @@ public static class NativeWindowsTrayHelper
         }
     };
 
-    private static void PositionOverflowAboveChevron(IntPtr ov, Point chevronCenterPx, int dockTopPx)
+    public static void PositionOverflowAboveChevron(IntPtr ov, Point chevronCenterPx, int dockTopPx)
     {
         try
         {
@@ -487,6 +493,7 @@ public static class NativeWindowsTrayHelper
             x = Math.Max(minX, Math.Min(Math.Max(minX, maxRight - w), x));
             y = Math.Max(minY, Math.Min(Math.Max(minY, maxBottom - h), y));
 
+            if (x == rc.Left && y == rc.Top) return; // Moving it reports a move, which leads back here.
             SetWindowPos(ov, HwndTopmost, x, y, 0, 0, SwpNoSize | SwpNoActivate);
         }
         catch { }

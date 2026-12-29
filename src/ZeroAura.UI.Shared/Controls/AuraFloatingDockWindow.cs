@@ -230,6 +230,7 @@ public sealed partial class AuraFloatingDockWindow : Window
     private bool _trayOverflowOpen;
     private bool _trayWasOpenOnMouseDown;
     private IntPtr _shellTrayHwnd;
+    private IntPtr _overflowHwnd;
     private readonly TranslateTransform _entranceShift = new(0, 24);
     private readonly DispatcherTimer _refreshTimer;
     private readonly DispatcherTimer _fastEventDebounce;
@@ -584,6 +585,7 @@ public sealed partial class AuraFloatingDockWindow : Window
     private void InstallWinEventHooks()
     {
         if (_winEventHooks.Count > 0) return;
+        _shellTrayHwnd = FindWindowW("Shell_TrayWnd", null);
         _winEventProc = OnWinEvent;
         uint flags = WineventOutOfContext | WineventSkipOwnProcess;
         TryAddHook(EventSystemForeground, EventSystemForeground, flags);
@@ -613,6 +615,11 @@ public sealed partial class AuraFloatingDockWindow : Window
     {
         if (_trayOverflowOpen == isOpen) return;
         _trayOverflowOpen = isOpen;
+        if (isOpen)
+        {
+            _overflowHwnd = NativeWindowsTrayHelper.FindOverflowWindow();
+            PlaceTrayOverflow();
+        }
 
         double targetAngle = isOpen ? 180.0 : 0.0;
         if (AuraMotion.ShouldReduceMotion)
@@ -635,7 +642,13 @@ public sealed partial class AuraFloatingDockWindow : Window
         else _nativeTrayWatchTimer.Stop();
     }
 
-    private void OpenNativeWindowsTrayOverflow(bool wasAlreadyOpen)
+    private void PlaceTrayOverflow()
+    {
+        var (chevron, dockTop) = TrayAnchor();
+        NativeWindowsTrayHelper.PositionOverflowAboveChevron(_overflowHwnd, chevron, dockTop);
+    }
+
+    private (Point Chevron, int DockTop) TrayAnchor()
     {
         Point chevronCenterPx = new(SystemParameters.PrimaryScreenWidth * 0.5, SystemParameters.PrimaryScreenHeight - 40);
         int dockTopPx = (int)Math.Round(SystemParameters.PrimaryScreenHeight - 72);
@@ -651,7 +664,12 @@ public sealed partial class AuraFloatingDockWindow : Window
             }
         }
         catch { }
+        return (chevronCenterPx, dockTopPx);
+    }
 
+    private void OpenNativeWindowsTrayOverflow(bool wasAlreadyOpen)
+    {
+        var (chevronCenterPx, dockTopPx) = TrayAnchor();
         _ = NativeWindowsTrayHelper.ToggleOverflowAsync(
             chevronCenterPx,
             dockTopPx,
@@ -675,6 +693,10 @@ public sealed partial class AuraFloatingDockWindow : Window
         {
             // Very frequent while anything moves; only windows that can cover the dock matter.
             if (_appWindows.Contains(hwnd)) CheckCoveredSoon();
+            // Explorer drops the clip when it lays its taskbar out again, without showing the window anew.
+            else if (hwnd == _shellTrayHwnd && OwnsNativeTaskbar && !_nativeTrayGuard && !NativeWindowsTrayHelper.IsClipped(hwnd)) EnforceNativeTaskbarHidden();
+            // Explorer moves its flyout back to its own corner whenever a tray icon comes or goes.
+            else if (hwnd == _overflowHwnd && _trayOverflowOpen) PlaceTrayOverflow();
             return;
         }
 

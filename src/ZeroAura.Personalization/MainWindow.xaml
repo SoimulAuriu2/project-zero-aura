@@ -1245,6 +1245,48 @@
                                                     <CheckBox Style="{StaticResource AuraToggleSwitchStyle}" IsChecked="{Binding WidgetShowProgress}" Content="Added" FontSize="11.5" />
                                                 </StackPanel>
                                             </Border>
+                                            <Border Background="{DynamicResource AuraElevatedBrush}" BorderBrush="{DynamicResource AuraBorderHairlineBrush}" BorderThickness="1" CornerRadius="10" Padding="12" Margin="0,0,6,4">
+                                                <StackPanel>
+                                                    <TextBlock Text="To-do" FontWeight="SemiBold" FontSize="12.5" />
+                                                    <TextBlock Text="Shared with Start menu" Style="{StaticResource AuraCaptionTextStyle}" Margin="0,1,0,8" />
+                                                    <CheckBox Style="{StaticResource AuraToggleSwitchStyle}" IsChecked="{Binding WidgetShowTasks}" Content="Added" FontSize="11.5" />
+                                                </StackPanel>
+                                            </Border>
+                                            <Border Background="{DynamicResource AuraElevatedBrush}" BorderBrush="{DynamicResource AuraBorderHairlineBrush}" BorderThickness="1" CornerRadius="10" Padding="12" Margin="3,0,3,4">
+                                                <StackPanel>
+                                                    <TextBlock Text="Habits" FontWeight="SemiBold" FontSize="12.5" />
+                                                    <TextBlock Text="Tick off 7 days" Style="{StaticResource AuraCaptionTextStyle}" Margin="0,1,0,8" />
+                                                    <CheckBox Style="{StaticResource AuraToggleSwitchStyle}" IsChecked="{Binding WidgetShowHabits}" Content="Added" FontSize="11.5" />
+                                                </StackPanel>
+                                            </Border>
+                                            <Border Background="{DynamicResource AuraElevatedBrush}" BorderBrush="{DynamicResource AuraBorderHairlineBrush}" BorderThickness="1" CornerRadius="10" Padding="12" Margin="6,0,0,4">
+                                                <StackPanel>
+                                                    <TextBlock Text="Countdown" FontWeight="SemiBold" FontSize="12.5" />
+                                                    <TextBlock Text="Days to your event" Style="{StaticResource AuraCaptionTextStyle}" Margin="0,1,0,8" />
+                                                    <CheckBox Style="{StaticResource AuraToggleSwitchStyle}" IsChecked="{Binding WidgetShowCountdown}" Content="Added" FontSize="11.5" />
+                                                </StackPanel>
+                                            </Border>
+                                            <Border Background="{DynamicResource AuraElevatedBrush}" BorderBrush="{DynamicResource AuraBorderHairlineBrush}" BorderThickness="1" CornerRadius="10" Padding="12" Margin="0,0,6,4">
+                                                <StackPanel>
+                                                    <TextBlock Text="World Clock" FontWeight="SemiBold" FontSize="12.5" />
+                                                    <TextBlock Text="Three cities" Style="{StaticResource AuraCaptionTextStyle}" Margin="0,1,0,8" />
+                                                    <CheckBox Style="{StaticResource AuraToggleSwitchStyle}" IsChecked="{Binding WidgetShowWorldClock}" Content="Added" FontSize="11.5" />
+                                                </StackPanel>
+                                            </Border>
+                                            <Border Background="{DynamicResource AuraElevatedBrush}" BorderBrush="{DynamicResource AuraBorderHairlineBrush}" BorderThickness="1" CornerRadius="10" Padding="12" Margin="3,0,3,4">
+                                                <StackPanel>
+                                                    <TextBlock Text="Sun &amp; Moon" FontWeight="SemiBold" FontSize="12.5" />
+                                                    <TextBlock Text="Daylight and phase" Style="{StaticResource AuraCaptionTextStyle}" Margin="0,1,0,8" />
+                                                    <CheckBox Style="{StaticResource AuraToggleSwitchStyle}" IsChecked="{Binding WidgetShowSunMoon}" Content="Added" FontSize="11.5" />
+                                                </StackPanel>
+                                            </Border>
+                                            <Border Background="{DynamicResource AuraElevatedBrush}" BorderBrush="{DynamicResource AuraBorderHairlineBrush}" BorderThickness="1" CornerRadius="10" Padding="12" Margin="6,0,0,4">
+                                                <StackPanel>
+                                                    <TextBlock Text="Breathe" FontWeight="SemiBold" FontSize="12.5" />
+                                                    <TextBlock Text="One-minute calm break" Style="{StaticResource AuraCaptionTextStyle}" Margin="0,1,0,8" />
+                                                    <CheckBox Style="{StaticResource AuraToggleSwitchStyle}" IsChecked="{Binding WidgetShowBreathe}" Content="Added" FontSize="11.5" />
+                                                </StackPanel>
+                                            </Border>
                                         </UniformGrid>
                                         <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,6,0,0">
                                             <TextBlock Text="Glass opacity" FontSize="12.5" Foreground="{DynamicResource AuraInkSecondaryBrush}" VerticalAlignment="Center" Margin="0,0,12,0" />

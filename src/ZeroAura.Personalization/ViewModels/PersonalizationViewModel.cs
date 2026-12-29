@@ -1583,6 +1583,22 @@ public sealed class PersonalizationViewModel : ObservableObject
         }
     }
 
+    public bool WidgetShowTasks { get => _widgetConfig.IsShown("Tasks"); set => ShowMoreWidget("Tasks", value); }
+    public bool WidgetShowWorldClock { get => _widgetConfig.IsShown("WorldClock"); set => ShowMoreWidget("WorldClock", value); }
+    public bool WidgetShowCountdown { get => _widgetConfig.IsShown("Countdown"); set => ShowMoreWidget("Countdown", value); }
+    public bool WidgetShowHabits { get => _widgetConfig.IsShown("Habits"); set => ShowMoreWidget("Habits", value); }
+    public bool WidgetShowSunMoon { get => _widgetConfig.IsShown("SunMoon"); set => ShowMoreWidget("SunMoon", value); }
+    public bool WidgetShowBreathe { get => _widgetConfig.IsShown("Breathe"); set => ShowMoreWidget("Breathe", value); }
+
+    private void ShowMoreWidget(string kind, bool shown)
+    {
+        if (_widgetConfig.IsShown(kind) == shown) return;
+        _widgetConfig.SetShown(kind, shown);
+        OnPropertyChanged("WidgetShow" + kind);
+        WidgetsChanged?.Invoke(_widgetConfig);
+        PersistPrefs();
+    }
+
     public void NotifyWidgetVisibilityChanged()
     {
         OnPropertyChanged(nameof(WidgetStatusText));
@@ -1605,6 +1621,7 @@ public sealed class PersonalizationViewModel : ObservableObject
             case ZeroAura.UI.Shared.Controls.AuraDesktopWidgetWindow.WidgetKind.Storage: WidgetShowStorage = false; break;
             case ZeroAura.UI.Shared.Controls.AuraDesktopWidgetWindow.WidgetKind.Network: WidgetShowNetwork = false; break;
             case ZeroAura.UI.Shared.Controls.AuraDesktopWidgetWindow.WidgetKind.Progress: WidgetShowProgress = false; break;
+            default: ShowMoreWidget(kind.ToString(), false); break;
         }
     }
 
@@ -1628,6 +1645,7 @@ public sealed class PersonalizationViewModel : ObservableObject
             case "Storage": WidgetShowStorage = enableFirst || !WidgetShowStorage; break;
             case "Network": WidgetShowNetwork = enableFirst || !WidgetShowNetwork; break;
             case "Progress": WidgetShowProgress = enableFirst || !WidgetShowProgress; break;
+            default: if (AuraWidgetConfig.MoreKinds.ContainsKey(key!)) ShowMoreWidget(key!, enableFirst || !_widgetConfig.IsShown(key!)); break;
         }
         if (enableFirst) WidgetsEnabled = true;
     }
@@ -1728,33 +1746,9 @@ public sealed class PersonalizationViewModel : ObservableObject
     public AuraWidgetConfig WidgetConfig => _widgetConfig;
     public void UpdateWidgetPosition(ZeroAura.UI.Shared.Controls.AuraDesktopWidgetWindow.WidgetKind kind, double x, double y)
     {
-        switch (kind)
-        {
-            case ZeroAura.UI.Shared.Controls.AuraDesktopWidgetWindow.WidgetKind.AnalogClock:
-                _widgetConfig.AnalogClockX = x; _widgetConfig.AnalogClockY = y; break;
-            case ZeroAura.UI.Shared.Controls.AuraDesktopWidgetWindow.WidgetKind.DigitalClock:
-                _widgetConfig.ClockX = x; _widgetConfig.ClockY = y; break;
-            case ZeroAura.UI.Shared.Controls.AuraDesktopWidgetWindow.WidgetKind.SystemStats:
-                _widgetConfig.StatsX = x; _widgetConfig.StatsY = y; break;
-            case ZeroAura.UI.Shared.Controls.AuraDesktopWidgetWindow.WidgetKind.Calendar:
-                _widgetConfig.CalendarX = x; _widgetConfig.CalendarY = y; break;
-            case ZeroAura.UI.Shared.Controls.AuraDesktopWidgetWindow.WidgetKind.Battery:
-                _widgetConfig.BatteryX = x; _widgetConfig.BatteryY = y; break;
-            case ZeroAura.UI.Shared.Controls.AuraDesktopWidgetWindow.WidgetKind.FocusTimer:
-                _widgetConfig.FocusTimerX = x; _widgetConfig.FocusTimerY = y; break;
-            case ZeroAura.UI.Shared.Controls.AuraDesktopWidgetWindow.WidgetKind.QuickNotes:
-                _widgetConfig.NotesX = x; _widgetConfig.NotesY = y; break;
-            case ZeroAura.UI.Shared.Controls.AuraDesktopWidgetWindow.WidgetKind.MediaPlayer:
-                _widgetConfig.MediaPlayerX = x; _widgetConfig.MediaPlayerY = y; break;
-            case ZeroAura.UI.Shared.Controls.AuraDesktopWidgetWindow.WidgetKind.Weather:
-                _widgetConfig.WeatherX = x; _widgetConfig.WeatherY = y; break;
-            case ZeroAura.UI.Shared.Controls.AuraDesktopWidgetWindow.WidgetKind.Storage:
-                _widgetConfig.StorageX = x; _widgetConfig.StorageY = y; break;
-            case ZeroAura.UI.Shared.Controls.AuraDesktopWidgetWindow.WidgetKind.Network:
-                _widgetConfig.NetworkX = x; _widgetConfig.NetworkY = y; break;
-            case ZeroAura.UI.Shared.Controls.AuraDesktopWidgetWindow.WidgetKind.Progress:
-                _widgetConfig.ProgressX = x; _widgetConfig.ProgressY = y; break;
-        }
+        ZeroAura.UI.Shared.Controls.AuraDesktopWidgetWindow.SetPosition(_widgetConfig, kind, x, y);
+        // Dropped on top of another widget: it goes to the closest free place instead.
+        if (ZeroAura.UI.Shared.Controls.AuraDesktopWidgetWindow.SeparateFaces(_widgetConfig, k => k == kind)) WidgetsChanged?.Invoke(_widgetConfig);
         PersistPrefs();
     }
 
@@ -2298,6 +2292,7 @@ public sealed class PersonalizationViewModel : ObservableObject
         _widgetConfig.StorageX = 916; _widgetConfig.StorageY = 48;
         _widgetConfig.NetworkX = 916; _widgetConfig.NetworkY = 238;
         _widgetConfig.ProgressX = 916; _widgetConfig.ProgressY = 376;
+        foreach (var more in AuraWidgetConfig.MoreKinds) _widgetConfig.SetPlace(more.Key, more.Value.X, more.Value.Y);
         WidgetsChanged?.Invoke(_widgetConfig);
         PersistPrefs();
         ShowToast("Widget positions reset.", false);
@@ -2808,6 +2803,7 @@ public sealed class PersonalizationViewModel : ObservableObject
         OnPropertyChanged(nameof(WidgetShowStorage));
         OnPropertyChanged(nameof(WidgetShowNetwork));
         OnPropertyChanged(nameof(WidgetShowProgress));
+        foreach (string kind in AuraWidgetConfig.MoreKinds.Keys) OnPropertyChanged("WidgetShow" + kind);
         OnPropertyChanged(nameof(WidgetOpacity));
         OnPropertyChanged(nameof(WidgetOpacityPercentText));
         OnPropertyChanged(nameof(WidgetOpacityLabel));

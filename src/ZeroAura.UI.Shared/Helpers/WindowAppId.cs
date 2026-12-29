@@ -26,6 +26,9 @@ public static class WindowAppId
     [DllImport("shell32.dll")]
     private static extern int SHGetPropertyStoreForWindow(IntPtr hwnd, ref Guid iid, out IPropertyStore? store);
 
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+    private static extern int SHGetPropertyStoreFromParsingName(string path, IntPtr bindContext, uint flags, ref Guid iid, out IPropertyStore? store);
+
     [DllImport("ole32.dll")]
     private static extern int PropVariantClear(ref PropVariant value);
 
@@ -57,9 +60,21 @@ public static class WindowAppId
     {
         var iid = typeof(IPropertyStore).GUID;
         if (SHGetPropertyStoreForWindow(hwnd, ref iid, out var store) != 0 || store == null) return string.Empty;
+        return ReadText(store, new PropertyKey { FormatId = new Guid("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3"), PropertyId = 5 });
+    }
+
+    /// <summary>What a shortcut or an app list entry starts (System.Link.TargetParsingPath), else empty.</summary>
+    public static string LinkTarget(string path)
+    {
+        var iid = typeof(IPropertyStore).GUID;
+        if (SHGetPropertyStoreFromParsingName(path, IntPtr.Zero, 0, ref iid, out var store) != 0 || store == null) return string.Empty;
+        return ReadText(store, new PropertyKey { FormatId = new Guid("B9B4B3FC-2B51-4A42-B5D8-324146AFCF25"), PropertyId = 2 });
+    }
+
+    private static string ReadText(IPropertyStore store, PropertyKey key)
+    {
         try
         {
-            var key = new PropertyKey { FormatId = new Guid("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3"), PropertyId = 5 };
             if (store.GetValue(ref key, out PropVariant value) != 0) return string.Empty;
             try { return value.Type == VtLpwstr ? Marshal.PtrToStringUni(value.Value) ?? string.Empty : string.Empty; }
             finally { PropVariantClear(ref value); }

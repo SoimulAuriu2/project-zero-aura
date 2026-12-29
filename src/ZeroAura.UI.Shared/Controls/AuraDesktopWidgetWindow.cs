@@ -30,7 +30,7 @@ namespace ZeroAura.UI.Shared.Controls;
 /// - Event-driven occlusion sleep/wake (0% CPU when covered, instant wake on Win+D)
 /// - Tactile pointer-down press feedback and 1:1 grab-offset drag.
 /// </summary>
-public sealed class AuraDesktopWidgetWindow : Window
+public sealed partial class AuraDesktopWidgetWindow : Window
 {
     public enum WidgetKind
     {
@@ -45,7 +45,13 @@ public sealed class AuraDesktopWidgetWindow : Window
         Weather,
         Storage,
         Network,
-        Progress
+        Progress,
+        Tasks,
+        WorldClock,
+        Countdown,
+        Habits,
+        SunMoon,
+        Breathe
     }
 
     private const int GwlExStyle = -20;
@@ -276,7 +282,7 @@ public sealed class AuraDesktopWidgetWindow : Window
             if (_hwnd == IntPtr.Zero) return;
 
             long ex = GetWindowLongPtr64(_hwnd, GwlExStyle).ToInt64();
-            long add = _kind == WidgetKind.QuickNotes ? WsExToolWindow : (WsExToolWindow | WsExNoActivate);
+            long add = TakesTyping ? WsExToolWindow : (WsExToolWindow | WsExNoActivate);
             SetWindowLongPtr64(_hwnd, GwlExStyle, new IntPtr(ex | add));
 
             _hwndSource = HwndSource.FromHwnd(_hwnd);
@@ -299,7 +305,7 @@ public sealed class AuraDesktopWidgetWindow : Window
                 Marshal.StructureToPtr(wp, lParam, fDeleteOld: false);
             }
         }
-        else if (msg == WmMouseActivate && _kind != WidgetKind.QuickNotes)
+        else if (msg == WmMouseActivate && !TakesTyping)
         {
             handled = true;
             return new IntPtr(MaNoActivate);
@@ -501,6 +507,7 @@ public sealed class AuraDesktopWidgetWindow : Window
     private ContextMenu BuildWidgetContextMenu()
     {
         var menu = new ContextMenu();
+        if (_kind > WidgetKind.Progress) AddKindItems(menu);
         if (_kind == WidgetKind.Weather)
         {
             var cityItem = new MenuItem { Header = "Set city..." };
@@ -589,33 +596,41 @@ public sealed class AuraDesktopWidgetWindow : Window
 
     private void PromptWeatherCity()
     {
+        var box = new TextBox { Text = _face.WeatherCity, FontSize = 13, Padding = new Thickness(8, 5, 8, 5) };
+        if (!Ask("Weather city", ("City name (leave empty for auto location):", box))) return;
+        string city = (box.Text ?? string.Empty).Trim();
+        _face.SetWeatherCity(city, refreshNow: true);
+        _onWeatherCityChanged?.Invoke(city);
+    }
+
+    private static bool Ask(string title, params (string Label, Control Field)[] fields)
+    {
         var dlg = new Window
         {
-            Title = "Weather city",
-            Width = 320,
-            Height = 148,
+            Title = title,
+            Width = 340,
+            SizeToContent = SizeToContent.Height,
             WindowStartupLocation = WindowStartupLocation.CenterScreen,
             ResizeMode = ResizeMode.NoResize,
             Background = new SolidColorBrush(Color.FromRgb(0x18, 0x1C, 0x26)),
             Foreground = Brushes.White
         };
         var sp = new StackPanel { Margin = new Thickness(16) };
-        sp.Children.Add(new TextBlock { Text = "City name (leave empty for auto location):", FontSize = 12, Margin = new Thickness(0, 0, 0, 8), Foreground = new SolidColorBrush(Color.FromRgb(0xC6, 0xD0, 0xE0)) });
-        var tb = new TextBox { Text = _face.WeatherCity, FontSize = 13, Padding = new Thickness(8, 5, 8, 5) };
-        sp.Children.Add(tb);
-        var btnRow = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 12, 0, 0) };
+        foreach (var (label, field) in fields)
+        {
+            sp.Children.Add(new TextBlock { Text = label, FontSize = 12, Margin = new Thickness(0, 0, 0, 8), TextWrapping = TextWrapping.Wrap, Foreground = new SolidColorBrush(Color.FromRgb(0xC6, 0xD0, 0xE0)) });
+            field.Margin = new Thickness(0, 0, 0, 12);
+            sp.Children.Add(field);
+        }
+        var btnRow = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
         var ok = new Button { Content = "Save", Width = 72, Padding = new Thickness(8, 4, 8, 4), IsDefault = true };
         var cancel = new Button { Content = "Cancel", Width = 72, Padding = new Thickness(8, 4, 8, 4), Margin = new Thickness(8, 0, 0, 0), IsCancel = true };
-        ok.Click += (_, _) => { dlg.DialogResult = true; dlg.Close(); };
+        ok.Click += (_, _) => dlg.DialogResult = true;
         btnRow.Children.Add(ok); btnRow.Children.Add(cancel);
         sp.Children.Add(btnRow);
         dlg.Content = sp;
-        if (dlg.ShowDialog() == true)
-        {
-            string city = (tb.Text ?? string.Empty).Trim();
-            _face.SetWeatherCity(city, refreshNow: true);
-            _onWeatherCityChanged?.Invoke(city);
-        }
+        fields[0].Field.Loaded += (_, _) => fields[0].Field.Focus();
+        return dlg.ShowDialog() == true;
     }
 
     private static double GetCornerRadius(WidgetKind kind) => kind == WidgetKind.Battery ? 36.0 : 22.0;
@@ -634,7 +649,7 @@ public sealed class AuraDesktopWidgetWindow : Window
         WidgetKind.Storage => (cfg.StorageX, cfg.StorageY),
         WidgetKind.Network => (cfg.NetworkX, cfg.NetworkY),
         WidgetKind.Progress => (cfg.ProgressX, cfg.ProgressY),
-        _ => (48, 48)
+        _ => cfg.GetPlace(kind.ToString())
     };
 
     /// <summary>Where each switched-on widget is drawn, without the clear border around its window.</summary>
@@ -653,8 +668,15 @@ public sealed class AuraDesktopWidgetWindow : Window
             (WidgetKind.Weather, cfg.ShowWeather, 226, 122),
             (WidgetKind.Storage, cfg.ShowStorage, 286, 162),
             (WidgetKind.Network, cfg.ShowNetwork, 226, 110),
-            (WidgetKind.Progress, cfg.ShowProgress, 286, 162)
+            (WidgetKind.Progress, cfg.ShowProgress, 286, 162),
+            More(WidgetKind.Tasks, 274, 222),
+            More(WidgetKind.WorldClock, 250, 158),
+            More(WidgetKind.Countdown, 226, 122),
+            More(WidgetKind.Habits, 286, 176),
+            More(WidgetKind.SunMoon, 286, 160),
+            More(WidgetKind.Breathe, 190, 190)
         };
+        (WidgetKind, bool, double, double) More(WidgetKind kind, double w, double h) => (kind, cfg.IsShown(kind.ToString()), w, h);
         foreach (var (kind, shown, w, h) in all)
         {
             if (!shown) continue;
@@ -679,18 +701,11 @@ public sealed class AuraDesktopWidgetWindow : Window
         {
             double dx = GroupShift(group.Left, group.Width, cfg.LayoutWidth, screenWidth);
             double dy = GroupShift(group.Top, group.Height, cfg.LayoutHeight, screenHeight);
-            if (cfg.ShowAnalogClock) { cfg.AnalogClockX += dx; cfg.AnalogClockY += dy; }
-            if (cfg.ShowClock) { cfg.ClockX += dx; cfg.ClockY += dy; }
-            if (cfg.ShowSystemStats) { cfg.StatsX += dx; cfg.StatsY += dy; }
-            if (cfg.ShowCalendar) { cfg.CalendarX += dx; cfg.CalendarY += dy; }
-            if (cfg.ShowBattery) { cfg.BatteryX += dx; cfg.BatteryY += dy; }
-            if (cfg.ShowFocusTimer) { cfg.FocusTimerX += dx; cfg.FocusTimerY += dy; }
-            if (cfg.ShowNotes) { cfg.NotesX += dx; cfg.NotesY += dy; }
-            if (cfg.ShowMediaPlayer) { cfg.MediaPlayerX += dx; cfg.MediaPlayerY += dy; }
-            if (cfg.ShowWeather) { cfg.WeatherX += dx; cfg.WeatherY += dy; }
-            if (cfg.ShowStorage) { cfg.StorageX += dx; cfg.StorageY += dy; }
-            if (cfg.ShowNetwork) { cfg.NetworkX += dx; cfg.NetworkY += dy; }
-            if (cfg.ShowProgress) { cfg.ProgressX += dx; cfg.ProgressY += dy; }
+            foreach (var (kind, _) in ShownFaces(cfg).ToList())
+            {
+                var (x, y) = GetPosition(cfg, kind);
+                SetPosition(cfg, kind, x + dx, y + dy);
+            }
         }
         cfg.LayoutWidth = screenWidth;
         cfg.LayoutHeight = screenHeight;
@@ -731,6 +746,8 @@ public sealed class AuraDesktopWidgetWindow : Window
         WidgetKind.Storage => TimeSpan.FromMinutes(1),
         WidgetKind.Network => TimeSpan.FromSeconds(2),
         WidgetKind.Progress => TimeSpan.FromMinutes(1),
+        WidgetKind.WorldClock => TimeSpan.FromSeconds(15),
+        WidgetKind.Breathe => TimeSpan.FromSeconds(1),
         _ => TimeSpan.FromSeconds(60)
     };
 
@@ -818,13 +835,13 @@ public sealed class AuraDesktopWidgetWindow : Window
     }
 
     /// <summary>
-    /// Renders all 8 frosted-glass Apple-inspired widgets WITH genuine Gaussian-blurred wallpaper
+    /// Renders all the frosted-glass Apple-inspired widgets WITH genuine Gaussian-blurred wallpaper
     /// backdrop slices AND the live Floating Dock capsule over the real 4K wallpaper.
     /// </summary>
     public static void RenderShowcase(string wallpaperPath, string outPath, ResourceDictionary themeResources, string fontFamily)
     {
-        const int width = 1280;
-        const int height = 720;
+        const int width = 1600;
+        const int height = 900;
 
         var root = new Canvas { Width = width, Height = height, Background = new SolidColorBrush(Color.FromRgb(0x0E, 0x12, 0x1B)) };
         BitmapSource? wallBmp = null;
@@ -862,7 +879,13 @@ public sealed class AuraDesktopWidgetWindow : Window
             (WidgetKind.Storage, 966, 34, 286, 162, 22),
             (WidgetKind.Progress, 966, 214, 286, 162, 22),
             (WidgetKind.Weather, 966, 394, 226, 122, 22),
-            (WidgetKind.Network, 966, 534, 226, 110, 22)
+            (WidgetKind.Network, 966, 534, 226, 110, 22),
+            (WidgetKind.Tasks, 1290, 34, 274, 222, 22),
+            (WidgetKind.Habits, 1284, 274, 286, 176, 22),
+            (WidgetKind.SunMoon, 1284, 468, 286, 160, 22),
+            (WidgetKind.Breathe, 46, 566, 190, 190, 22),
+            (WidgetKind.WorldClock, 270, 520, 250, 158, 22),
+            (WidgetKind.Countdown, 610, 582, 226, 122, 22)
         };
 
         var hosts = new List<WidgetFaceHost>();
@@ -945,7 +968,7 @@ public sealed class AuraDesktopWidgetWindow : Window
         return b;
     }
 
-    private sealed class WidgetFaceHost : IDisposable
+    private sealed partial class WidgetFaceHost : IDisposable
     {
         private readonly WidgetKind _kind;
         private readonly ResourceDictionary? _resOverride;
@@ -1036,6 +1059,7 @@ public sealed class AuraDesktopWidgetWindow : Window
         private readonly List<Action> _recolor = new();
         private IReadOnlyList<AuraRgb> _behind = Array.Empty<AuraRgb>();
         private bool _otherInk;
+        private double _glass;
         private bool _onWallpaper;
         private DropShadowEffect? _digitShadow;
         private string _weatherIconKind = "PartlyCloudy";
@@ -1136,7 +1160,11 @@ public sealed class AuraDesktopWidgetWindow : Window
             ApplyTheme(_fontFamily, _opacity, false);
         }
 
-        public void SetSleeping(bool sleeping) => _sleeping = sleeping;
+        public void SetSleeping(bool sleeping)
+        {
+            _sleeping = sleeping;
+            if (sleeping) StopBreathing("Breathe");
+        }
 
         public void SetPressed(bool pressed)
         {
@@ -1192,11 +1220,18 @@ public sealed class AuraDesktopWidgetWindow : Window
         private void SuitWhatIsBehind()
         {
             _otherInk = false;
+            _glass = _opacity;
             _onWallpaper = !_reducedTrans && _opacity <= 0.18;
             if (_behind.Count > 0 && !_reducedTrans) SwapInkIfNeeded();
             if (!_onWallpaper && !_otherInk) return;
             // Grey labels need glass behind them; straight on a photo they fade away.
             if (_onWallpaper) _inkSecondary = MixColor(_inkSecondary, _inkPrimary, 0.7);
+            if (_onWallpaper && _behind.Count > 0)
+            {
+                // A clear widget still gets a little glass: as much as its text needs here, never none.
+                double need = _behind.Max(b => ContrastMath.TintForContrast(b, Rgb(_surfaceColor), Rgb(_inkPrimary), 4.5));
+                _glass = Math.Max(0.42, Math.Min(0.75, need / 0.84));
+            }
             _accentColor = StandOut(_accentColor);
         }
 
@@ -1214,11 +1249,12 @@ public sealed class AuraDesktopWidgetWindow : Window
         }
 
         /// <summary>The color itself, unless it would get lost on the wallpaper.</summary>
-        private Color StandOut(Color c)
+        private Color StandOut(Color c, double ratio = 4.5)
         {
             if (_behind.Count == 0 || (!_onWallpaper && !_otherInk)) return c;
             var average = new AuraRgb(255, (byte)_behind.Average(b => b.R), (byte)_behind.Average(b => b.G), (byte)_behind.Average(b => b.B));
-            AuraRgb seen = ContrastMath.StandOut(Rgb(c), Rgb(_inkPrimary), average, 3.0);
+            average = ContrastMath.Over(average, new AuraRgb((byte)Math.Round(_glass * 215), _surfaceColor.R, _surfaceColor.G, _surfaceColor.B));
+            AuraRgb seen = ContrastMath.StandOut(Rgb(c), Rgb(_inkPrimary), average, ratio);
             return Color.FromRgb(seen.R, seen.G, seen.B);
         }
 
@@ -1240,10 +1276,10 @@ public sealed class AuraDesktopWidgetWindow : Window
 
         private Brush GlassFill()
         {
-            if (_opacity <= 0.01) return Brushes.Transparent;
+            if (_glass <= 0.01) return Brushes.Transparent;
             if (_reducedTrans) return FrozenBrush(Color.FromArgb(244, _surfaceColor.R, _surfaceColor.G, _surfaceColor.B));
 
-            double clamped = Math.Max(0.0, Math.Min(1.0, _opacity));
+            double clamped = Math.Max(0.0, Math.Min(1.0, _glass));
             byte topA = (byte)Math.Round(clamped * (_isDark ? 224 : 234));
             byte botA = (byte)Math.Round(clamped * (_isDark ? 206 : 220));
             var grad = new LinearGradientBrush { StartPoint = new Point(0, 0), EndPoint = new Point(0, 1) };
@@ -1311,6 +1347,12 @@ public sealed class AuraDesktopWidgetWindow : Window
             WidgetKind.Storage => BuildBars("Storage"),
             WidgetKind.Network => BuildNetwork(),
             WidgetKind.Progress => BuildBars("Time progress"),
+            WidgetKind.Tasks => BuildTasks(),
+            WidgetKind.WorldClock => BuildWorldClock(),
+            WidgetKind.Countdown => BuildCountdown(),
+            WidgetKind.Habits => BuildHabits(),
+            WidgetKind.SunMoon => BuildSunMoon(),
+            WidgetKind.Breathe => BuildBreathe(),
             _ => BuildDigitalClock()
         };
 
@@ -1608,6 +1650,17 @@ public sealed class AuraDesktopWidgetWindow : Window
             };
             _timerSeg.SelectionChanged += val => { _timerMode = val; ResetTimer(); };
             stack.Children.Add(_timerSeg);
+            // It normally takes the app theme's colors; over a wallpaper it has to follow this widget's.
+            _recolor.Add(() =>
+            {
+                var r = _timerSeg.Resources;
+                r["AuraSidebarBrush"] = Ink(20);
+                r["AuraBorderHairlineBrush"] = Ink(28);
+                r["AuraElevatedBrush"] = _isDark ? Ink(46) : FrozenBrush(Color.FromArgb(225, 255, 255, 255));
+                r["AuraBorderStrongBrush"] = Ink(34);
+                r["AuraInkPrimaryBrush"] = Ink(255);
+                r["AuraInkSecondaryBrush"] = FrozenBrush(_inkSecondary);
+            });
 
             _timerDisplay = new TextBlock { Text = "25:00", FontSize = 38, FontWeight = FontWeights.Light, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 12, 0, 0) };
             Typography.SetNumeralAlignment(_timerDisplay, FontNumeralAlignment.Tabular);
@@ -1994,7 +2047,10 @@ public sealed class AuraDesktopWidgetWindow : Window
 
         public void SetWeatherCity(string city, bool refreshNow)
         {
-            _weatherCity = (city ?? string.Empty).Trim();
+            string trimmed = (city ?? string.Empty).Trim();
+            if (_kind == WidgetKind.SunMoon && trimmed != _weatherCity) { _sunPlaceNext = DateTime.MinValue; _sunPlace = null; }
+            _weatherCity = trimmed;
+            if (refreshNow && _kind == WidgetKind.SunMoon) TickUpdate();
             if (refreshNow && _kind == WidgetKind.Weather)
             {
                 RefreshWeather(force: true);
@@ -2037,8 +2093,8 @@ public sealed class AuraDesktopWidgetWindow : Window
             ResolvePalette();
             foreach (var recolor in _recolor) recolor();
             var ff = new FontFamily(_fontFamily);
-            bool zeroBg = !_reducedTrans && _opacity <= 0.01;
-            bool lowBg = !_reducedTrans && _opacity <= 0.18;
+            bool zeroBg = !_reducedTrans && _glass <= 0.01;
+            bool lowBg = !_reducedTrans && _glass <= 0.18;
             DropShadowEffect? textShadow = lowBg ? MakeLegibilityShadow() : null;
 
             if (_cardBorder != null)
@@ -2055,12 +2111,12 @@ public sealed class AuraDesktopWidgetWindow : Window
                     _cardBorder.BorderBrush = zeroBg ? Brushes.Transparent : MakeGlassRimBrush(_isDark);
                 }
                 _cardBorder.Opacity = 1.0;
-                _cardBorder.Effect = (_interactive && !zeroBg) ? MakeCardShadow(_isDark, _opacity) : null;
+                _cardBorder.Effect = (_interactive && !zeroBg) ? MakeCardShadow(_isDark, _glass) : null;
             }
             if (_cardBevel != null)
             {
                 _cardBevel.Visibility = zeroBg ? Visibility.Collapsed : Visibility.Visible;
-                _cardBevel.BorderBrush = MakeInnerBevelBrush(_isDark, _opacity);
+                _cardBevel.BorderBrush = MakeInnerBevelBrush(_isDark, _glass);
             }
 
             if (_analogDial != null)
@@ -2073,10 +2129,10 @@ public sealed class AuraDesktopWidgetWindow : Window
                 }
                 else
                 {
-                    byte dialA = (byte)Math.Round(_opacity * 224);
+                    byte dialA = (byte)Math.Round(_glass * 224);
                     _analogDial.Fill = FrozenBrush(Color.FromArgb(dialA, _surfaceColor.R, _surfaceColor.G, _surfaceColor.B));
                     _analogDial.Stroke = MakeGlassRimBrush(_isDark);
-                    if (_interactive) _analogDial.Effect = MakeCardShadow(_isDark, _opacity);
+                    if (_interactive) _analogDial.Effect = MakeCardShadow(_isDark, _glass);
                 }
                 if (_hourHand != null) { _hourHand.Fill = FrozenBrush(_inkPrimary); _hourHand.Effect = textShadow; }
                 if (_minHand != null) { _minHand.Fill = FrozenBrush(_accentColor); _minHand.Effect = textShadow; }
@@ -2091,7 +2147,7 @@ public sealed class AuraDesktopWidgetWindow : Window
             if (_digMin != null) { _digMin.FontFamily = ff; _digMin.Foreground = FrozenBrush(MixColor(_accentColor, Colors.White, _isDark ? 0.16 : 0.0)); }
             if (_digHour != null && _digMin != null) _digHour.Effect = _digMin.Effect = _otherInk && !_isDark ? textShadow : _digitShadow;
             if (_digDate != null) { _digDate.FontFamily = ff; _digDate.Foreground = FrozenBrush(MixColor(_accentColor, _isDark ? Colors.White : _inkPrimary, _isDark ? 0.28 : 0.08)); _digDate.Effect = textShadow; }
-            if (_digDatePill != null) { _digDatePill.Background = zeroBg ? Brushes.Transparent : FrozenBrush(Color.FromArgb((byte)Math.Round((_isDark ? 52 : 36) * _opacity), _accentColor.R, _accentColor.G, _accentColor.B)); }
+            if (_digDatePill != null) { _digDatePill.Background = zeroBg ? Brushes.Transparent : FrozenBrush(Color.FromArgb((byte)Math.Round((_isDark ? 52 : 36) * _glass), _accentColor.R, _accentColor.G, _accentColor.B)); }
 
             var trackBrush = FrozenBrush(Color.FromArgb(lowBg ? (byte)76 : (byte)46, _inkPrimary.R, _inkPrimary.G, _inkPrimary.B));
             if (_cpuText != null) { _cpuText.FontFamily = ff; _cpuText.Foreground = inkPrimBrush; _cpuText.Effect = textShadow; }
@@ -2238,6 +2294,12 @@ public sealed class AuraDesktopWidgetWindow : Window
                 case WidgetKind.Progress:
                     ShowBars(DescribeProgress(now));
                     break;
+                case WidgetKind.Tasks: ShowTasks(); break;
+                case WidgetKind.WorldClock: ShowCities(now); break;
+                case WidgetKind.Countdown: ShowCountdown(now); break;
+                case WidgetKind.Habits: ShowHabits(now); break;
+                case WidgetKind.SunMoon: ShowSunMoon(now); break;
+                case WidgetKind.Breathe: StepBreathing(); break;
                 case WidgetKind.FocusTimer:
                     SyncTimer();
                     UpdateTimerVisuals();
@@ -2664,7 +2726,7 @@ public sealed class AuraDesktopWidgetWindow : Window
         }
 
         /// <summary>A stopped focus timer has nothing to update, so its clock stands still too.</summary>
-        public bool NeedsTicks => _kind != WidgetKind.FocusTimer || _timerRunning;
+        public bool NeedsTicks => _kind switch { WidgetKind.FocusTimer => _timerRunning, WidgetKind.Breathe => _breathing, WidgetKind.Tasks => false, _ => true };
         public event Action? NeedsTicksChanged;
 
         private double SampleCpuPercent()
@@ -2717,6 +2779,7 @@ public sealed class AuraDesktopWidgetWindow : Window
         }
         public void Dispose()
         {
+            DailyData.Changed -= OnDailyChanged;
             // Off the UI thread: it waits for a read that is still running.
             if (_gpuReader.IsValueCreated) System.Threading.Tasks.Task.Run(_gpuReader.Value.Dispose);
             if (_notesSaveTimer != null) { _notesSaveTimer.Stop(); SaveNotes(); _notesSaveTimer = null; }

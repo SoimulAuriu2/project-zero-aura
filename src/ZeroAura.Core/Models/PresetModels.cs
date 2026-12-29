@@ -122,6 +122,44 @@ public sealed class AuraWidgetConfig
     [DataMember(Name = "progressY", Order = 50)]
     public double ProgressY { get; set; } = 376.0;
 
+    /// <summary>The widgets added in 1.6.4 and where they go at first. They share one list instead of three settings each.</summary>
+    public static readonly IReadOnlyDictionary<string, (double X, double Y)> MoreKinds = new Dictionary<string, (double X, double Y)>
+    {
+        ["Tasks"] = (1220, 48),
+        ["WorldClock"] = (1220, 290),
+        ["Countdown"] = (1220, 468),
+        ["Habits"] = (262, 520),
+        ["SunMoon"] = (916, 560),
+        ["Breathe"] = (48, 490)
+    };
+
+    [DataMember(Name = "moreWidgets", Order = 51, EmitDefaultValue = false)]
+    public List<AuraWidgetPlace>? MoreWidgets { get; set; }
+
+    private AuraWidgetPlace? FindMore(string kind) => MoreWidgets?.FirstOrDefault(w => w != null && w.Kind == kind);
+
+    private AuraWidgetPlace NeedMore(string kind)
+    {
+        var place = FindMore(kind);
+        if (place != null) return place;
+        var (x, y) = MoreKinds[kind];
+        place = new AuraWidgetPlace { Kind = kind, X = x, Y = y };
+        (MoreWidgets ??= new List<AuraWidgetPlace>()).Add(place);
+        return place;
+    }
+
+    public bool IsShown(string kind) => FindMore(kind)?.Shown == true;
+    public void SetShown(string kind, bool shown) => NeedMore(kind).Shown = shown;
+    public (double X, double Y) GetPlace(string kind) =>
+        FindMore(kind) is { } place ? (place.X, place.Y) : MoreKinds.TryGetValue(kind, out var start) ? start : (48.0, 48.0);
+
+    public void SetPlace(string kind, double x, double y)
+    {
+        var place = NeedMore(kind);
+        place.X = x;
+        place.Y = y;
+    }
+
     private const double NewColumnX = 916.0;
 
     // Settings and presets saved before 1.6.3 do not have these, and reading them skips the defaults above.
@@ -211,6 +249,7 @@ public sealed class AuraWidgetConfig
         ShowProgress = ShowProgress,
         ProgressX = ProgressX,
         ProgressY = ProgressY,
+        MoreWidgets = MoreWidgets?.Where(w => w != null).Select(w => new AuraWidgetPlace { Kind = w.Kind, Shown = w.Shown, X = w.X, Y = w.Y }).ToList(),
         WeatherCity = WeatherCity,
         LayoutWidth = LayoutWidth,
         LayoutHeight = LayoutHeight,
@@ -218,6 +257,22 @@ public sealed class AuraWidgetConfig
         LockedWidgets = LockedWidgets != null ? new List<string>(LockedWidgets) : new List<string>(),
         WidgetOpacities = WidgetOpacities != null ? new Dictionary<string, double>(WidgetOpacities, StringComparer.OrdinalIgnoreCase) : new Dictionary<string, double>()
     };
+}
+
+[DataContract]
+public sealed class AuraWidgetPlace
+{
+    [DataMember(Name = "kind", Order = 1)]
+    public string Kind { get; set; } = string.Empty;
+
+    [DataMember(Name = "shown", Order = 2)]
+    public bool Shown { get; set; }
+
+    [DataMember(Name = "x", Order = 3)]
+    public double X { get; set; }
+
+    [DataMember(Name = "y", Order = 4)]
+    public double Y { get; set; }
 }
 
 [DataContract]

@@ -365,6 +365,17 @@ public static class StartMenuAppCatalog
         return list;
     }
 
+    /// <summary>The program behind a shortcut, an app list entry or a plain name; null for Store apps, links and settings.</summary>
+    public static string? ProgramPath(string target)
+    {
+        string path = SystemPrograms.Resolve(target);
+        if (path.StartsWith("shell:", StringComparison.OrdinalIgnoreCase) || path.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase))
+        {
+            path = WindowAppId.LinkTarget(path);
+        }
+        return SystemPrograms.IsFile(path) ? path : null;
+    }
+
     private static string? ShownName(string path)
     {
         Guid iid = IidShellItem;
