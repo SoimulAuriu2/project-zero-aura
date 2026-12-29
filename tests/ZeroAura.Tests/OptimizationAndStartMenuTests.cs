@@ -43,6 +43,7 @@ public sealed class OptimizationAndStartMenuTests
         Assert.True(StartMenuAppCatalog.IsNoiseShortcut("ReadMe"));
         Assert.True(StartMenuAppCatalog.IsNoiseShortcut("Online Documentation"));
         Assert.False(StartMenuAppCatalog.IsNoiseShortcut("Windows Terminal"));
+        Assert.False(StartMenuAppCatalog.IsNoiseShortcut("HelpDesk"));
     }
 
     [Fact]

@@ -13,10 +13,15 @@ All notable changes to **ZERO AURA** are documented in this file. Every released
 - The see-through Start menu tones down only the bright parts of what is behind it and uses clearer small text, so it can be read over light wallpapers. This also works for the light theme over dark wallpapers.
 - The Start menu opens without stutter: its blur and shadow are drawn once per opening instead of again on every change, and the first opening is prepared in the background. It also needs much less memory.
 - Widgets use less CPU: a stopped Focus Timer and a battery that is not charging no longer redraw, the clock dial is drawn once and reused, and GPU load is read every 4 seconds instead of 2.
+- Memory that isn't being used is handed back to Windows 30 seconds after the Start menu was last open.
+- Errors the app recovers from by itself are now written to the log, once per kind, so problems can be traced.
 
 ### Fixed
 - Widgets with little or no background could not be read over a bright wallpaper. Their text, bars and icons now follow the part of the wallpaper behind them, and small labels are stronger.
 - The accent color and icon color boxes could keep dark text after switching from the light to the dark theme.
+- The Start menu left out real apps such as Get Help, and listed some Windows tools twice under different names.
+- File search in the Start menu found nothing for names with an underscore and could give up on rare names; it now answers almost at once.
+- An update download that lost its connection waited forever. It now stops after 30 seconds and can be tried again.
 
 ## [1.6.2] - 2026-12-29
 

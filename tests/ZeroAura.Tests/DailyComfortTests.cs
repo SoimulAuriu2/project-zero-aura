@@ -4,7 +4,9 @@ using System.Text;
 using ZeroAura.Core.Design;
 using ZeroAura.Core.Models;
 using ZeroAura.ThemeEngine.Models;
+using ZeroAura.ThemeEngine.Services;
 using ZeroAura.UI.Shared.Controls;
+using ZeroAura.UI.Shared.Helpers;
 
 namespace ZeroAura.Tests;
 
@@ -126,5 +128,24 @@ public sealed class DailyComfortTests
             Assert.All(p, x => Assert.InRange(x.Share, 0.0, 1.0));
         }
         finally { System.Globalization.CultureInfo.CurrentCulture = before; }
+    }
+
+    [Fact]
+    public void HiddenErrors_AreDescribedOnce()
+    {
+        static string? Hit(Exception ex) => HandledErrorLog.Describe(ex, new System.Diagnostics.StackTrace());
+        string? first = Hit(new IOException("disk\r\nbusy"));
+        Assert.Contains("IOException in ZeroAura.Tests.DailyComfortTests", first, StringComparison.Ordinal);
+        Assert.EndsWith("disk busy", first, StringComparison.Ordinal);
+        Assert.Null(Hit(new IOException("disk busy again")));
+        Assert.Null(Hit(new TaskCanceledException()));
+    }
+
+    [Fact]
+    public async Task Download_GivesUp_WhenTheConnectionGoesQuiet()
+    {
+        using var silent = new System.IO.Pipes.AnonymousPipeServerStream(System.IO.Pipes.PipeDirection.In);
+        await Assert.ThrowsAsync<IOException>(() => AppUpdater.ReadOrGiveUp(silent, new byte[8], TimeSpan.FromMilliseconds(50)));
+        Assert.Equal(3, await AppUpdater.ReadOrGiveUp(new MemoryStream(new byte[3]), new byte[8], TimeSpan.FromSeconds(5)));
     }
 }

@@ -237,7 +237,9 @@ public sealed class AuraStartMenuWindow : Window
         _idleEvictTimer.Tick += (_, _) =>
         {
             _idleEvictTimer.Stop();
-            if (!IsVisible) EvictIdleBitmaps();
+            if (IsVisible) return;
+            EvictIdleBitmaps();
+            DesktopOcclusionMonitor.TrimWorkingSet();
         };
 
         _reducedTransparency = reducedTransparency;
@@ -1179,6 +1181,7 @@ public sealed class AuraStartMenuWindow : Window
             Hide();
             IsWarmingUp = false;
             ShowActivated = true;
+            RestartIdleEvictTimer();
         }), DispatcherPriority.ApplicationIdle);
     }
 
@@ -1535,7 +1538,7 @@ public sealed class AuraStartMenuWindow : Window
         int gen = Interlocked.Increment(ref _searchGen);
         Task.Run(() =>
         {
-            var indexed = StartMenuAppCatalog.QueryWindowsSearchIndex(q, 14);
+            var indexed = StartMenuAppCatalog.QueryWindowsSearchIndex(q, 30);
             if (indexed.Count == 0) return;
 
             Dispatcher.BeginInvoke(new Action(() =>

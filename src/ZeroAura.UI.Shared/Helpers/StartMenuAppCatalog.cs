@@ -210,11 +210,10 @@ public static class StartMenuAppCatalog
     [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
     private static extern int SHCreateItemFromParsingName(string pszPath, IntPtr pbc, ref Guid riid, out IntPtr ppv);
 
-    private static readonly string[] NoiseTokens =
-    {
-        "uninstall", "readme", "release notes", "help", "documentation",
-        "manual", "website", "license", "changelog", "visit "
-    };
+    // Whole words only: "WinRAR help" is not an app, "HelpDesk" is.
+    private static readonly System.Text.RegularExpressions.Regex NoiseWords = new(
+        @"\b(uninstall|readme|release notes|help|documentation|manuals?|website|license|changelog|visit)\b",
+        System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
 
     private static readonly HashSet<string> SkippedDirs = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -277,7 +276,8 @@ public static class StartMenuAppCatalog
             {
                 foreach (string lnk in Directory.EnumerateFiles(root, "*.lnk", SearchOption.AllDirectories))
                 {
-                    string name = Path.GetFileNameWithoutExtension(lnk).Trim();
+                    // The name Windows shows ("Magnifier"), not the file's ("Magnify"), or tools would be listed twice.
+                    string name = (ShownName(lnk) ?? Path.GetFileNameWithoutExtension(lnk)).Trim();
                     if (string.IsNullOrEmpty(name)) continue;
                     if (IsNoiseShortcut(name)) continue;
                     if (!seen.Add(name)) continue;
@@ -295,7 +295,8 @@ public static class StartMenuAppCatalog
         // Augment with ALL Store / UWP / Win32 apps from shell:AppsFolder.
         foreach (var shellApp in ScanShellAppsFolder())
         {
-            if (IsNoiseShortcut(shellApp.Name)) continue;
+            // Store apps ("Get Help") are real apps whatever they are called.
+            if (shellApp.ShortcutPath.IndexOf('!') < 0 && IsNoiseShortcut(shellApp.Name)) continue;
             if (!seen.Add(shellApp.Name)) continue;
             results.Add(shellApp);
         }
@@ -362,6 +363,23 @@ public static class StartMenuAppCatalog
             if (folderPtr != IntPtr.Zero) Marshal.Release(folderPtr);
         }
         return list;
+    }
+
+    private static string? ShownName(string path)
+    {
+        Guid iid = IidShellItem;
+        if (SHCreateItemFromParsingName(path, IntPtr.Zero, ref iid, out IntPtr ptr) != 0 || ptr == IntPtr.Zero) return null;
+        object item = Marshal.GetObjectForIUnknown(ptr);
+        try
+        {
+            string? name = GetDisplayName((IShellItem)item, SigdnNormalDisplay);
+            return string.IsNullOrWhiteSpace(name) ? null : name;
+        }
+        finally
+        {
+            Marshal.ReleaseComObject(item);
+            Marshal.Release(ptr);
+        }
     }
 
     private static string? GetDisplayName(IShellItem item, uint sigdn)
@@ -522,8 +540,8 @@ public static class StartMenuAppCatalog
         string q = (query ?? string.Empty).Trim();
         if (q.Length < 2) return results;
 
-        // Sanitize SQL LIKE literal characters strictly to prevent malformed queries.
-        string safe = q.Replace("'", "''").Replace("%", string.Empty).Replace("_", string.Empty).Replace("[", string.Empty).Replace("]", string.Empty);
+        // Inside a quoted phrase only these two characters mean anything.
+        string safe = q.Replace("\"", string.Empty).Replace("'", "''");
         if (safe.Length < 2) return results;
 
         try
@@ -532,7 +550,8 @@ public static class StartMenuAppCatalog
             conn.Open();
             using var cmd = conn.CreateCommand();
             cmd.CommandTimeout = 2;
-            cmd.CommandText = $"SELECT TOP {Math.Max(1, Math.Min(30, maxResults))} System.ItemNameDisplay, System.ItemPathDisplay, System.DateModified, System.ItemType FROM SystemIndex WHERE System.ItemNameDisplay LIKE '%{safe}%' ORDER BY System.DateModified DESC";
+            // CONTAINS uses the index; LIKE '%...%' reads all of it and gave up before finding rare names.
+            cmd.CommandText = $"SELECT TOP {Math.Max(1, Math.Min(30, maxResults))} System.ItemNameDisplay, System.ItemPathDisplay, System.DateModified, System.ItemType FROM SystemIndex WHERE SCOPE='file:' AND CONTAINS(System.ItemNameDisplay, '\"{safe}*\"') ORDER BY System.DateModified DESC";
 
             DateTime now = DateTime.UtcNow;
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -586,10 +605,7 @@ public static class StartMenuAppCatalog
     public static bool IsNoiseShortcut(string name)
     {
         if (string.IsNullOrWhiteSpace(name)) return true;
-        for (int i = 0; i < NoiseTokens.Length; i++)
-        {
-            if (name.IndexOf(NoiseTokens[i], StringComparison.OrdinalIgnoreCase) >= 0) return true;
-        }
+        if (NoiseWords.IsMatch(name)) return true;
         return false;
     }
 

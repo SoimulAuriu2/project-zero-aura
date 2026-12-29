@@ -105,6 +105,7 @@ public partial class App : Application
         };
         TaskScheduler.UnobservedTaskException += (_, args) =>
         {
+            _logger?.Error("Background task", args.Exception.ToString());
             args.SetObserved();
         };
         SystemEvents.SessionEnding += OnSessionEnding;
@@ -137,7 +138,11 @@ public partial class App : Application
         var catalog = new ThemeCatalogService(fs, assetsRoot, paths);
         var snapshots = new SnapshotRepository(fs, paths);
         var logger = _logger = new AuraDiagnosticsLogger(fs, paths);
-        if (!isCapture) AppUpdater.CleanUp(paths.UpdatesDir);
+        if (!isCapture)
+        {
+            HandledErrorLog.Start(logger);
+            AppUpdater.CleanUp(paths.UpdatesDir);
+        }
         var sync = new ProjectZeroSyncService(registry, fs, shell, paths);
         var manager = new ThemeTransactionManager(registry, fs, shell, paths, catalog, snapshots, logger);
         var presets = new PresetService(paths, assetsRoot);

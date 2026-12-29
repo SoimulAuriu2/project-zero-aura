@@ -85,7 +85,7 @@ public static class AppUpdater
             var buffer = new byte[128 * 1024];
             long done = 0;
             int read;
-            while ((read = await input.ReadAsync(buffer, 0, buffer.Length).ConfigureAwait(false)) > 0)
+            while ((read = await ReadOrGiveUp(input, buffer, TimeSpan.FromSeconds(30)).ConfigureAwait(false)) > 0)
             {
                 output.Write(buffer, 0, read);
                 done += read;
@@ -99,6 +99,14 @@ public static class AppUpdater
         File.Delete(zip);
         if (!File.Exists(Path.Combine(staged, ExeName))) throw new InvalidDataException("The download is not a ZERO AURA release.");
         return staged;
+    }
+
+    /// <summary>The client's own timeout ends with the headers; without this a lost connection would hang at "Downloading 40%".</summary>
+    public static async Task<int> ReadOrGiveUp(Stream input, byte[] buffer, TimeSpan patience)
+    {
+        Task<int> read = input.ReadAsync(buffer, 0, buffer.Length);
+        if (await Task.WhenAny(read, Task.Delay(patience)).ConfigureAwait(false) == read) return await read.ConfigureAwait(false);
+        throw new IOException("The connection was lost during the download. Try again.");
     }
 
     private static string AssetUrl(Release release, string name)

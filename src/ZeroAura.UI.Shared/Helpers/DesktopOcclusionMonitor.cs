@@ -349,13 +349,19 @@ public sealed class DesktopOcclusionMonitor
         if (!anyVisibleNow && (DateTime.UtcNow - _lastTrimUtc).TotalSeconds >= 15)
         {
             _lastTrimUtc = DateTime.UtcNow;
-            try
-            {
-                using var proc = Process.GetCurrentProcess();
-                SetProcessWorkingSetSize(proc.Handle, new IntPtr(-1), new IntPtr(-1));
-            }
-            catch { }
+            TrimWorkingSet();
         }
+    }
+
+    /// <summary>Hands memory that isn't being used right now back to Windows.</summary>
+    public static void TrimWorkingSet()
+    {
+        try
+        {
+            using var proc = Process.GetCurrentProcess();
+            SetProcessWorkingSetSize(proc.Handle, new IntPtr(-1), new IntPtr(-1));
+        }
+        catch { }
     }
 
     private static List<NativeRect> CollectOccluderRects(HashSet<IntPtr> ignoreSet)

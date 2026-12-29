@@ -851,15 +851,18 @@ public sealed class AuraDesktopWidgetWindow : Window
 
         var placements = new (WidgetKind Kind, double X, double Y, double W, double H, double Radius)[]
         {
-            (WidgetKind.AnalogClock, 49, 34, 192, 192, 96),
-            (WidgetKind.DigitalClock, 56, 244, 178, 204, 26),
-            (WidgetKind.Battery, 32, 468, 226, 72, 36),
-            (WidgetKind.SystemStats, 280, 34, 324, 184, 22),
-            (WidgetKind.Calendar, 280, 236, 274, 266, 22),
-            (WidgetKind.FocusTimer, 624, 34, 286, 186, 22),
-            (WidgetKind.MediaPlayer, 624, 236, 338, 126, 22),
-            (WidgetKind.QuickNotes, 624, 378, 286, 186, 22),
-            (WidgetKind.Weather, 982, 300, 226, 122, 22)
+            (WidgetKind.AnalogClock, 45, 34, 192, 192, 96),
+            (WidgetKind.DigitalClock, 52, 244, 178, 204, 26),
+            (WidgetKind.Battery, 28, 468, 226, 72, 36),
+            (WidgetKind.SystemStats, 270, 34, 324, 184, 22),
+            (WidgetKind.Calendar, 270, 236, 274, 266, 22),
+            (WidgetKind.FocusTimer, 610, 34, 286, 186, 22),
+            (WidgetKind.MediaPlayer, 610, 236, 338, 126, 22),
+            (WidgetKind.QuickNotes, 610, 378, 286, 186, 22),
+            (WidgetKind.Storage, 966, 34, 286, 162, 22),
+            (WidgetKind.Progress, 966, 214, 286, 162, 22),
+            (WidgetKind.Weather, 966, 394, 226, 122, 22),
+            (WidgetKind.Network, 966, 534, 226, 110, 22)
         };
 
         var hosts = new List<WidgetFaceHost>();
@@ -898,28 +901,6 @@ public sealed class AuraDesktopWidgetWindow : Window
             root.Children.Add(host.Root);
             hosts.Add(host);
         }
-
-        // Right-side clean specification column (minimal, no loud boxes)
-        var specPanel = new Border
-        {
-            Width = 286,
-            CornerRadius = new CornerRadius(22),
-            Padding = new Thickness(22, 20, 22, 20),
-            Background = new SolidColorBrush(Color.FromArgb(140, 14, 18, 28)),
-            BorderBrush = MakeGlassRimBrush(true),
-            BorderThickness = new Thickness(1)
-        };
-        var specStack = new StackPanel();
-        specStack.Children.Add(new TextBlock { Text = "REAL FROSTED GLASS", FontSize = 10.5, FontWeight = FontWeights.SemiBold, Foreground = new SolidColorBrush(Color.FromRgb(0x82, 0xAC, 0xD9)), Margin = new Thickness(0, 0, 0, 6) });
-        specStack.Children.Add(new TextBlock { Text = "Built for Windows 11", FontSize = 17, FontWeight = FontWeights.SemiBold, Foreground = Brushes.White, Margin = new Thickness(0, 0, 0, 10) });
-        specStack.Children.Add(new TextBlock { Text = "Pure anti-aliased frosted glass with specular edges, tabular numerals, and native dark/light adaptation.", FontSize = 12, TextWrapping = TextWrapping.Wrap, Foreground = new SolidColorBrush(Color.FromRgb(200, 210, 226)), Margin = new Thickness(0, 0, 0, 14) });
-        specStack.Children.Add(new TextBlock { Text = "Desktop-only + Zero-idle", FontSize = 13.5, FontWeight = FontWeights.SemiBold, Foreground = Brushes.White, Margin = new Thickness(0, 0, 0, 4) });
-        specStack.Children.Add(new TextBlock { Text = "Pinned to HWND_BOTTOM behind every app. Timers pause automatically when covered and wake instantly on Win+D.", FontSize = 12, TextWrapping = TextWrapping.Wrap, Foreground = new SolidColorBrush(Color.FromRgb(182, 194, 212)) });
-        specPanel.Child = specStack;
-        specPanel.Width = 274;
-        Canvas.SetLeft(specPanel, 982);
-        Canvas.SetTop(specPanel, 34);
-        root.Children.Add(specPanel);
 
         // Live Floating Dock preview centered at bottom over blurred 4K photo
         Color accentColor = themeResources.Contains("AuraAccentColor") && themeResources["AuraAccentColor"] is Color ac ? ac : Color.FromRgb(0x82, 0xAC, 0xD9);
@@ -2235,7 +2216,7 @@ public sealed class AuraDesktopWidgetWindow : Window
                 case WidgetKind.Weather:
                     if (_demoWeather)
                     {
-                        ApplyWeatherSnapshot(new WeatherSnapshot { City = "Bucharest", TemperatureC = 19, WindKmh = 11, WeatherCode = 2, IsDay = true });
+                        ApplyWeatherSnapshot(new WeatherSnapshot { City = "Oslo", TemperatureC = 19, WindKmh = 11, WeatherCode = 2, IsDay = true });
                     }
                     else
                     {

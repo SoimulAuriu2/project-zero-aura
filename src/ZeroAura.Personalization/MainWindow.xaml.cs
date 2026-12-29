@@ -165,10 +165,6 @@ public partial class MainWindow : Window
             isStartMenuOn: () => _vm.CustomStartMenuEnabled);
     }
 
-    [System.Runtime.InteropServices.DllImport("kernel32.dll")]
-    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
-    private static extern bool SetProcessWorkingSetSize(IntPtr hProcess, IntPtr min, IntPtr max);
-
     private void TrimMemoryForTray()
     {
         try
@@ -180,8 +176,7 @@ public partial class MainWindow : Window
             NativeStockIconExtractor.ClearDynamicIconCache();
             GC.Collect(2, GCCollectionMode.Optimized);
             GC.WaitForPendingFinalizers();
-            using var proc = System.Diagnostics.Process.GetCurrentProcess();
-            SetProcessWorkingSetSize(proc.Handle, new IntPtr(-1), new IntPtr(-1));
+            DesktopOcclusionMonitor.TrimWorkingSet();
         }
         catch { }
     }
