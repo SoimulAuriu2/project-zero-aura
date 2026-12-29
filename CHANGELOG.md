@@ -2,6 +2,11 @@
 
 All notable changes to **ZERO AURA** are documented in this file. Every released version is listed individually from newest to oldest.
 
+## [1.6.6] - 2026-12-29
+
+### Added
+- **Dock window previews:** Hovering a Dock app with multiple open windows now displays live DWM thumbnail previews above the Dock. Click a thumbnail to focus that window, or close it with the close button (turns red on hover).
+
 ## [1.6.5] - 2026-12-29
 
 ### Fixed
