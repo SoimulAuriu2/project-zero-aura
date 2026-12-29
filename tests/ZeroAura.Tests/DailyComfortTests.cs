@@ -36,6 +36,29 @@ public sealed class DailyComfortTests
     }
 
     [Fact]
+    public void Dock_WaitsForAMenu_OnlyWhereThereIsOne()
+    {
+        Exception? failure = null;
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                var menu = new System.Windows.Controls.ContextMenu();
+                var child = new System.Windows.Controls.Border();
+                var withMenu = new System.Windows.Controls.Border { ContextMenu = menu, Child = child };
+                Assert.Same(menu, AuraFloatingDockWindow.MenuAt(child));
+                Assert.Same(menu, AuraFloatingDockWindow.MenuAt(withMenu));
+                Assert.Null(AuraFloatingDockWindow.MenuAt(new System.Windows.Controls.Border()));
+            }
+            catch (Exception ex) { failure = ex; }
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        thread.Join();
+        Assert.Null(failure);
+    }
+
+    [Fact]
     public void StartMenuTint_IsNothingOverDark_AndEnoughOverLight()
     {
         var tint = new AuraRgb(255, 0x0A, 0x10, 0x1C);

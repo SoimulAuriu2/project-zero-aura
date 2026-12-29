@@ -2,6 +2,11 @@
 
 All notable changes to **ZERO AURA** are documented in this file. Every released version is listed individually from newest to oldest.
 
+## [1.6.5] - 2026-12-29
+
+### Fixed
+- **Floating dock tuck-away after right-click:** Right-clicking an area of the dock without a context menu no longer leaves the dock stuck open. The dock now tracks the actual `ContextMenu` (`MenuAt` / `IsOpen` / `Closed`) instead of relying on `ContextMenuOpening`/`Closing` events.
+
 ## [1.6.4] - 2026-12-29
 
 ### Added

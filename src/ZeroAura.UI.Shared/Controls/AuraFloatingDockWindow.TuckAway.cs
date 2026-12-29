@@ -50,7 +50,7 @@ public sealed partial class AuraFloatingDockWindow
     private Border _edge = null!;
     private bool _tucked;
     private bool _calledBack;
-    private bool _menuOpen;
+    private ContextMenu? _menu;
     private bool _holdOpen;
     private bool _hideWhenCovered = true;
     private int _ticksOutside;
@@ -82,13 +82,31 @@ public sealed partial class AuraFloatingDockWindow
         };
         _coverCheck.Tick += (_, _) => { _coverCheck.Stop(); UpdateTuck(); };
         _leaveWatch.Tick += (_, _) => OnLeaveWatch();
-        AddHandler(ContextMenuOpeningEvent, new ContextMenuEventHandler((_, _) => _menuOpen = true), true);
-        AddHandler(ContextMenuClosingEvent, new ContextMenuEventHandler((_, _) => { _menuOpen = false; UpdateTuck(); }), true);
+        // WPF raises Opening where there is no menu too, and never Closing: ask the menu itself whether it is open.
+        AddHandler(ContextMenuOpeningEvent, new ContextMenuEventHandler((_, e) =>
+        {
+            if (MenuAt(e.OriginalSource as DependencyObject) is not { } menu) return;
+            _menu = menu;
+            menu.Closed -= OnMenuClosed;
+            menu.Closed += OnMenuClosed;
+        }), true);
 
         var root = new Grid();
         root.Children.Add(dock);
         root.Children.Add(_edge);
         return root;
+    }
+
+    private bool MenuOpen => _menu?.IsOpen == true;
+
+    private void OnMenuClosed(object sender, RoutedEventArgs e) => UpdateTuck();
+
+    /// <summary>The menu a right-click on this element opens, if any.</summary>
+    public static ContextMenu? MenuAt(DependencyObject? element)
+    {
+        for (; element is Visual; element = VisualTreeHelper.GetParent(element))
+            if (element is FrameworkElement { ContextMenu: { } menu }) return menu;
+        return null;
     }
 
     private void StopTuckAway()
@@ -106,7 +124,7 @@ public sealed partial class AuraFloatingDockWindow
 
     private void OnLeaveWatch()
     {
-        bool inUse = _menuOpen || _holdOpen || _trayOverflowOpen || Mouse.LeftButton == MouseButtonState.Pressed || PointerInDock();
+        bool inUse = MenuOpen || _holdOpen || _trayOverflowOpen || Mouse.LeftButton == MouseButtonState.Pressed || PointerInDock();
         if (inUse) { _ticksOutside = Math.Min(_ticksOutside, 0); return; }
         if (++_ticksOutside < LeaveTicks) return;
         _leaveWatch.Stop();
@@ -124,7 +142,7 @@ public sealed partial class AuraFloatingDockWindow
         if (_calledBack) _leaveWatch.Start();
         else _leaveWatch.Stop();
 
-        bool tuck = covered && !_calledBack && !_holdOpen && !_menuOpen && !_trayOverflowOpen && !_nativeTrayGuard;
+        bool tuck = covered && !_calledBack && !_holdOpen && !MenuOpen && !_trayOverflowOpen && !_nativeTrayGuard;
         if (tuck != _tucked) SetTucked(tuck);
     }
 
