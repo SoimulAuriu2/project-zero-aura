@@ -46,6 +46,17 @@ public sealed class DailyComfortTests
     }
 
     [Fact]
+    public void SeekBar_StaysWhereDropped_UntilThePlayerCatchesUp()
+    {
+        static TimeSpan S(double s) => TimeSpan.FromSeconds(s);
+        Assert.Equal(S(60), AuraStartMenuWindow.ShownPosition(S(10), S(60), S(1), playing: false));
+        Assert.Equal(S(61), AuraStartMenuWindow.ShownPosition(S(10), S(60), S(1), playing: true));
+        Assert.Equal(S(61.5), AuraStartMenuWindow.ShownPosition(S(61.5), S(60), S(1), playing: true));
+        Assert.Equal(S(10), AuraStartMenuWindow.ShownPosition(S(10), S(60), S(6), playing: true));
+        Assert.Equal(S(10), AuraStartMenuWindow.ShownPosition(S(10), null, S(1), playing: true));
+    }
+
+    [Fact]
     public void Dock_WaitsForAMenu_OnlyWhereThereIsOne()
     {
         Exception? failure = null;

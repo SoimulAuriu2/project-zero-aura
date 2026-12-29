@@ -133,6 +133,16 @@ public sealed class AuraStartMenuWindow : Window
     private readonly TextBlock _mediaArtistText;
     private readonly Border _mediaProgTrack;
     private readonly Border _mediaProgressFill;
+    private readonly DispatcherTimer _mediaTimer = new(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(1) };
+    private TimeSpan _mediaDuration;
+    private string? _mediaShownSource;
+    private bool _seeking, _canSkipNext;
+    private TimeSpan _mediaPosition;
+    private string _artAppId = string.Empty, _iconAppId = string.Empty;
+    private ImageSource? _appIcon;
+    private TimeSpan? _seekTo;
+    private DateTime _seekAt;
+    private readonly System.Windows.Shapes.Ellipse _seekDot = new() { Width = 9, Height = 9, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Hidden, RenderTransform = new TranslateTransform() };
     private readonly System.Windows.Shapes.Path _mediaPlayGlyph;
     private readonly System.Windows.Shapes.Path _mediaNextGlyph;
     private readonly StackPanel _quickLinksSection;
@@ -431,22 +441,44 @@ public sealed class AuraStartMenuWindow : Window
         _mediaProgTrack.Child = _mediaProgressFill;
         trackStack.Children.Add(_mediaTitleText);
         trackStack.Children.Add(_mediaArtistText);
-        trackStack.Children.Add(_mediaProgTrack);
+        // The line is too thin to grab, so a taller clear strip around it takes the mouse.
+        var seekBar = new Border { Height = 14, Margin = new Thickness(0, 1, 0, -4), Background = Brushes.Transparent, Cursor = Cursors.Hand, Child = new Grid { Children = { _mediaProgTrack, _seekDot } }, ToolTip = "Drag to seek" };
+        _mediaProgTrack.Margin = new Thickness(0);
+        _mediaProgTrack.VerticalAlignment = VerticalAlignment.Center;
+        seekBar.MouseLeftButtonDown += (_, e) => { if (_mediaDuration > TimeSpan.Zero && seekBar.CaptureMouse()) { _seeking = true; ShowSeek(e.GetPosition(_mediaProgTrack).X); e.Handled = true; } };
+        seekBar.MouseMove += (_, e) => { if (_seeking) ShowSeek(e.GetPosition(_mediaProgTrack).X); };
+        seekBar.MouseLeftButtonUp += async (_, e) =>
+        {
+            if (!_seeking) return;
+            var target = TimeSpan.FromTicks((long)(_mediaDuration.Ticks * ShowSeek(e.GetPosition(_mediaProgTrack).X)));
+            seekBar.ReleaseMouseCapture();
+            e.Handled = true;
+            await SeekAsync(target);
+            await RefreshMediaAsync();
+        };
+        seekBar.LostMouseCapture += (_, _) => _seeking = false;
+        _mediaTimer.Tick += async (_, _) =>
+        {
+            if (!IsVisible) _mediaTimer.Stop();
+            else await RefreshMediaAsync();
+        };
+        trackStack.Children.Add(seekBar);
         Grid.SetColumn(trackStack, 1);
         mediaBody.Children.Add(trackStack);
 
         var mediaBtns = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         _mediaPlayGlyph = new System.Windows.Shapes.Path { Data = Geometry.Parse("M 3,2 L 10,6 L 3,10 Z"), Width = 10, Height = 10, Stretch = Stretch.Uniform };
-        var playBtn = WrapSmallMediaBtn(_mediaPlayGlyph, "Play / Pause", () =>
+        var playBtn = WrapSmallMediaBtn(_mediaPlayGlyph, "Play / Pause", async () =>
         {
-            WindowsMediaSessionReader.TryTogglePlayPause();
-            _ = RefreshMediaAsync();
+            await Task.Run(() => WindowsMediaSessionReader.TryTogglePlayPause());
+            await RefreshMediaAsync();
         });
         _mediaNextGlyph = new System.Windows.Shapes.Path { Data = Geometry.Parse("M 2,2 L 8,6 L 2,10 Z M 9,2 V 10"), StrokeThickness = 1.4, Width = 10, Height = 10, Stretch = Stretch.Uniform };
-        var nextBtn = WrapSmallMediaBtn(_mediaNextGlyph, "Next track", () =>
+        var nextBtn = WrapSmallMediaBtn(_mediaNextGlyph, "Next track, or 10 seconds ahead", async () =>
         {
-            WindowsMediaSessionReader.TrySkipNext();
-            _ = RefreshMediaAsync();
+            if (_canSkipNext) await Task.Run(() => WindowsMediaSessionReader.TrySkipNext());
+            else if (_mediaDuration > TimeSpan.Zero) await SeekAsync(TimeSpan.FromTicks(Math.Min(_mediaDuration.Ticks, (_mediaPosition + TimeSpan.FromSeconds(10)).Ticks)));
+            await RefreshMediaAsync();
         });
         mediaBtns.Children.Add(playBtn);
         mediaBtns.Children.Add(nextBtn);
@@ -1000,6 +1032,7 @@ public sealed class AuraStartMenuWindow : Window
         _mediaArtistText.Foreground = mutedBrush;
         _mediaProgTrack.Background = _pillBgBrush;
         _mediaProgressFill.Background = accentBrush;
+        _seekDot.Fill = accentBrush;
         _mediaPlayGlyph.Fill = inkBrush;
         _mediaNextGlyph.Fill = inkBrush;
         _mediaNextGlyph.Stroke = inkBrush;
@@ -1329,6 +1362,7 @@ public sealed class AuraStartMenuWindow : Window
             _ = RefreshWeatherAsync();
         }
         _ = RefreshMediaAsync();
+        _mediaTimer.Start();
 
         _openSpring.Configure(
             dampingRatio: OpenDamping,
@@ -1374,6 +1408,50 @@ public sealed class AuraStartMenuWindow : Window
         catch { }
     }
 
+    private async Task SeekAsync(TimeSpan target)
+    {
+        _seekTo = target;
+        _seekAt = DateTime.UtcNow;
+        _mediaPosition = target;
+        if (!await Task.Run(() => WindowsMediaSessionReader.TrySeek(target))) _seekTo = null; // refused: show where it really is
+    }
+
+    private ImageSource? AppIcon(string appId)
+    {
+        if (appId != _iconAppId)
+        {
+            _iconAppId = appId;
+            _appIcon = appId.Length == 0 ? null : NativeStockIconExtractor.GetShellItemIcon("shell:AppsFolder\\" + appId, 128);
+        }
+        return _appIcon;
+    }
+
+    /// <summary>Draws the bar where the pointer is and returns that place as a share of the track.</summary>
+    private double ShowSeek(double x)
+    {
+        double share = Math.Max(0, Math.Min(1, x / Math.Max(1, _mediaProgTrack.ActualWidth)));
+        SetBar(share);
+        return share;
+    }
+
+    private void SetBar(double share)
+    {
+        _mediaProgressFill.Width = _mediaProgTrack.ActualWidth * share;
+        ((TranslateTransform)_seekDot.RenderTransform).X = _mediaProgressFill.Width - _seekDot.Width / 2;
+        _seekDot.Visibility = _mediaDuration > TimeSpan.Zero ? Visibility.Visible : Visibility.Hidden;
+    }
+
+    /// <summary>
+    /// A player can report the old place for a moment after a jump. Show where it was sent until it catches up,
+    /// or until it has had long enough that the old place must be the truth.
+    /// </summary>
+    public static TimeSpan ShownPosition(TimeSpan reported, TimeSpan? seekTo, TimeSpan since, bool playing)
+    {
+        if (seekTo is not TimeSpan target || since > TimeSpan.FromSeconds(5)) return reported;
+        TimeSpan expected = playing ? target + since : target;
+        return Math.Abs((reported - expected).TotalSeconds) < 3 ? reported : expected;
+    }
+
     private async Task RefreshMediaAsync()
     {
         try
@@ -1381,17 +1459,29 @@ public sealed class AuraStartMenuWindow : Window
             var snap = await WindowsMediaSessionReader.GetCurrentSessionAsync(_lastMediaTrackKey).ConfigureAwait(false);
             await Dispatcher.InvokeAsync(() =>
             {
-                if (!snap.HasSession || string.IsNullOrWhiteSpace(snap.Title))
+                // Some players give no title; show those by name while they play, and keep them when paused.
+                bool show = snap.HasSession && (!string.IsNullOrWhiteSpace(snap.Title) || snap.IsPlaying || snap.SourceApp == _mediaShownSource);
+                _mediaShownSource = show ? snap.SourceApp : null;
+                _mediaDuration = show ? snap.Duration : TimeSpan.Zero;
+                if (!show)
                 {
                     _mediaTitleText.Text = "Idle";
                     _mediaArtistText.Text = "No active media";
-                    _mediaProgressFill.Width = 0;
+                    SetBar(0);
                     _mediaArtImage.Source = null;
+                    _lastMediaTrackKey = string.Empty; // or the same song would come back without its picture
                     _mediaPlayGlyph.Data = Geometry.Parse("M 3,2 L 10,6 L 3,10 Z");
                     return;
                 }
 
-                _mediaTitleText.Text = snap.Title;
+                _canSkipNext = snap.CanSkipNext;
+                if (snap.SourceAppId != _artAppId)
+                {
+                    // Another player: its predecessor's picture does not belong to it.
+                    _artAppId = snap.SourceAppId;
+                    _mediaArtImage.Source = null;
+                }
+                _mediaTitleText.Text = string.IsNullOrWhiteSpace(snap.Title) ? snap.SourceApp : snap.Title;
                 _mediaArtistText.Text = string.IsNullOrWhiteSpace(snap.Artist) ? snap.SourceApp : snap.Artist;
                 _mediaPlayGlyph.Data = snap.IsPlaying
                     ? Geometry.Parse("M 2.5,2 H 5 V 10 H 2.5 Z M 7,2 H 9.5 V 10 H 7 Z")
@@ -1399,10 +1489,15 @@ public sealed class AuraStartMenuWindow : Window
 
                 if (snap.Duration.TotalSeconds > 0)
                 {
-                    double frac = Math.Max(0, Math.Min(1, snap.Position.TotalSeconds / snap.Duration.TotalSeconds));
-                    _mediaProgressFill.Width = 104 * frac;
+                    TimeSpan position = ShownPosition(snap.Position, _seekTo, DateTime.UtcNow - _seekAt, snap.IsPlaying);
+                    double frac = Math.Max(0, Math.Min(1, position.TotalSeconds / snap.Duration.TotalSeconds));
+                    _mediaPosition = position;
+                    if (!_seeking) SetBar(frac);
                 }
-                else _mediaProgressFill.Width = 0;
+                else SetBar(0);
+                if (snap.ThumbnailFetched && snap.ThumbnailBytes == null) _mediaArtImage.Source = null; // not the last song's
+                if (_mediaArtImage.Source == null && (snap.ThumbnailBytes == null || snap.ThumbnailBytes.Length == 0))
+                    _mediaArtImage.Source = AppIcon(snap.SourceAppId);
 
                 if (snap.ThumbnailFetched && snap.ThumbnailBytes != null && snap.ThumbnailBytes.Length > 0)
                 {
@@ -1413,7 +1508,7 @@ public sealed class AuraStartMenuWindow : Window
                         var bi = new BitmapImage();
                         bi.BeginInit();
                         bi.StreamSource = ms;
-                        bi.DecodePixelWidth = 76;
+                        bi.DecodePixelWidth = 128;
                         bi.CacheOption = BitmapCacheOption.OnLoad;
                         bi.EndInit();
                         bi.Freeze();

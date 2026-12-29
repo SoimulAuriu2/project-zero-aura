@@ -13,6 +13,10 @@ public sealed class MediaSessionSnapshot
     public string SourceApp { get; set; } = string.Empty;
     public TimeSpan Position { get; set; }
     public TimeSpan Duration { get; set; }
+    /// <summary>The player's app ID, for its icon when a track has no cover.</summary>
+    public string SourceAppId { get; set; } = string.Empty;
+    /// <summary>False for a single video or clip: there is no next track to go to.</summary>
+    public bool CanSkipNext { get; set; }
     public byte[]? ThumbnailBytes { get; set; }
     public bool ThumbnailFetched { get; set; }
 
@@ -103,6 +107,9 @@ public static class WindowsMediaSessionReader
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
     private delegate int AsyncCloseDelegate(IntPtr self);
 
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate int ChangePositionDelegate(IntPtr self, long position, out IntPtr asyncOp);
+
     [DllImport("combase.dll", PreserveSig = true)]
     private static extern int RoInitialize(int initType);
 
@@ -164,6 +171,39 @@ public static class WindowsMediaSessionReader
 
     public static bool TrySkipNext() => RunSessionCommand(slot: 16);
     public static bool TrySkipPrevious() => RunSessionCommand(slot: 17);
+
+    /// <summary>Jumps to a place in the current track, counted from its start.</summary>
+    public static bool TrySeek(TimeSpan position)
+    {
+        IntPtr manager = IntPtr.Zero, session = IntPtr.Zero, timeline = IntPtr.Zero, op = IntPtr.Zero;
+        try
+        {
+            TryRoInitializeMta();
+            manager = AcquireSessionManager();
+            if (manager == IntPtr.Zero) return false;
+            session = AcquireBestSession(manager, out _);
+            if (session == IntPtr.Zero) return false;
+
+            long start = 0;
+            if (GetVtblDelegate<GetObjectDelegate>(session, 8)(session, out timeline) == 0 && timeline != IntPtr.Zero)
+                GetVtblDelegate<GetInt64Delegate>(timeline, 6)(timeline, out start);
+
+            var change = GetVtblDelegate<ChangePositionDelegate>(session, 24);
+            if (change(session, start + position.Ticks, out op) != 0 || op == IntPtr.Zero) return false;
+            bool ok = WaitForAsyncOperation(op, 750) &&
+                GetVtblDelegate<AsyncGetResultsBoolDelegate>(op, 8)(op, out byte result) == 0 && result != 0;
+            CloseAsyncOp(op);
+            return ok;
+        }
+        catch { return false; }
+        finally
+        {
+            ReleaseComPtr(op);
+            ReleaseComPtr(timeline);
+            ReleaseComPtr(session);
+            ReleaseComPtr(manager);
+        }
+    }
 
     /// <summary>
     /// Formats a media timeline TimeSpan cleanly ("m:ss", or "h:mm:ss" when 1 hour or longer).
@@ -239,12 +279,15 @@ public static class WindowsMediaSessionReader
             var getSource = GetVtblDelegate<GetHStringDelegate>(session, 6);
             if (getSource(session, out IntPtr hSource) == 0 && hSource != IntPtr.Zero)
             {
-                snapshot.SourceApp = FormatSourceAppName(ReadAndDeleteHString(hSource));
+                snapshot.SourceAppId = ReadAndDeleteHString(hSource);
+                snapshot.SourceApp = FormatSourceAppName(snapshot.SourceAppId);
             }
             else
             {
                 snapshot.SourceApp = "NOW PLAYING";
             }
+
+            snapshot.CanSkipNext = HasNextTrack(session);
 
             // Read timeline properties (slot 8)
             try
@@ -260,6 +303,9 @@ public static class WindowsMediaSessionReader
                     getEnd(timeline, out endTicks);
                     getPos(timeline, out posTicks);
                     long dur = Math.Max(0, endTicks - startTicks);
+                    // Players report the position now and then, not while it moves: add the time since.
+                    if (isPlaying && GetVtblDelegate<GetInt64Delegate>(timeline, 11)(timeline, out long updated) == 0 && updated > 0)
+                        posTicks += Math.Max(0, DateTime.UtcNow.ToFileTimeUtc() - updated);
                     long pos = Math.Max(0, Math.Min(dur > 0 ? dur : long.MaxValue, posTicks - startTicks));
                     snapshot.Duration = TimeSpan.FromTicks(dur);
                     snapshot.Position = TimeSpan.FromTicks(pos);
@@ -314,8 +360,9 @@ public static class WindowsMediaSessionReader
     /// <summary>
     /// Selects the most relevant SMTC session:
     /// 1) First session actively playing
-    /// 2) Current session reported by Windows
-    /// 3) First available session with a non-empty pointer
+    /// 2) Current session reported by Windows, if it has a title
+    /// 3) Any session with a title: a paused video on a website beats an unnamed clip
+    /// 4) Current session, then the first available one
     /// </summary>
     private static IntPtr AcquireBestSession(IntPtr manager, out bool isPlaying)
     {
@@ -323,6 +370,7 @@ public static class WindowsMediaSessionReader
         IntPtr sessionsVec = IntPtr.Zero;
         IntPtr currentSession = IntPtr.Zero;
         IntPtr firstSession = IntPtr.Zero;
+        IntPtr titledSession = IntPtr.Zero;
 
         try
         {
@@ -360,7 +408,11 @@ public static class WindowsMediaSessionReader
                             return candidate;
                         }
 
-                        if (firstSession == IntPtr.Zero)
+                        if (titledSession == IntPtr.Zero && HasTitle(candidate))
+                        {
+                            titledSession = candidate;
+                        }
+                        else if (firstSession == IntPtr.Zero)
                         {
                             firstSession = candidate;
                         }
@@ -370,6 +422,13 @@ public static class WindowsMediaSessionReader
                         }
                     }
                 }
+            }
+
+            if (titledSession != IntPtr.Zero && (currentSession == IntPtr.Zero || !HasTitle(currentSession)))
+            {
+                IntPtr ret = titledSession;
+                titledSession = IntPtr.Zero;
+                return ret;
             }
 
             if (currentSession != IntPtr.Zero)
@@ -389,12 +448,49 @@ public static class WindowsMediaSessionReader
         catch { }
         finally
         {
+            ReleaseComPtr(titledSession);
             ReleaseComPtr(firstSession);
             ReleaseComPtr(currentSession);
             ReleaseComPtr(sessionsVec);
         }
 
         return IntPtr.Zero;
+    }
+
+    private static bool HasNextTrack(IntPtr session)
+    {
+        IntPtr info = IntPtr.Zero, controls = IntPtr.Zero;
+        try
+        {
+            return GetVtblDelegate<GetObjectDelegate>(session, 9)(session, out info) == 0 && info != IntPtr.Zero
+                && GetVtblDelegate<GetObjectDelegate>(info, 6)(info, out controls) == 0 && controls != IntPtr.Zero
+                && GetVtblDelegate<AsyncGetResultsBoolDelegate>(controls, 12)(controls, out byte next) == 0 && next != 0;
+        }
+        catch { return false; }
+        finally
+        {
+            ReleaseComPtr(controls);
+            ReleaseComPtr(info);
+        }
+    }
+
+    private static bool HasTitle(IntPtr session)
+    {
+        IntPtr op = IntPtr.Zero, props = IntPtr.Zero, title = IntPtr.Zero;
+        try
+        {
+            if (GetVtblDelegate<TryGetMediaPropsDelegate>(session, 7)(session, out op) != 0 || op == IntPtr.Zero) return false;
+            if (WaitForAsyncOperation(op, 300) && GetVtblDelegate<AsyncGetResultsPtrDelegate>(op, 8)(op, out props) == 0 && props != IntPtr.Zero)
+                GetVtblDelegate<GetHStringDelegate>(props, 6)(props, out title);
+            CloseAsyncOp(op);
+            return title != IntPtr.Zero && !string.IsNullOrWhiteSpace(ReadAndDeleteHString(title));
+        }
+        catch { return false; }
+        finally
+        {
+            ReleaseComPtr(props);
+            ReleaseComPtr(op);
+        }
     }
 
     private static bool IsSessionPlaying(IntPtr session)
