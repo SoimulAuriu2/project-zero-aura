@@ -283,7 +283,7 @@ public static class NativeStockIconExtractor
         }
         catch { }
 
-        lock (CacheLock) { Cache[cacheKey] = extracted; }
+        if (extracted != null) lock (CacheLock) { Cache[cacheKey] = extracted; }
         return extracted;
     }
 
@@ -337,7 +337,7 @@ public static class NativeStockIconExtractor
             extracted = GetFileIcon(expanded);
         }
 
-        lock (CacheLock) { Cache[cacheKey] = extracted; }
+        if (extracted != null) lock (CacheLock) { Cache[cacheKey] = extracted; }
         return extracted;
     }
 

@@ -301,6 +301,23 @@ public static class StartMenuAppCatalog
             results.Add(shellApp);
         }
 
+        // Games and portable apps often have only a Desktop shortcut.
+        foreach (var folder in new[] { Environment.SpecialFolder.DesktopDirectory, Environment.SpecialFolder.CommonDesktopDirectory })
+        {
+            try
+            {
+                foreach (string lnk in Directory.EnumerateFiles(Environment.GetFolderPath(folder), "*.lnk"))
+                {
+                    string? target = NativeStockIconExtractor.ResolveShortcutTargetPath(lnk);
+                    if (target == null || !target.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) continue;
+                    string name = (ShownName(lnk) ?? Path.GetFileNameWithoutExtension(lnk)).Trim();
+                    if (name.Length == 0 || IsNoiseShortcut(name) || !seen.Add(name)) continue;
+                    results.Add(new StartMenuAppEntry { Name = name, ShortcutPath = lnk });
+                }
+            }
+            catch { }
+        }
+
         return results.OrderBy(e => e.Name, StringComparer.OrdinalIgnoreCase).ToList();
     }
 

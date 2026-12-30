@@ -188,7 +188,6 @@ public sealed class OptimizationAndStartMenuTests
         Assert.Contains("Keyboard.Focus(_searchBox)", src, StringComparison.Ordinal);
         Assert.Contains("HydrateResultIconsAsync", src, StringComparison.Ordinal);
         Assert.Contains("ScrollUnit.Pixel", src, StringComparison.Ordinal);
-        Assert.Contains("HydrateVisibleResultIcons", src, StringComparison.Ordinal);
         Assert.Contains("int.MaxValue", src, StringComparison.Ordinal);
         Assert.DoesNotContain("new ScrollViewer", src, StringComparison.Ordinal);
         Assert.DoesNotContain("FindTagged<", src, StringComparison.Ordinal);
@@ -197,7 +196,7 @@ public sealed class OptimizationAndStartMenuTests
 
         string csprojSrc = File.ReadAllText(Path.Combine(FindRepoRoot(), "src", "ZeroAura.Personalization", "ZeroAura.Personalization.csproj"));
         Assert.Contains("<AssemblyTitle>ZERO AURA</AssemblyTitle>", csprojSrc, StringComparison.Ordinal);
-        Assert.Contains("<Version>1.6.9</Version>", csprojSrc, StringComparison.Ordinal);
+        Assert.Contains("<Version>1.7.0</Version>", csprojSrc, StringComparison.Ordinal);
 
         string appCs = File.ReadAllText(Path.Combine(FindRepoRoot(), "src", "ZeroAura.Personalization", "App.xaml.cs"));
         Assert.Contains("vm.CustomStartMenuEnabled", appCs, StringComparison.Ordinal);

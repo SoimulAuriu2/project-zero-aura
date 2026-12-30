@@ -91,7 +91,6 @@ public sealed class AuraStartMenuWindow : Window
     private readonly AuraSpringAnimator _openSpring;
     private readonly AuraSpringAnimator _scrollSpring;
     private ScrollViewer? _resultsScrollViewer;
-    private bool _scrollHooked;
     private readonly DispatcherTimer _idleEvictTimer;
     private double _dpiScaleX = 1.0;
     private double _dpiScaleY = 1.0;
@@ -1623,14 +1622,7 @@ public sealed class AuraStartMenuWindow : Window
 
     private void EnsureResultsScrollViewerHooked()
     {
-        if (_scrollHooked) return;
-        _resultsScrollViewer = FindVisualChild<ScrollViewer>(_resultsList);
-        if (_resultsScrollViewer == null) return;
-        _scrollHooked = true;
-        _resultsScrollViewer.ScrollChanged += (_, _) =>
-        {
-            if (_resultsScrollViewer != null) HydrateVisibleResultIcons(_resultsScrollViewer);
-        };
+        _resultsScrollViewer ??= FindVisualChild<ScrollViewer>(_resultsList);
     }
 
     private void OnResultsPreviewMouseWheel(object sender, MouseWheelEventArgs e)
@@ -1657,16 +1649,6 @@ public sealed class AuraStartMenuWindow : Window
         e.Handled = true;
     }
 
-    private void HydrateVisibleResultIcons(ScrollViewer sv)
-    {
-        if (_resultsList.ItemsSource is not IReadOnlyList<StartMenuSearchItem> items || items.Count == 0) return;
-        int first = Math.Max(0, (int)Math.Floor(sv.VerticalOffset / 46.0));
-        var slice = items.Skip(first).Take(14).Where(it => it.NeedsAsyncIconLoad).ToList();
-        if (slice.Count == 0) return;
-        int gen = Interlocked.Increment(ref _iconHydrateGen);
-        HydrateResultIconsAsync(slice, gen);
-    }
-
     private static T? FindVisualChild<T>(DependencyObject parent) where T : DependencyObject
     {
         int count = VisualTreeHelper.GetChildrenCount(parent);
@@ -1682,7 +1664,8 @@ public sealed class AuraStartMenuWindow : Window
 
     private void HydrateResultIconsAsync(IReadOnlyList<StartMenuSearchItem> items, int gen)
     {
-        var pending = items.Where(it => it.NeedsAsyncIconLoad).Take(12).ToList();
+        // All of them: rows are also reached by the scrollbar and the arrow keys. A newer list cancels this one.
+        var pending = items.Where(it => it.NeedsAsyncIconLoad).ToList();
         if (pending.Count == 0) return;
 
         Task.Run(() =>

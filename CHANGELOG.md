@@ -2,6 +2,16 @@
 
 All notable changes to **ZERO AURA** are documented in this file. Every released version is listed individually from newest to oldest.
 
+## [1.7.0] - 2026-12-30
+
+### Added
+- Right-click the Start button in the Dock to open Task Manager.
+
+### Fixed
+- Start menu and search: every row now gets its icon, also after scrolling with the scrollbar or arrow keys, and an icon that failed to load is tried again.
+- Apps that only have a Desktop shortcut, such as games and portable apps, are now listed in the Start menu and search.
+- Running apps without a window icon, such as some apps run as administrator, now show the icon of their program file in the Dock.
+
 ## [1.6.9] - 2026-12-30
 
 ### Added

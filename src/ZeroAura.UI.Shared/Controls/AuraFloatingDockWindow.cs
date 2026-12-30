@@ -1042,6 +1042,17 @@ public sealed partial class AuraFloatingDockWindow : Window
 
         Color accent = TryFindResource("AuraAccentColor") is Color a ? a : Color.FromRgb(0x82, 0xAC, 0xD9);
 
+        var startMenu = MakeCustomizeMenu();
+        var taskManager = new MenuItem { Header = "Task Manager" };
+        taskManager.Click += (_, _) =>
+        {
+            // Throws when the admin prompt is declined.
+            try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("taskmgr.exe") { UseShellExecute = true }); }
+            catch (System.ComponentModel.Win32Exception) { }
+        };
+        startMenu.Items.Insert(0, taskManager);
+        startMenu.Items.Insert(1, new Separator());
+
         var startItem = MakeDockIconButton(
             "Start", MakeWindows11StartLogo(), false,
             () =>
@@ -1056,7 +1067,7 @@ public sealed partial class AuraFloatingDockWindow : Window
                     keybd_event(VkLwin, 0, KeyEventFKeyUp, UIntPtr.Zero);
                 }
             },
-            isDark: _isDark, menu: MakeCustomizeMenu());
+            isDark: _isDark, menu: startMenu);
         startItem.IsPinnedItem = true;
         startItem.Slot.PreviewMouseLeftButtonDown += (_, _) => StartPressedUtc = DateTime.UtcNow;
         _pinnedItems.Add(startItem);
@@ -1354,7 +1365,9 @@ public sealed partial class AuraFloatingDockWindow : Window
             return cached;
         }
         var extracted = (isStoreApp ? NativeStockIconExtractor.GetShellItemIcon(AppsFolderPrefix + entry.AppId, 64) : null)
-            ?? TryGetWindowIcon(entry.Hwnd);
+            ?? TryGetWindowIcon(entry.Hwnd)
+            // Apps run as admin do not answer WM_GETICON, and some set no window icon at all.
+            ?? NativeStockIconExtractor.GetShellItemIcon(entry.ExePath, 64);
         if (extracted != null && !string.IsNullOrEmpty(cacheKey))
         {
             if (_runningIconCache.Count > 48) _runningIconCache.Clear();
