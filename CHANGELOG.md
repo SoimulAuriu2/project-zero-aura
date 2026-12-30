@@ -30,6 +30,8 @@ All notable changes to **ZERO AURA** are documented in this file. Every released
 - The seek bar keeps the song's length when a player (Firefox, LibreWolf) stops sending it, and is wider.
 - The cover follows the song in browsers that swap the picture after the title.
 - A slow player no longer skips two songs.
+- Widgets no longer sit on top of an app that was at the back of the window order.
+- Widgets now pause while covered or while a game is full screen, as intended; this had never started.
 
 ## [1.6.6] - 2026-12-29
 

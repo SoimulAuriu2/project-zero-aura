@@ -48,6 +48,9 @@ public sealed class DesktopOcclusionMonitor
     }
 
     [DllImport("user32.dll")]
+    private static extern bool SetWindowPos(IntPtr hWnd, IntPtr after, int x, int y, int cx, int cy, uint flags);
+
+    [DllImport("user32.dll")]
     private static extern IntPtr SetWinEventHook(
         uint eventMin, uint eventMax, IntPtr hmodWinEventProc, WinEventDelegate lpfnWinEventProc,
         uint idProcess, uint idThread, uint dwFlags);
@@ -254,7 +257,17 @@ public sealed class DesktopOcclusionMonitor
                       eventType == EventSystemMinimizeStart ||
                       eventType == EventSystemMinimizeEnd ||
                       eventType == EventSystemSwitchEnd;
+        if (urgent) SinkWidgets();
         ScheduleEvaluate(immediate: urgent);
+    }
+
+    // A widget only goes to the back when it moves itself, so an app already at the back stayed under it.
+    private void SinkWidgets()
+    {
+        if (IsDesktopClass(GetForegroundWindow())) return; // the raised desktop would cover them
+        IntPtr[] handles;
+        lock (_lock) handles = _widgets.Keys.ToArray();
+        foreach (var h in handles) SetWindowPos(h, new IntPtr(1), 0, 0, 0, 0, 0x13); // HWND_BOTTOM; no move, size or focus
     }
 
     private void ScheduleEvaluate(bool immediate)
@@ -381,6 +394,7 @@ public sealed class DesktopOcclusionMonitor
 
             long ex = GetWindowLongPtr64(hwnd, GwlExStyle).ToInt64();
             if ((ex & WsExToolWindow) != 0) return true;
+            if ((ex & 0x20) != 0) return true; // click-through overlays (GPU, game bar) hide nothing
 
             string cls = GetWindowClass(hwnd);
             if (cls is "Progman" or "WorkerW" or "Shell_TrayWnd" or "Shell_SecondaryTrayWnd" or "Windows.UI.Core.CoreWindow")

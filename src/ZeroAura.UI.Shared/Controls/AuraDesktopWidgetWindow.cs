@@ -261,7 +261,6 @@ public sealed partial class AuraDesktopWidgetWindow : Window
             RestorePosition();
             LookBehind();
             StartOrStopTimer();
-            if (_hwnd != IntPtr.Zero) DesktopOcclusionMonitor.Shared.Register(_hwnd, OnOcclusionChanged);
         };
         Closed += (_, _) =>
         {
@@ -289,6 +288,8 @@ public sealed partial class AuraDesktopWidgetWindow : Window
             _hwndSource?.AddHook(WndProc);
 
             SetWindowPos(_hwnd, HwndBottom, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpNoActivate);
+            // Here, not in Loaded: Loaded runs first, before there is a handle.
+            DesktopOcclusionMonitor.Shared.Register(_hwnd, OnOcclusionChanged);
         }
         catch { }
     }
@@ -321,7 +322,8 @@ public sealed partial class AuraDesktopWidgetWindow : Window
 
     private void OnOcclusionChanged(bool occluded)
     {
-        if (occluded)
+        // A running focus timer has to finish on time, covered or not.
+        if (occluded && _kind != WidgetKind.FocusTimer)
         {
             _isSleeping = true;
             _timer.Stop();
