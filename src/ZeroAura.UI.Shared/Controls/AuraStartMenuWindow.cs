@@ -137,7 +137,7 @@ public sealed class AuraStartMenuWindow : Window
     private readonly DispatcherTimer _mediaTimer = new(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(1) };
     private TimeSpan _mediaDuration;
     private string? _mediaShownSource;
-    private bool _seeking, _canSkipNext;
+    private bool _seeking, _canSkipNext, _canSkipPrevious;
     private TimeSpan _mediaPosition;
     private string _artAppId = string.Empty, _iconAppId = string.Empty;
     private ImageSource? _appIcon;
@@ -145,7 +145,7 @@ public sealed class AuraStartMenuWindow : Window
     private DateTime _seekAt;
     private readonly System.Windows.Shapes.Ellipse _seekDot = new() { Width = 9, Height = 9, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Hidden, RenderTransform = new TranslateTransform() };
     private readonly System.Windows.Shapes.Path _mediaPlayGlyph;
-    private readonly System.Windows.Shapes.Path _mediaNextGlyph;
+    private readonly System.Windows.Shapes.Path _mediaNextGlyph, _mediaBackGlyph;
     private readonly StackPanel _quickLinksSection;
     private readonly TextBlock _quickLinksHeading;
     private readonly UniformGrid _quickLinksGrid;
@@ -203,6 +203,7 @@ public sealed class AuraStartMenuWindow : Window
     private bool _isDark = true;
     private bool _reducedTransparency;
     private string _lastMediaTrackKey = string.Empty;
+    private byte[]? _artBytes;
     private StartMenuAppearanceOptions _options = new();
 
     private Color _surfaceColor = Color.FromRgb(0x14, 0x18, 0x22);
@@ -457,7 +458,6 @@ public sealed class AuraStartMenuWindow : Window
             if (!IsVisible) _mediaTimer.Stop();
             else await RefreshMediaAsync();
         };
-        trackStack.Children.Add(seekBar);
         Grid.SetColumn(trackStack, 1);
         mediaBody.Children.Add(trackStack);
 
@@ -475,16 +475,26 @@ public sealed class AuraStartMenuWindow : Window
             else if (_mediaDuration > TimeSpan.Zero) await SeekAsync(TimeSpan.FromTicks(Math.Min(_mediaDuration.Ticks, (_mediaPosition + TimeSpan.FromSeconds(10)).Ticks)));
             await RefreshMediaAsync();
         });
+        _mediaBackGlyph = new System.Windows.Shapes.Path { Data = Geometry.Parse("M 9,2 L 3,6 L 9,10 Z M 2,2 V 10"), StrokeThickness = 1.4, Width = 10, Height = 10, Stretch = Stretch.Uniform };
+        var backBtn = WrapSmallMediaBtn(_mediaBackGlyph, "Previous track, 10 seconds back, or start over", async () =>
+        {
+            if (_canSkipPrevious) await Task.Run(() => WindowsMediaSessionReader.TrySkipPrevious());
+            // Without a length the position is unknown too, and starting over still works.
+            else await SeekAsync(_mediaDuration > TimeSpan.Zero ? TimeSpan.FromTicks(Math.Max(0, (_mediaPosition - TimeSpan.FromSeconds(10)).Ticks)) : TimeSpan.Zero);
+            await RefreshMediaAsync();
+        });
+        mediaBtns.Children.Add(backBtn);
         mediaBtns.Children.Add(playBtn);
         mediaBtns.Children.Add(nextBtn);
         Grid.SetColumn(mediaBtns, 2);
         mediaBody.Children.Add(mediaBtns);
         mediaInner.Children.Add(mediaBody);
+        mediaInner.Children.Add(seekBar); // across the whole card: beside the buttons it was too short to drag
         mediaCard.Child = mediaInner;
         sideStack.Children.Add(mediaCard);
 
         // 4. Quick Links (borderless whisper-hover rows)
-        _quickLinksSection = new StackPanel { Margin = new Thickness(0, 6, 0, 14) };
+        _quickLinksSection = new StackPanel { Margin = new Thickness(0, 0, 0, 6) };
         _quickLinksHeading = new TextBlock { Text = "Places", FontSize = 11, FontWeight = FontWeights.SemiBold, Margin = new Thickness(8, 0, 0, 6) };
         _quickLinksSection.Children.Add(_quickLinksHeading);
         _quickLinksGrid = new UniformGrid { Columns = 2 };
@@ -1031,6 +1041,8 @@ public sealed class AuraStartMenuWindow : Window
         _mediaPlayGlyph.Fill = inkBrush;
         _mediaNextGlyph.Fill = inkBrush;
         _mediaNextGlyph.Stroke = inkBrush;
+        _mediaBackGlyph.Fill = inkBrush;
+        _mediaBackGlyph.Stroke = inkBrush;
 
         _quickLinksHeading.Foreground = mutedBrush;
         _tasksHeading.Foreground = mutedBrush;
@@ -1476,7 +1488,7 @@ public sealed class AuraStartMenuWindow : Window
     {
         try
         {
-            var snap = await WindowsMediaSessionReader.GetCurrentSessionAsync(_lastMediaTrackKey).ConfigureAwait(false);
+            var snap = await WindowsMediaSessionReader.GetCurrentSessionAsync().ConfigureAwait(false);
             await Dispatcher.InvokeAsync(() =>
             {
                 // Some players give no title; show those by name while they play, and keep them when paused.
@@ -1496,6 +1508,7 @@ public sealed class AuraStartMenuWindow : Window
                 }
 
                 _canSkipNext = snap.CanSkipNext;
+                _canSkipPrevious = snap.CanSkipPrevious;
                 if (snap.SourceAppId != _artAppId)
                 {
                     // Another player: its predecessor's picture does not belong to it.
@@ -1516,13 +1529,15 @@ public sealed class AuraStartMenuWindow : Window
                     if (!_seeking) SetBar(frac);
                 }
                 else SetBar(0);
-                if (snap.ThumbnailFetched && snap.ThumbnailBytes == null) _mediaArtImage.Source = null; // not the last song's
+                // A picture that failed to read once is kept while the song is the same.
+                if (snap.ThumbnailBytes == null && snap.TrackKey != _lastMediaTrackKey) { _mediaArtImage.Source = null; _artBytes = null; }
                 if (_mediaArtImage.Source == null && (snap.ThumbnailBytes == null || snap.ThumbnailBytes.Length == 0))
                     _mediaArtImage.Source = AppIcon(snap.SourceAppId);
 
-                if (snap.ThumbnailFetched && snap.ThumbnailBytes != null && snap.ThumbnailBytes.Length > 0)
+                if (snap.ThumbnailBytes is { Length: > 0 } art && (_mediaArtImage.Source == null || _artBytes == null || !art.SequenceEqual(_artBytes)))
                 {
                     _lastMediaTrackKey = snap.TrackKey;
+                    _artBytes = art;
                     try
                     {
                         using var ms = new MemoryStream(snap.ThumbnailBytes, writable: false);
@@ -1552,7 +1567,6 @@ public sealed class AuraStartMenuWindow : Window
         {
             _defaultRightView.Visibility = Visibility.Visible;
             _searchResultsView.Visibility = Visibility.Collapsed;
-            _pinnedHeading.Text = "Pinned";
             return;
         }
 
@@ -1872,6 +1886,8 @@ public sealed class AuraStartMenuWindow : Window
         _pinnedGrid.Children.Clear();
         var inkBrush = FrozenBrush(_inkPrimary);
         int maxPinned = _pinnedColumns * 3;
+        int hidden = _pinnedApps.Count - maxPinned;
+        _pinnedHeading.Text = hidden > 0 ? $"Pinned · {hidden} more don't fit" : "Pinned";
 
         foreach (var app in _pinnedApps.Take(maxPinned))
         {
@@ -2085,8 +2101,8 @@ public sealed class AuraStartMenuWindow : Window
         {
             CornerRadius = new CornerRadius(16),
             BorderThickness = new Thickness(1),
-            Padding = new Thickness(14, 12, 14, 12),
-            Margin = new Thickness(0, 0, 0, 12)
+            Padding = new Thickness(14, 9, 14, 9),
+            Margin = new Thickness(0, 0, 0, 8)
         };
         _sideCards.Add(b);
         return b;
@@ -2160,7 +2176,7 @@ public sealed class AuraStartMenuWindow : Window
     {
         var b = new Border
         {
-            Width = 26,
+            Width = 21, // three of them share the row with the song title
             Height = 26,
             CornerRadius = new CornerRadius(13),
             Background = Brushes.Transparent,
@@ -2381,7 +2397,7 @@ public sealed class AuraStartMenuWindow : Window
             }
             Process.Start(SystemPrograms.StartInfo(target, args));
         }
-        catch { }
+        catch (Exception ex) { SystemPrograms.ReportLaunchFailure(target, ex); }
     }
 
     private static BitmapSource? ResolvePinnedIcon(string target)

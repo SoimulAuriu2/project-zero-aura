@@ -6,6 +6,14 @@ namespace ZeroAura.UI.Shared.Helpers;
 /// <summary>Starts programs so that a bare name like "cmd.exe" can never pick up a file from the working directory.</summary>
 public static class SystemPrograms
 {
+    /// <summary>Says why nothing opened. A "no" at the administrator prompt needs no message.</summary>
+    public static void ReportLaunchFailure(string target, Exception error)
+    {
+        if (error is System.ComponentModel.Win32Exception { NativeErrorCode: 1223 }) return;
+        System.Windows.MessageBox.Show($"{target} could not be opened.\n\n{error.Message}", "ZERO AURA",
+            System.Windows.MessageBoxButton.OK, System.Windows.MessageBoxImage.Warning);
+    }
+
     public static ProcessStartInfo StartInfo(string target, string? args = null)
     {
         string resolved = Resolve(target);

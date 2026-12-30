@@ -17,8 +17,8 @@ public sealed class MediaSessionSnapshot
     public string SourceAppId { get; set; } = string.Empty;
     /// <summary>False for a single video or clip: there is no next track to go to.</summary>
     public bool CanSkipNext { get; set; }
+    public bool CanSkipPrevious { get; set; }
     public byte[]? ThumbnailBytes { get; set; }
-    public bool ThumbnailFetched { get; set; }
 
     public string TrackKey => $"{SourceApp}|{Title}|{Artist}";
 }
@@ -125,9 +125,9 @@ public static class WindowsMediaSessionReader
     [DllImport("combase.dll", PreserveSig = true)]
     private static extern IntPtr WindowsGetStringRawBuffer(IntPtr hstring, out uint length);
 
-    public static Task<MediaSessionSnapshot> GetCurrentSessionAsync(string? lastTrackKey = null)
+    public static Task<MediaSessionSnapshot> GetCurrentSessionAsync()
     {
-        return Task.Run(() => GetCurrentSessionInternal(lastTrackKey));
+        return Task.Run(() => GetCurrentSessionInternal());
     }
 
     public static bool TryTogglePlayPause()
@@ -193,6 +193,7 @@ public static class WindowsMediaSessionReader
             bool ok = WaitForAsyncOperation(op, 750) &&
                 GetVtblDelegate<AsyncGetResultsBoolDelegate>(op, 8)(op, out byte result) == 0 && result != 0;
             CloseAsyncOp(op);
+            if (ok) lock (TimelineGate) { _lastPosition = position; _lastRead = DateTime.UtcNow; }
             return ok;
         }
         catch { return false; }
@@ -202,6 +203,32 @@ public static class WindowsMediaSessionReader
             ReleaseComPtr(timeline);
             ReleaseComPtr(session);
             ReleaseComPtr(manager);
+        }
+    }
+
+    private static readonly object TimelineGate = new();
+    private static string _lastTrack = string.Empty;
+    private static TimeSpan _lastPosition, _lastDuration;
+    private static DateTime _lastRead;
+    private static bool _lastPlaying;
+
+    /// <summary>
+    /// Firefox and LibreWolf hand Windows an empty timeline after a jump. For the same track, keep the last length
+    /// and count on from the last place, so the bar does not empty and stop taking the mouse.
+    /// </summary>
+    public static (TimeSpan Position, TimeSpan Duration) KeepTimeline(string track, TimeSpan position, TimeSpan duration, bool playing, DateTime now)
+    {
+        lock (TimelineGate)
+        {
+            if (duration <= TimeSpan.Zero)
+            {
+                if (track != _lastTrack) return (position, duration);
+                position = _lastPlaying ? _lastPosition + (now - _lastRead) : _lastPosition;
+                duration = _lastDuration;
+                if (position > duration) position = duration;
+            }
+            (_lastTrack, _lastPosition, _lastDuration, _lastRead, _lastPlaying) = (track, position, duration, now, playing);
+            return (position, duration);
         }
     }
 
@@ -255,7 +282,7 @@ public static class WindowsMediaSessionReader
         return string.IsNullOrEmpty(clean) ? "NOW PLAYING" : clean.ToUpperInvariant();
     }
 
-    private static MediaSessionSnapshot GetCurrentSessionInternal(string? lastTrackKey)
+    private static MediaSessionSnapshot GetCurrentSessionInternal()
     {
         var snapshot = new MediaSessionSnapshot();
         IntPtr manager = IntPtr.Zero;
@@ -287,7 +314,8 @@ public static class WindowsMediaSessionReader
                 snapshot.SourceApp = "NOW PLAYING";
             }
 
-            snapshot.CanSkipNext = HasNextTrack(session);
+            snapshot.CanSkipNext = CanSkip(session, slot: 12);
+            snapshot.CanSkipPrevious = CanSkip(session, slot: 13);
 
             // Read timeline properties (slot 8)
             try
@@ -304,7 +332,8 @@ public static class WindowsMediaSessionReader
                     getPos(timeline, out posTicks);
                     long dur = Math.Max(0, endTicks - startTicks);
                     // Players report the position now and then, not while it moves: add the time since.
-                    if (isPlaying && GetVtblDelegate<GetInt64Delegate>(timeline, 11)(timeline, out long updated) == 0 && updated > 0)
+                    // With no length there is no real position either: counting on would invent one.
+                    if (isPlaying && dur > 0 && GetVtblDelegate<GetInt64Delegate>(timeline, 11)(timeline, out long updated) == 0 && updated > 0)
                         posTicks += Math.Max(0, DateTime.UtcNow.ToFileTimeUtc() - updated);
                     long pos = Math.Max(0, Math.Min(dur > 0 ? dur : long.MaxValue, posTicks - startTicks));
                     snapshot.Duration = TimeSpan.FromTicks(dur);
@@ -332,13 +361,8 @@ public static class WindowsMediaSessionReader
                             snapshot.Artist = ReadAndDeleteHString(hArtist);
                         }
 
-                        // Only decode album artwork when the active track changes.
-                        if (!string.IsNullOrWhiteSpace(snapshot.Title) &&
-                            !string.Equals(snapshot.TrackKey, lastTrackKey, StringComparison.Ordinal))
-                        {
-                            snapshot.ThumbnailFetched = true;
-                            snapshot.ThumbnailBytes = TryReadThumbnailBytes(props);
-                        }
+                        // Read every time: a browser names the new song before it has swapped the picture.
+                        if (!string.IsNullOrWhiteSpace(snapshot.Title)) snapshot.ThumbnailBytes = TryReadThumbnailBytes(props);
                     }
                 }
                 CloseAsyncOp(propsOp);
@@ -354,6 +378,11 @@ public static class WindowsMediaSessionReader
             ReleaseComPtr(manager);
         }
 
+        if (!string.IsNullOrWhiteSpace(snapshot.Title))
+        {
+            (snapshot.Position, snapshot.Duration) = KeepTimeline(snapshot.SourceAppId + "|" + snapshot.TrackKey,
+                snapshot.Position, snapshot.Duration, snapshot.IsPlaying, DateTime.UtcNow);
+        }
         return snapshot;
     }
 
@@ -457,14 +486,14 @@ public static class WindowsMediaSessionReader
         return IntPtr.Zero;
     }
 
-    private static bool HasNextTrack(IntPtr session)
+    private static bool CanSkip(IntPtr session, int slot)
     {
         IntPtr info = IntPtr.Zero, controls = IntPtr.Zero;
         try
         {
             return GetVtblDelegate<GetObjectDelegate>(session, 9)(session, out info) == 0 && info != IntPtr.Zero
                 && GetVtblDelegate<GetObjectDelegate>(info, 6)(info, out controls) == 0 && controls != IntPtr.Zero
-                && GetVtblDelegate<AsyncGetResultsBoolDelegate>(controls, 12)(controls, out byte next) == 0 && next != 0;
+                && GetVtblDelegate<AsyncGetResultsBoolDelegate>(controls, slot)(controls, out byte enabled) == 0 && enabled != 0;
         }
         catch { return false; }
         finally
@@ -640,6 +669,7 @@ public static class WindowsMediaSessionReader
             if (action(session, out op) != 0 || op == IntPtr.Zero) return false;
 
             bool ok = false;
+            var watch = System.Diagnostics.Stopwatch.StartNew();
             if (WaitForAsyncOperation(op, 750))
             {
                 var getResults = GetVtblDelegate<AsyncGetResultsBoolDelegate>(op, 8);
@@ -648,6 +678,8 @@ public static class WindowsMediaSessionReader
                     ok = res != 0;
                 }
             }
+            // Still running after the wait: it was sent, and a media key on top would run it twice.
+            else ok = watch.ElapsedMilliseconds >= 700;
             CloseAsyncOp(op);
             return ok;
         }

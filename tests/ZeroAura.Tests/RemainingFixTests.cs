@@ -89,6 +89,18 @@ public sealed class RemainingFixTests : IDisposable
     }
 
     [Fact]
+    public void EmptyTimeline_KeepsTheLastOneForTheSameTrack()
+    {
+        var now = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        TimeSpan S(int s) => TimeSpan.FromSeconds(s);
+        WindowsMediaSessionReader.KeepTimeline("song", S(60), S(240), playing: true, now);
+
+        Assert.Equal((S(65), S(240)), WindowsMediaSessionReader.KeepTimeline("song", S(0), S(0), false, now.AddSeconds(5)));
+        Assert.Equal((S(65), S(240)), WindowsMediaSessionReader.KeepTimeline("song", S(0), S(0), false, now.AddSeconds(50)));
+        Assert.Equal((S(0), S(0)), WindowsMediaSessionReader.KeepTimeline("another", S(0), S(0), true, now.AddSeconds(51)));
+    }
+
+    [Fact]
     public void ElevationCheck_TellsProtectedProcessesFromOurOwn()
     {
         using var self = System.Diagnostics.Process.GetCurrentProcess();

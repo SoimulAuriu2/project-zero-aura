@@ -1117,6 +1117,7 @@ public sealed partial class AuraDesktopWidgetWindow : Window
         private bool _mediaIsPlaying;
         private bool _demoMedia;
         private string? _lastMediaTrackKey;
+        private byte[]? _artBytes;
         private DateTime _mediaLastPollUtc;
         private TimeSpan _mediaLastPos;
         private TimeSpan _mediaLastDur;
@@ -2376,8 +2377,7 @@ public sealed partial class AuraDesktopWidgetWindow : Window
                 return;
             }
 
-            string? prevKey = _lastMediaTrackKey;
-            WindowsMediaSessionReader.GetCurrentSessionAsync(prevKey).ContinueWith(t =>
+            WindowsMediaSessionReader.GetCurrentSessionAsync().ContinueWith(t =>
             {
                 MediaSessionSnapshot snap = t.Status == System.Threading.Tasks.TaskStatus.RanToCompletion
                     ? t.Result
@@ -2403,10 +2403,13 @@ public sealed partial class AuraDesktopWidgetWindow : Window
                             _mediaLastDur = snap.Duration;
                             UpdateMediaProgress(snap.Position, snap.Duration);
 
-                            if (!string.Equals(_lastMediaTrackKey, snap.TrackKey, StringComparison.Ordinal))
+                            bool newTrack = !string.Equals(_lastMediaTrackKey, snap.TrackKey, StringComparison.Ordinal);
+                            _lastMediaTrackKey = snap.TrackKey;
+                            // The picture can change after the title, so compare it rather than only the track.
+                            if (snap.ThumbnailBytes is { } art ? newTrack || _artBytes == null || !art.SequenceEqual(_artBytes) : newTrack)
                             {
-                                _lastMediaTrackKey = snap.TrackKey;
-                                if (snap.ThumbnailFetched) ApplyAlbumArtBytes(snap.ThumbnailBytes);
+                                _artBytes = snap.ThumbnailBytes;
+                                ApplyAlbumArtBytes(snap.ThumbnailBytes);
                             }
                             if (_interactive)
                             {
@@ -2416,6 +2419,7 @@ public sealed partial class AuraDesktopWidgetWindow : Window
                         else
                         {
                             _lastMediaTrackKey = null;
+                            _artBytes = null;
                             _mediaLastDur = TimeSpan.Zero;
                             _mediaIdleTickCount++;
                             // Only scan window titles every 3rd idle tick to minimize idle CPU.
@@ -2772,10 +2776,17 @@ public sealed partial class AuraDesktopWidgetWindow : Window
         private static Color MixColor(Color a, Color b, double t) => Color.FromRgb((byte)(a.R + (b.R - a.R) * t), (byte)(a.G + (b.G - a.G) * t), (byte)(a.B + (b.B - a.B) * t));
         private static string GetNotesPath() => System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ZeroAura", "notes.txt");
         private static string? LoadNotesText() { try { var p = GetNotesPath(); return File.Exists(p) ? File.ReadAllText(p, Encoding.UTF8) : string.Empty; } catch { return null; } }
+        private bool _notesSaveFailed;
         private void SaveNotes()
         {
             if (!_notesDirty || _notesBox == null) return;
-            try { AtomicFile.WriteAllText(GetNotesPath(), _notesBox.Text); _notesDirty = false; } catch { }
+            try { AtomicFile.WriteAllText(GetNotesPath(), _notesBox.Text); _notesDirty = false; _notesSaveFailed = false; }
+            catch (Exception ex) // stays dirty, so the next change tries again
+            {
+                if (_notesSaveFailed) return; // said once, not after every pause in typing
+                _notesSaveFailed = true;
+                MessageBox.Show($"Your notes could not be saved. Copy them somewhere safe before closing ZERO AURA.\n\n{ex.Message}", "ZERO AURA", MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
         }
         public void Dispose()
         {

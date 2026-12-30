@@ -8,6 +8,8 @@ All notable changes to **ZERO AURA** are documented in this file. Every released
 - **Now Playing** in the Start menu has a live seek bar you can drag, skip buttons, the app's icon and cover, and sound bars that move while music plays.
 - Errors and each Start menu opening are written to the log.
 
+- A previous-track button on the Start menu's Now Playing card.
+
 ### Changed
 - Open apps keep their place in the Dock, and the Dock shows all of them instead of ten.
 
@@ -23,6 +25,11 @@ All notable changes to **ZERO AURA** are documented in this file. Every released
 - Restarting as administrator no longer risks ending with no app running.
 - "Close window" is hidden for administrator apps, where it could do nothing.
 - The log is appended to instead of rewritten, and the tray menu no longer logs an error when it closes.
+- A failed save of Quick notes and a shortcut that cannot be opened now say so.
+- The Start menu says how many pinned apps do not fit, and four tasks no longer push "Add a task" out of sight.
+- The seek bar keeps the song's length when a player (Firefox, LibreWolf) stops sending it, and is wider.
+- The cover follows the song in browsers that swap the picture after the title.
+- A slow player no longer skips two songs.
 
 ## [1.6.6] - 2026-12-29
 

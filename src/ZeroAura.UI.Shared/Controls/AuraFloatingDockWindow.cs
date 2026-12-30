@@ -1585,7 +1585,7 @@ public sealed partial class AuraFloatingDockWindow : Window
             }
             Process.Start(SystemPrograms.StartInfo(app.TargetPath, app.Arguments));
         }
-        catch { }
+        catch (Exception ex) { SystemPrograms.ReportLaunchFailure(app.TargetPath, ex); }
     }
 
     private static void ToggleFocusWindow(IntPtr hwnd)
