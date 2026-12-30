@@ -2,6 +2,11 @@
 
 All notable changes to **ZERO AURA** are documented in this file. Every released version is listed individually from newest to oldest.
 
+## [1.6.9] - 2026-12-30
+
+### Added
+- Live wallpapers: six included loops of NASA footage and your own videos, under the normal wallpapers, with the same reveal animations. They play muted behind the desktop icons, pause while windows cover the desktop, and on laptops can play only while plugged in.
+
 ## [1.6.8] - 2026-12-30
 
 ### Fixed

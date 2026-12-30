@@ -15,9 +15,9 @@
     <Product>ZERO AURA</Product>
     <Company>PROJECT ZERO</Company>
     <Description>ZERO AURA First-Run Setup Wizard</Description>
-    <Version>1.6.8</Version>
-    <FileVersion>1.6.8.0</FileVersion>
-    <AssemblyVersion>1.6.8.0</AssemblyVersion>
+    <Version>1.6.9</Version>
+    <FileVersion>1.6.9.0</FileVersion>
+    <AssemblyVersion>1.6.9.0</AssemblyVersion>
     <ApplicationIcon>..\..\assets\brand\zero-aura.ico</ApplicationIcon>
   </PropertyGroup>
   <ItemGroup>

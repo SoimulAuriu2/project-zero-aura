@@ -16,6 +16,17 @@ public static class WallpaperBehind
     private static string? _key;
     private static Task<Shot?>? _shot;
 
+    private static Shot? _frame; // of a video wallpaper, shown instead of the Windows one
+
+    public static event Action? Changed;
+
+    /// <summary>A Bgr32 frame to sample in place of the Windows wallpaper, or null to go back to it.</summary>
+    public static void SetFrame(byte[]? pixels, int width, int height)
+    {
+        _frame = pixels == null ? null : new Shot { Pixels = pixels, Width = width, Height = height };
+        Changed?.Invoke();
+    }
+
     private sealed class Shot
     {
         public byte[] Pixels = Array.Empty<byte>();
@@ -30,7 +41,7 @@ public static class WallpaperBehind
         var screen = screens.FirstOrDefault(s => s.Bounds.Contains(center)) ?? screens.FirstOrDefault(s => s.IsPrimary);
         if (screen == null || area.Width <= 0 || area.Height <= 0) return null;
 
-        Shot? shot = await Task.Run(() => LoadAsync());
+        Shot? shot = _frame ?? await Task.Run(() => LoadAsync());
         return shot == null ? null : Pick(shot.Pixels, shot.Width, shot.Height, screen.Bounds, area);
     }
 

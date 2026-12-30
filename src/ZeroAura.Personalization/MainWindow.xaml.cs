@@ -65,6 +65,7 @@ public partial class MainWindow : Window
         _vm.ToastRequested += OnToastRequested;
         _vm.FontFamilyChanged += OnFontFamilyChanged;
         _vm.WidgetsChanged += SyncDesktopWidgets;
+        _vm.LiveWallpaperChanged += SyncLiveWallpaper;
         _vm.FloatingDockChanged += SyncFloatingDock;
         _vm.CustomStartMenuChanged += OnCustomStartMenuChanged;
         _vm.StartMenuConfigChanged += OnStartMenuConfigChanged;
@@ -82,11 +83,14 @@ public partial class MainWindow : Window
         {
             foreach (var dock in AllDocks) dock.RefreshSoon();
             if (IsVisible) RedrawTextBoxes(this);
+            // The monitor hears nothing about this app's own windows.
+            DesktopOcclusionMonitor.Shared.NotifyLayoutChanged();
         };
         LocationChanged += (_, _) => { foreach (var dock in AllDocks) dock.CheckCoveredSoon(); };
         SizeChanged += (_, _) => { foreach (var dock in AllDocks) dock.CheckCoveredSoon(); };
         Activated += (_, _) => { foreach (var dock in AllDocks) dock.RefreshSoon(); };
         _vm.QuitForUpdateRequested += RequestExplicitQuit;
+        StateChanged += (_, _) => DesktopOcclusionMonitor.Shared.NotifyLayoutChanged();
 
         Loaded += (_, _) =>
         {
@@ -111,7 +115,7 @@ public partial class MainWindow : Window
 
         Closing += (_, e) =>
         {
-            if (!_explicitQuit && !_isDemoCapture && _vm.KeepRunningInTray && (_vm.FloatingDockEnabled || _vm.WidgetsEnabled || _vm.CustomStartMenuEnabled))
+            if (!_explicitQuit && !_isDemoCapture && _vm.KeepRunningInTray && (_vm.FloatingDockEnabled || _vm.WidgetsEnabled || _vm.CustomStartMenuEnabled || _vm.HasLiveWallpaper))
             {
                 e.Cancel = true;
                 EnsureTrayHost();
@@ -130,6 +134,7 @@ public partial class MainWindow : Window
             _trayHost = null;
             CloseStartMenu();
             CloseAllWidgets();
+            _liveWallpaper?.Dispose();
             CloseFloatingDock();
             ZeroAura.ThemeEngine.Platform.WindowsShellNotifier.RestoreNativeTaskbarIfHidden();
             if (!_isDemoCapture && Application.Current != null)
@@ -158,6 +163,29 @@ public partial class MainWindow : Window
             SyncFloatingDock(true, _vm.AutoHideNativeTaskbar);
         }
         SyncWindowsKeyHook();
+        SyncLiveWallpaper();
+    }
+
+    private ZeroAura.UI.Shared.Controls.LiveWallpaper? _liveWallpaper;
+    private string _liveWallpaperShown = string.Empty;
+
+    private void SyncLiveWallpaper()
+    {
+        if (_isDemoCapture || !_backgroundInitialized) return;
+        string path = _vm.LiveWallpaperPath;
+        if (_liveWallpaper != null && path == _liveWallpaperShown)
+        {
+            _liveWallpaper.PluggedOnly = _vm.LiveWallpaperPluggedOnly;
+            return;
+        }
+        _liveWallpaper?.Dispose();
+        _liveWallpaper = null;
+        _liveWallpaperShown = path;
+        // A missing file (a drive not plugged in yet) stays chosen and plays the next time.
+        if (!System.IO.File.Exists(path)) return;
+        _liveWallpaper = new ZeroAura.UI.Shared.Controls.LiveWallpaper(path, _vm.LiveWallpaperPluggedOnly);
+        _liveWallpaper.Failed += why => Dispatcher.BeginInvoke(new Action(() => _vm.ReportLiveWallpaperFailure(why)));
+        _liveWallpaper.Start();
     }
 
     private void EnsureTrayHost()
@@ -797,6 +825,11 @@ public partial class MainWindow : Window
         {
             _vm.SelectAndPreviewWallpaper(item, _lastClickOrigin);
         }
+    }
+
+    private void LiveTile_Click(object sender, MouseButtonEventArgs e)
+    {
+        if (sender is FrameworkElement fe && fe.DataContext is LiveWallpaperItem item) _vm.SelectLive(item, _lastClickOrigin);
     }
 
     private void WallCat_Click(object sender, RoutedEventArgs e)

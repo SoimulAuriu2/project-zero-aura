@@ -252,6 +252,7 @@ public sealed partial class AuraDesktopWidgetWindow : Window
         _face.NeedsTicksChanged += StartOrStopTimer;
 
         SourceInitialized += OnSourceInitialized;
+        WallpaperBehind.Changed += LookBehind;
         Loaded += (_, _) =>
         {
             ApplyThemeStyle(cfg.FontFamily, cfg.Opacity, _reducedTransparency);
@@ -264,6 +265,7 @@ public sealed partial class AuraDesktopWidgetWindow : Window
         };
         Closed += (_, _) =>
         {
+            WallpaperBehind.Changed -= LookBehind;
             SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
             SystemEvents.UserPreferenceChanged -= OnUserPreferenceChanged;
             _timer.Stop();

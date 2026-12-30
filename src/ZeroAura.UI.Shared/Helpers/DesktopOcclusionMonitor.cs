@@ -119,6 +119,7 @@ public sealed class DesktopOcclusionMonitor
     private readonly object _lock = new();
     private readonly Dictionary<IntPtr, Action<bool>> _widgets = new();
     private readonly Dictionary<IntPtr, bool> _lastState = new();
+    private readonly HashSet<IntPtr> _backdrops = new(); // watched, but not widgets: never re-ordered or counted as one
     private readonly List<IntPtr> _hooks = new();
     private WinEventDelegate? _hookProc;
     private DispatcherTimer? _debounce;
@@ -139,7 +140,7 @@ public sealed class DesktopOcclusionMonitor
 
     private DesktopOcclusionMonitor() { }
 
-    public void Register(IntPtr hwnd, Action<bool> onOcclusionChanged)
+    public void Register(IntPtr hwnd, Action<bool> onOcclusionChanged, bool isWidget = true)
     {
         if (hwnd == IntPtr.Zero) return;
 
@@ -148,6 +149,7 @@ public sealed class DesktopOcclusionMonitor
         {
             _widgets[hwnd] = onOcclusionChanged;
             _lastState[hwnd] = false;
+            if (!isWidget) _backdrops.Add(hwnd);
             startHooks = _hooks.Count == 0;
             _dispatcher ??= Application.Current?.Dispatcher ?? Dispatcher.CurrentDispatcher;
         }
@@ -168,6 +170,7 @@ public sealed class DesktopOcclusionMonitor
         {
             _widgets.Remove(hwnd);
             _lastState.Remove(hwnd);
+            _backdrops.Remove(hwnd);
             removeHooks = _widgets.Count == 0;
         }
 
@@ -266,7 +269,7 @@ public sealed class DesktopOcclusionMonitor
     {
         if (IsDesktopClass(GetForegroundWindow())) return; // the raised desktop would cover them
         IntPtr[] handles;
-        lock (_lock) handles = _widgets.Keys.ToArray();
+        lock (_lock) handles = _widgets.Keys.Where(h => !_backdrops.Contains(h)).ToArray();
         foreach (var h in handles) SetWindowPos(h, new IntPtr(1), 0, 0, 0, 0, 0x13); // HWND_BOTTOM; no move, size or focus
     }
 
@@ -310,7 +313,7 @@ public sealed class DesktopOcclusionMonitor
             occluders = CollectOccluderRects(widgetSet);
         }
 
-        bool anyVisibleNow = false;
+        bool anyVisibleNow = false, anythingShown = false;
         foreach (var kv in snapshot)
         {
             IntPtr hwnd = kv.Key;
@@ -332,7 +335,11 @@ public sealed class DesktopOcclusionMonitor
                 occluded = ComputeCoveredRatio(wRect, occluders!) >= 0.72;
             }
 
-            if (!occluded) anyVisibleNow = true;
+            if (!occluded)
+            {
+                anythingShown = true;
+                lock (_lock) anyVisibleNow |= !_backdrops.Contains(hwnd);
+            }
 
             bool changed;
             lock (_lock)
@@ -359,7 +366,7 @@ public sealed class DesktopOcclusionMonitor
             VisibilityStatusChanged?.Invoke(anyVisibleNow);
         }
 
-        if (!anyVisibleNow && (DateTime.UtcNow - _lastTrimUtc).TotalSeconds >= 15)
+        if (!anythingShown && (DateTime.UtcNow - _lastTrimUtc).TotalSeconds >= 15)
         {
             _lastTrimUtc = DateTime.UtcNow;
             TrimWorkingSet();

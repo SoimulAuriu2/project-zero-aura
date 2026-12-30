@@ -197,7 +197,7 @@ public sealed class OptimizationAndStartMenuTests
 
         string csprojSrc = File.ReadAllText(Path.Combine(FindRepoRoot(), "src", "ZeroAura.Personalization", "ZeroAura.Personalization.csproj"));
         Assert.Contains("<AssemblyTitle>ZERO AURA</AssemblyTitle>", csprojSrc, StringComparison.Ordinal);
-        Assert.Contains("<Version>1.6.8</Version>", csprojSrc, StringComparison.Ordinal);
+        Assert.Contains("<Version>1.6.9</Version>", csprojSrc, StringComparison.Ordinal);
 
         string appCs = File.ReadAllText(Path.Combine(FindRepoRoot(), "src", "ZeroAura.Personalization", "App.xaml.cs"));
         Assert.Contains("vm.CustomStartMenuEnabled", appCs, StringComparison.Ordinal);

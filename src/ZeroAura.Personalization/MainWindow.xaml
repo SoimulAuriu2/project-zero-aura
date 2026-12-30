@@ -891,6 +891,47 @@
                                         </DataTemplate>
                                     </ItemsControl.ItemTemplate>
                                 </ItemsControl>
+
+                                <Grid Margin="0,22,0,10">
+                                    <StackPanel Margin="0,0,180,0">
+                                        <TextBlock Text="Live wallpapers" Style="{StaticResource AuraSectionTitleStyle}" />
+                                        <TextBlock Text="{Binding LiveWallpaperStatus}" Style="{StaticResource AuraCaptionTextStyle}" TextWrapping="Wrap" Margin="0,3,0,0" />
+                                    </StackPanel>
+                                    <Button HorizontalAlignment="Right" VerticalAlignment="Center" Style="{StaticResource AuraSecondaryButtonStyle}" Content="Add your videos" Command="{Binding AddLiveWallpapersCommand}" />
+                                </Grid>
+                                <WrapPanel Margin="0,0,0,12">
+                                    <Button Style="{StaticResource AuraSecondaryButtonStyle}" Content="Back to still wallpaper" Command="{Binding StopLiveWallpaperCommand}" Visibility="{Binding HasLiveWallpaper, Converter={StaticResource BoolToVis}}" Margin="0,0,22,0" />
+                                    <CheckBox Style="{StaticResource AuraToggleSwitchStyle}" IsChecked="{Binding LiveWallpaperPluggedOnly}" Visibility="{Binding HasBattery, Converter={StaticResource BoolToVis}}" Content="Play only while plugged in" VerticalAlignment="Center" />
+                                </WrapPanel>
+                                <ItemsControl ItemsSource="{Binding LiveWallpapers}">
+                                    <ItemsControl.ItemsPanel><ItemsPanelTemplate><UniformGrid Columns="3" /></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <Border Margin="0,0,12,12" Background="{DynamicResource AuraSurfaceBrush}" BorderThickness="1.5" CornerRadius="10" Padding="8" Cursor="Hand" MouseLeftButtonDown="LiveTile_Click">
+                                                <Border.Style>
+                                                    <Style TargetType="Border">
+                                                        <Setter Property="BorderBrush" Value="{DynamicResource AuraBorderHairlineBrush}" />
+                                                        <Style.Triggers>
+                                                            <DataTrigger Binding="{Binding IsSelected}" Value="True">
+                                                                <Setter Property="BorderBrush" Value="{DynamicResource AuraAccentBrush}" />
+                                                            </DataTrigger>
+                                                        </Style.Triggers>
+                                                    </Style>
+                                                </Border.Style>
+                                                <StackPanel>
+                                                    <Grid Height="102" SizeChanged="RoundedThumb_SizeChanged">
+                                                        <Image Source="{Binding Thumbnail}" Stretch="UniformToFill" RenderOptions.BitmapScalingMode="HighQuality" />
+                                                    </Grid>
+                                                    <TextBlock Text="{Binding Name}" FontWeight="SemiBold" FontSize="12.5" Margin="2,8,2,0" TextTrimming="CharacterEllipsis" />
+                                                    <Grid>
+                                                        <TextBlock Text="{Binding Source}" Style="{StaticResource AuraCaptionTextStyle}" Margin="2,1,2,0" VerticalAlignment="Center" />
+                                                        <Button HorizontalAlignment="Right" Style="{StaticResource AuraGhostButtonStyle}" Content="Remove" Command="{Binding DataContext.RemoveLiveWallpaperCommand, RelativeSource={RelativeSource AncestorType=Window}}" CommandParameter="{Binding}" Visibility="{Binding IsMine, Converter={StaticResource BoolToVis}}" Padding="8,2" FontSize="11.5" />
+                                                    </Grid>
+                                                </StackPanel>
+                                            </Border>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
                             </StackPanel>
 
                             <!-- PAGE 5: ICONS & SOUNDS (SCULPTED ANODIZED ICONS + LIVE TINT + STUDIO SOUNDS) -->

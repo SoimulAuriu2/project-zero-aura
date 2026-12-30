@@ -644,6 +644,7 @@ public sealed class PersonalizationViewModel : ObservableObject
         foreach (var p in CommunityPresets) p.UnloadPreview();
         foreach (var p in PersonalPresets) p.UnloadPreview();
         foreach (var w in _allWallpapers) w.UnloadThumbnail();
+        foreach (var l in LiveWallpapers) l.UnloadThumbnail();
         foreach (var ic in IconPreviews) ic.UnloadImage();
     }
 
@@ -852,9 +853,9 @@ public sealed class PersonalizationViewModel : ObservableObject
         }
     }
 
-    public string SelectedWallpaperName => !string.IsNullOrWhiteSpace(CustomWallpaperPath)
+    public string SelectedWallpaperName => _pickedLive != null ? _pickedLive.Name : !string.IsNullOrWhiteSpace(CustomWallpaperPath)
         ? Path.GetFileName(CustomWallpaperPath) : (SelectedWallpaper?.Name ?? "Obsidian Veil");
-    public string SelectedWallpaperDetail => !string.IsNullOrWhiteSpace(CustomWallpaperPath)
+    public string SelectedWallpaperDetail => _pickedLive != null ? "Live wallpaper. Press Set wallpaper to play it." : !string.IsNullOrWhiteSpace(CustomWallpaperPath)
         ? "Custom image file" : (SelectedWallpaper?.Description ?? "Deep slate atmosphere.");
 
     public string CustomWallpaperPath
@@ -1111,6 +1112,144 @@ public sealed class PersonalizationViewModel : ObservableObject
                 PersistPrefs();
             }
         }
+    }
+
+    private string _liveWallpaperPath = string.Empty;
+    private bool _liveWallpaperPluggedOnly;
+    public event Action? LiveWallpaperChanged;
+    public string LiveWallpaperPath
+    {
+        get => _liveWallpaperPath;
+        private set
+        {
+            if (!SetProperty(ref _liveWallpaperPath, value)) return;
+            OnPropertyChanged(nameof(HasLiveWallpaper));
+            OnPropertyChanged(nameof(LiveWallpaperStatus));
+            LiveWallpaperChanged?.Invoke();
+            PersistPrefs();
+        }
+    }
+    public bool HasLiveWallpaper => _liveWallpaperPath.Length > 0;
+    public string LiveWallpaperStatus => HasLiveWallpaper
+        ? "Playing " + Path.GetFileNameWithoutExtension(_liveWallpaperPath) + ", muted. It pauses while windows cover the desktop."
+        : "Play a video behind your desktop icons, muted and looping.";
+    public bool HasBattery => ZeroAura.UI.Shared.Controls.LiveWallpaper.HasBattery;
+    public bool LiveWallpaperPluggedOnly
+    {
+        get => _liveWallpaperPluggedOnly;
+        set
+        {
+            if (!SetProperty(ref _liveWallpaperPluggedOnly, value)) return;
+            LiveWallpaperChanged?.Invoke();
+            PersistPrefs();
+        }
+    }
+    public ObservableCollection<LiveWallpaperItem> LiveWallpapers { get; } = new();
+    private LiveWallpaperItem? _pickedLive;
+    private string UserVideosDir => Path.Combine(_paths.UserWallpapersDir, "Live");
+
+    public RelayCommand AddLiveWallpapersCommand => new(AddLiveWallpapers);
+    public RelayCommand<LiveWallpaperItem> SelectLiveWallpaperCommand => new(item => { if (item != null) SelectLive(item, new Point(0.5, 0.5)); });
+    public RelayCommand<LiveWallpaperItem> RemoveLiveWallpaperCommand => new(item => { if (item != null) RemoveLive(item); });
+    public RelayCommand StopLiveWallpaperCommand => new(StopLiveWallpaper);
+
+    private void LoadLiveWallpapers()
+    {
+        LiveWallpapers.Clear();
+        foreach (var (dir, mine) in new[] { (Path.Combine(_catalog.AssetsRoot, "live"), false), (UserVideosDir, true) })
+        {
+            if (!Directory.Exists(dir)) continue;
+            foreach (string file in Directory.GetFiles(dir).Where(LiveWallpaperItem.IsVideo).OrderBy(f => f, StringComparer.OrdinalIgnoreCase))
+                LiveWallpapers.Add(new LiveWallpaperItem(file, mine));
+        }
+    }
+
+    private void PickLive(LiveWallpaperItem? item)
+    {
+        _pickedLive = item;
+        foreach (var l in LiveWallpapers) l.IsSelected = ReferenceEquals(l, item);
+        OnPropertyChanged(nameof(SelectedWallpaperName));
+        OnPropertyChanged(nameof(SelectedWallpaperDetail));
+    }
+
+    public void SelectLive(LiveWallpaperItem item, Point origin)
+    {
+        foreach (var w in _allWallpapers) w.IsSelected = false;
+        PickLive(item);
+        PreviewWallpaperRequested?.Invoke(item.PosterPath, SelectedTransition, origin);
+    }
+
+    /// <summary>What the desktop shows now: a playing video's still picture, or the Windows wallpaper.</summary>
+    private string? OnScreenPicture()
+    {
+        string poster = HasLiveWallpaper ? LiveWallpaperItem.PosterFor(LiveWallpaperPath) : string.Empty;
+        return File.Exists(poster) ? poster
+            : ZeroAura.UI.Shared.Controls.DesktopWallpaperTransitionWindow.ResolveLiveWallpaperPath(Harmony.CurrentWallpaperPath);
+    }
+
+    private void PlayLive(string video, string poster, Point origin)
+    {
+        if (string.Equals(video, LiveWallpaperPath, StringComparison.OrdinalIgnoreCase)) return;
+        string? previous = OnScreenPicture();
+        if (!AnimateDesktopOnWallpaperSwitch || ReducedMotion || string.IsNullOrWhiteSpace(previous) || !File.Exists(poster))
+        {
+            LiveWallpaperPath = video;
+            return;
+        }
+        // The video starts once the reveal of its picture is done, so it cannot cover the animation.
+        DesktopWallpaperTransitionRequested?.Invoke(previous, poster, SelectedTransition, origin, async () =>
+        {
+            await Task.Delay(ZeroAura.UI.Shared.Controls.DesktopWallpaperTransitionWindow.RevealTime + TimeSpan.FromMilliseconds(100));
+            LiveWallpaperPath = video;
+            await Task.Delay(600);
+        });
+    }
+
+    private async void AddLiveWallpapers()
+    {
+        var dlg = new OpenFileDialog { Title = "Add your own live wallpapers", Filter = "Videos (*.mp4;*.m4v;*.mov;*.wmv)|*.mp4;*.m4v;*.mov;*.wmv", Multiselect = true };
+        if (dlg.ShowDialog() != true) return;
+        LiveWallpaperItem? added = null;
+        foreach (string source in dlg.FileNames)
+        {
+            string target = string.Empty;
+            try
+            {
+                Directory.CreateDirectory(UserVideosDir);
+                string name = Path.GetFileNameWithoutExtension(source), ext = Path.GetExtension(source);
+                target = Path.Combine(UserVideosDir, name + ext);
+                // The poster shares the name, so two videos may not differ only by extension.
+                for (int n = 2; File.Exists(LiveWallpaperItem.PosterFor(target)); n++) target = Path.Combine(UserVideosDir, $"{name} ({n}){ext}");
+                await Task.Run(() => File.Copy(source, target, true));
+                await LiveWallpaperItem.SavePosterAsync(target);
+                added = new LiveWallpaperItem(target, true);
+                LiveWallpapers.Add(added);
+            }
+            catch (Exception ex)
+            {
+                try { if (target.Length > 0) File.Delete(target); } catch { }
+                ShowToast($"Could not add {Path.GetFileName(source)}: {ex.Message}", true);
+            }
+        }
+        if (added != null) SelectLive(added, new Point(0.5, 0.5));
+    }
+
+    private void RemoveLive(LiveWallpaperItem item)
+    {
+        if (!item.IsMine) return;
+        if (string.Equals(item.Path, LiveWallpaperPath, StringComparison.OrdinalIgnoreCase)) StopLiveWallpaper();
+        if (ReferenceEquals(item, _pickedLive)) PickLive(null);
+        LiveWallpapers.Remove(item);
+        try { File.Delete(item.Path); File.Delete(item.PosterPath); }
+        catch (Exception ex) { ShowToast($"Could not delete {item.Name}: {ex.Message}", true); }
+    }
+
+    private void StopLiveWallpaper() => LiveWallpaperPath = string.Empty;
+
+    public void ReportLiveWallpaperFailure(string why)
+    {
+        StopLiveWallpaper();
+        ShowToast("Video wallpaper stopped: " + why, true);
     }
 
     public bool LaunchAtStartup
@@ -1811,6 +1950,7 @@ public sealed class PersonalizationViewModel : ObservableObject
 
     public void SelectAndPreviewWallpaper(WallpaperItemViewModel item, Point normalizedOrigin)
     {
+        PickLive(null);
         foreach (var w in _allWallpapers) w.IsSelected = ReferenceEquals(w, item);
         CustomWallpaperPath = string.Empty;
         SelectedWallpaper = item;
@@ -1822,6 +1962,7 @@ public sealed class PersonalizationViewModel : ObservableObject
 
     public void ApplyWallpaperOnly(Point normalizedOrigin)
     {
+        if (_pickedLive != null) { PlayLive(_pickedLive.Path, _pickedLive.PosterPath, normalizedOrigin); return; }
         var theme = SelectedTheme?.Manifest ?? Themes.FirstOrDefault()?.Manifest;
         if (theme == null) return;
         string targetPath = !string.IsNullOrWhiteSpace(CustomWallpaperPath)
@@ -1835,7 +1976,7 @@ public sealed class PersonalizationViewModel : ObservableObject
             ApplyLockScreen = ApplyLockScreenBranding, ApplyIcons = false, ApplySounds = false, ApplyTaskbarPreferences = false
         };
 
-        string? previousPath = ZeroAura.UI.Shared.Controls.DesktopWallpaperTransitionWindow.ResolveLiveWallpaperPath(Harmony.CurrentWallpaperPath);
+        string? previousPath = OnScreenPicture();
         if (AnimateDesktopOnWallpaperSwitch && !ReducedMotion &&
             !string.IsNullOrWhiteSpace(previousPath) &&
             !string.Equals(previousPath, targetPath, StringComparison.OrdinalIgnoreCase))
@@ -1897,6 +2038,8 @@ public sealed class PersonalizationViewModel : ObservableObject
         _keepRunningInTray = state.KeepRunningInTray ?? true;
         _autoPauseInGames = state.AutoPauseInGames ?? true;
         _dockHideWhenCovered = state.DockHideWhenCovered ?? true;
+        _liveWallpaperPath = state.LiveWallpaperPath ?? string.Empty;
+        _liveWallpaperPluggedOnly = state.LiveWallpaperPluggedOnly ?? false;
         _selectedNavIndex = state.LastPage is >= 0 and <= 6 ? state.LastPage : 0;
         _customStartMenuEnabled = state.CustomStartMenuEnabled;
         _startMenuHookWinKey = state.StartMenuHookWinKey ?? true;
@@ -1915,6 +2058,7 @@ public sealed class PersonalizationViewModel : ObservableObject
         _widgetConfig = state.Widgets ?? new AuraWidgetConfig();
         _widgetOpacityPercentText = Math.Round(_widgetConfig.Opacity * 100).ToString();
         _isInitializing = false;
+        LoadLiveWallpapers();
 
         foreach (var s in IconTintPresets) s.IsSelected = string.Equals(s.Hex, _selectedIconTintHex, StringComparison.OrdinalIgnoreCase);
 
@@ -2737,6 +2881,7 @@ public sealed class PersonalizationViewModel : ObservableObject
             {
                 IsBusy = false; ProgressPercent = 0; ProgressLabel = string.Empty;
                 ShowRestoredState();
+                if (res.Succeeded) StopLiveWallpaper();
                 RefreshHarmonyAndState(); RefreshSnapshots(); RefreshLogs();
                 ShowToast(res.Succeeded ? string.Join(" ", new[] { $"Back to before: {name}." }.Concat(res.Warnings.Take(1))) : $"Restore failed: {string.Join("; ", res.Errors)}", !res.Succeeded);
             });
@@ -2776,6 +2921,7 @@ public sealed class PersonalizationViewModel : ObservableObject
                     _widgetConfig.Enabled = false;
                     RaiseAllWidgetProps();
                     WidgetsChanged?.Invoke(_widgetConfig);
+                    StopLiveWallpaper();
                     _floatingDockEnabled = false;
                     OnPropertyChanged(nameof(FloatingDockEnabled));
                     FloatingDockChanged?.Invoke(false, false);
@@ -2851,6 +2997,7 @@ public sealed class PersonalizationViewModel : ObservableObject
                 {
                     ThemeTransactionManager.CopySections(_manager.LoadUserState(), _applied, ThemeTransactionManager.SectionsOf(opts));
                     if (opts.ApplyAppearance && opts.ApplyWallpaper && opts.ApplyIcons) AppliedThemeId = manifest.Id;
+                    if (opts.ApplyWallpaper) StopLiveWallpaper();
                     string msg = res.Warnings.Count > 0 ? $"{successLabel} ({res.Warnings[0]})" : successLabel;
                     ShowToast(msg, false);
                     afterSuccess?.Invoke();
@@ -2976,6 +3123,8 @@ public sealed class PersonalizationViewModel : ObservableObject
         st.KeepRunningInTray = _keepRunningInTray;
         st.AutoPauseInGames = _autoPauseInGames;
         st.DockHideWhenCovered = _dockHideWhenCovered;
+        st.LiveWallpaperPath = _liveWallpaperPath;
+        st.LiveWallpaperPluggedOnly = _liveWallpaperPluggedOnly;
         st.LastPage = _selectedNavIndex;
         st.CustomStartMenuEnabled = _customStartMenuEnabled;
         st.StartMenuHookWinKey = _startMenuHookWinKey;

@@ -322,6 +322,8 @@ public sealed class DesktopWallpaperTransitionWindow
     /// Reads the live active Windows wallpaper path straight from HKCU\Control Panel\Desktop\WallPaper,
     /// falling back to TranscodedWallpaper and finally the provided cached path.
     /// </summary>
+    public static TimeSpan RevealTime => TimeSpan.FromMilliseconds(DurationMs);
+
     public static string? ResolveLiveWallpaperPath(string? fallbackPath)
     {
         try

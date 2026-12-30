@@ -208,6 +208,13 @@ public sealed class AuraUserState
 
     [DataMember(Name = "dockHideWhenCovered", Order = 34)]
     public bool? DockHideWhenCovered { get; set; }
+
+    /// <summary>The video playing behind the desktop icons, or empty for none.</summary>
+    [DataMember(Name = "liveWallpaperPath", Order = 35)]
+    public string? LiveWallpaperPath { get; set; }
+
+    [DataMember(Name = "liveWallpaperPluggedOnly", Order = 36)]
+    public bool? LiveWallpaperPluggedOnly { get; set; }
 }
 
 public sealed class ThemeDiscoveryItem
