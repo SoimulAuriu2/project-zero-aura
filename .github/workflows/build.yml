@@ -29,7 +29,7 @@ jobs:
       - name: Run Unit Tests
         run: dotnet test tests\ZeroAura.Tests\ZeroAura.Tests.csproj -c Release --no-build --verbosity normal
 
-      - name: Package portable ZIP release and SHA256SUMS.txt
+      - name: Package portable ZIP, Inno Setup installer, and SHA256SUMS.txt
         shell: pwsh
         run: |
           $stage = "artifacts\ZeroAura"
@@ -42,8 +42,23 @@ jobs:
           Copy-Item "README.md" "$stage\README.md" -Force
           Copy-Item "SECURITY.md" "$stage\SECURITY.md" -Force
           Compress-Archive -Path "$stage\*" -DestinationPath "artifacts\ZeroAura-win-x64.zip" -Force
-          $hash = (Get-FileHash "artifacts\ZeroAura-win-x64.zip" -Algorithm SHA256).Hash.ToLower()
-          [System.IO.File]::WriteAllText("artifacts\SHA256SUMS.txt", "$hash  ZeroAura-win-x64.zip`n", [System.Text.Encoding]::ASCII)
+
+          $ver = if ($env:GITHUB_REF_NAME -match '^v(.+)$') { $matches[1] } else { "1.7.0" }
+          $iscc = (Get-Command iscc -ErrorAction SilentlyContinue).Source
+          if (-not $iscc) { $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" }
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup --no-progress -y
+            $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          }
+          & $iscc "/DAppVersion=$ver" "/DSourceDir=..\artifacts\ZeroAura" "/DOutputDir=..\artifacts" "installer\ZeroAura.iss"
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
+
+          $sumLines = @()
+          foreach ($f in @("ZeroAura-win-x64.zip", "ZeroAura-Setup-win-x64.exe")) {
+            $hash = (Get-FileHash "artifacts\$f" -Algorithm SHA256).Hash.ToLower()
+            $sumLines += "$hash  $f"
+          }
+          [System.IO.File]::WriteAllText("artifacts\SHA256SUMS.txt", (($sumLines -join "`n") + "`n"), [System.Text.Encoding]::ASCII)
 
       - name: Upload portable build artifact
         uses: actions/upload-artifact@v4
@@ -51,6 +66,7 @@ jobs:
           name: ZeroAura-win-x64
           path: |
             artifacts/ZeroAura-win-x64.zip
+            artifacts/ZeroAura-Setup-win-x64.exe
             artifacts/SHA256SUMS.txt
           if-no-files-found: error
 
@@ -85,6 +101,7 @@ jobs:
         with:
           files: |
             artifacts/ZeroAura-win-x64.zip
+            artifacts/ZeroAura-Setup-win-x64.exe
             artifacts/SHA256SUMS.txt
           body_path: hash-notes.md
           generate_release_notes: true
