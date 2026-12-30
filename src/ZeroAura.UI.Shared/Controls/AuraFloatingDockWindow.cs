@@ -129,7 +129,7 @@ public sealed partial class AuraFloatingDockWindow : Window
 
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+    private static extern bool ShowWindowAsync(IntPtr hWnd, int nCmdShow); // never waits: ShowWindow froze the Dock while the other app was busy
 
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
@@ -1589,8 +1589,8 @@ public sealed partial class AuraFloatingDockWindow : Window
     {
         try
         {
-            if (GetForegroundWindow() == hwnd && !IsIconic(hwnd)) ShowWindow(hwnd, SwMinimize);
-            else { if (IsIconic(hwnd)) ShowWindow(hwnd, SwRestore); SetForegroundWindow(hwnd); }
+            if (GetForegroundWindow() == hwnd && !IsIconic(hwnd)) ShowWindowAsync(hwnd, SwMinimize);
+            else { if (IsIconic(hwnd)) ShowWindowAsync(hwnd, SwRestore); SetForegroundWindow(hwnd); }
         }
         catch { }
     }
