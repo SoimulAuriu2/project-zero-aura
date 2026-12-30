@@ -162,6 +162,7 @@ public sealed class AuditFixTests : IDisposable
         });
         string shared = Path.Combine(_fs.TempRoot, "shared.aurapreset");
         svc.ExportPreset(saved.ArchivePath, shared);
+        svc.DeletePersonalPreset(saved.ArchivePath); // it comes from someone else
 
         int blocked = -1;
         var entry = answer == null
@@ -171,6 +172,53 @@ public sealed class AuditFixTests : IDisposable
         Assert.Equal(expectedPins, entry.Manifest.Taskbar.PinnedApps.Count);
         Assert.Equal(expectedPins, svc.LoadPersonalPresets().Single().Manifest.Taskbar.PinnedApps.Count);
         if (answer != null) Assert.Equal(2, blocked);
+    }
+
+    [Fact]
+    public void ImportPreset_NeverReplacesOneYouAlreadyHave()
+    {
+        var svc = new PresetService(_paths, ThemeManifestValidationTests.GetAssetsRoot());
+        var mine = svc.SavePersonalPreset(new AuraPresetManifest { Name = "Mine" });
+        string shared = Path.Combine(_fs.TempRoot, "shared.aurapreset");
+        svc.ExportPreset(mine.ArchivePath, shared);
+
+        var theirs = svc.ImportPreset(shared);
+
+        Assert.NotEqual(mine.ArchivePath, theirs.ArchivePath);
+        Assert.Equal(2, svc.LoadPersonalPresets().Count);
+    }
+
+    [Fact]
+    public void Apply_SavesTheUndoRecordBeforeItChangesWindows()
+    {
+        var snapshots = new SnapshotRepository(_fs, _paths);
+        var unrecorded = new List<string>();
+        int writes = 0;
+        _reg.FailOnWrite = (_, _, value) =>
+        {
+            writes++;
+            // What a crash at this moment would leave behind.
+            if (!snapshots.ListSnapshots().Any(s => s.RegistryBackups.Any(b => b.ValueName == value))) unrecorded.Add(value);
+            return false;
+        };
+
+        var apply = NewManager().ApplyTheme(Theme, new ThemeApplyOptions());
+
+        Assert.True(apply.Succeeded);
+        Assert.True(writes > 1);
+        Assert.Empty(unrecorded);
+        Assert.Empty(_fs.EnumerateFiles(_paths.SnapshotsDir, "*.journal"));
+    }
+
+    [Fact]
+    public void Reset_ThatFailsHalfway_PutsBackWhatItChanged()
+    {
+        _reg.Write("HKCU", AppearanceApplier.PersonalizeKey, "AppsUseLightTheme", 0, "DWord");
+        _reg.FailOnWrite = (_, _, value) => value == "EnableTransparency";
+
+        Assert.False(NewManager().ResetToWindowsDefaults().Succeeded);
+
+        Assert.Equal(0, _reg.Read("HKCU", AppearanceApplier.PersonalizeKey, "AppsUseLightTheme").Value);
     }
 
     private static ThemeApplyOptions Only(Action<ThemeApplyOptions> set)

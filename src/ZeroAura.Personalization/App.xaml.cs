@@ -68,19 +68,21 @@ public partial class App : Application
             }
         }
 
-        if (!string.IsNullOrWhiteSpace(applyShellIconsDir))
+        if (!string.IsNullOrWhiteSpace(applyShellIconsDir) || clearShellIcons)
         {
-            ZeroAura.ThemeEngine.Appliers.IconPackApplier.ApplyShellIconsHklmDirect(applyShellIconsDir!);
-            new WindowsShellNotifier().NotifyShellIconsChanged(rebuildCache: true, restartExplorer: true);
-            Shutdown(0);
-            return;
-        }
-
-        if (clearShellIcons)
-        {
-            ZeroAura.ThemeEngine.Appliers.IconPackApplier.ClearOwnedShellIconsHklmDirect();
-            new WindowsShellNotifier().NotifyShellIconsChanged(rebuildCache: true, restartExplorer: true);
-            Shutdown(0);
+            // The administrator helper: the exit code tells the app that started it whether this worked.
+            try
+            {
+                if (clearShellIcons) ZeroAura.ThemeEngine.Appliers.IconPackApplier.ClearOwnedShellIconsHklmDirect();
+                else ZeroAura.ThemeEngine.Appliers.IconPackApplier.ApplyShellIconsHklmDirect(applyShellIconsDir!);
+                new WindowsShellNotifier().NotifyShellIconsChanged(rebuildCache: true, restartExplorer: true);
+                Shutdown(0);
+            }
+            catch (Exception ex)
+            {
+                new AuraDiagnosticsLogger(new WindowsFileSystem(), new AuraPaths()).Error("Shell icons", ex.ToString());
+                Shutdown(1);
+            }
             return;
         }
 

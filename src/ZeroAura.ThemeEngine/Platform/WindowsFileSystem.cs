@@ -28,7 +28,13 @@ public sealed class WindowsFileSystem : IFileSystem
         File.WriteAllText(path, content, Utf8NoBom);
     }
 
-    public void ReplaceAllText(string path, string content, string backupPath) =>
+    public void AppendAllText(string path, string content)
+    {
+        EnsureParent(path);
+        File.AppendAllText(path, content, Utf8NoBom);
+    }
+
+    public void ReplaceAllText(string path, string content, string? backupPath) =>
         AtomicFile.WriteAllText(path, content, backupPath);
 
     public void CopyFile(string sourcePath, string destinationPath, bool overwrite = true)

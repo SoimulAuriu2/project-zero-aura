@@ -161,6 +161,13 @@ public sealed class PresetService
         AuraPresetManifest manifest = ValidateArchiveAndReadManifest(sourceZipPath);
         manifest.Id = SanitizeId(string.IsNullOrWhiteSpace(manifest.Id) ? manifest.Name : manifest.Id);
         manifest.Source = "Personal";
+        // Never replace a preset that is already there: the newcomer gets a number.
+        string firstId = manifest.Id, firstName = manifest.Name;
+        for (int n = 2; File.Exists(Path.Combine(_paths.PersonalPresetsDir, manifest.Id + PresetExtension)); n++)
+        {
+            manifest.Id = $"{firstId}-{n}";
+            manifest.Name = $"{firstName} ({n})";
+        }
 
         if (manifest.Taskbar?.PinnedApps is { Count: > 0 } pins)
         {
@@ -197,7 +204,6 @@ public sealed class PresetService
             sw.Write(AuraJson.Serialize(manifest));
         }
 
-        if (File.Exists(destPath)) File.Delete(destPath);
         File.Move(tempPath, destPath);
 
         return ReadPresetArchive(destPath, "Personal")

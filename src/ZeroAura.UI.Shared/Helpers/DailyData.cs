@@ -79,7 +79,12 @@ internal static class DailyData
 
     private static void Save<T>(string file, T value) where T : class
     {
-        try { AtomicFile.WriteAllText(PathOf(file), AuraJson.Serialize(value)); } catch { }
+        try { AtomicFile.WriteAllText(PathOf(file), AuraJson.Serialize(value)); }
+        catch (Exception ex) // HandledErrorLog writes it to the log
+        {
+            System.Windows.MessageBox.Show($"Your change could not be saved, so it will be gone after ZERO AURA restarts.\n\n{ex.Message}", "ZERO AURA",
+                System.Windows.MessageBoxButton.OK, System.Windows.MessageBoxImage.Warning);
+        }
         Changed?.Invoke();
     }
 }

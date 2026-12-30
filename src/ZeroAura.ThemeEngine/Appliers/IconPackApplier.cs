@@ -272,48 +272,54 @@ public static class IconPackApplier
         }
     }
 
+    // Icons someone else had set, kept so that clearing ours puts them back.
+    private const string ShellIconsBackupKey = @"SOFTWARE\ZeroAura\ShellIconsBackup";
+
     /// <summary>
     /// Writes HKLM Shell Icons (folder.ico, folder-open.ico, drives, overlays) when invoked elevated.
-    /// Safe no-op if the directory does not exist.
+    /// Safe no-op if the directory does not exist. Errors reach the caller.
     /// </summary>
-    public static void ApplyShellIconsHklmDirect(string targetIconsDir)
+    public static void ApplyShellIconsHklmDirect(string targetIconsDir, Microsoft.Win32.RegistryKey? root = null)
     {
         if (string.IsNullOrWhiteSpace(targetIconsDir) || !Directory.Exists(targetIconsDir)) return;
-        try
-        {
-            using var exp = Microsoft.Win32.Registry.LocalMachine.CreateSubKey(ExplorerKey, writable: true);
-            exp?.SetValue("Max Cached Icons", "4096", Microsoft.Win32.RegistryValueKind.String);
+        root ??= Microsoft.Win32.Registry.LocalMachine;
+        using var exp = root.CreateSubKey(ExplorerKey, writable: true);
+        exp.SetValue("Max Cached Icons", "4096", Microsoft.Win32.RegistryValueKind.String);
 
-            using var key = Microsoft.Win32.Registry.LocalMachine.CreateSubKey(ShellIconsKey, writable: true);
-            if (key == null) return;
-            foreach (var kv in ShellIconsMap)
+        using var key = root.CreateSubKey(ShellIconsKey, writable: true);
+        using var backup = root.CreateSubKey(ShellIconsBackupKey, writable: true);
+        foreach (var kv in ShellIconsMap)
+        {
+            string icoPath = Path.Combine(targetIconsDir, kv.Ico);
+            if (!File.Exists(icoPath)) continue;
+            if (key.GetValue(kv.Key, null, Microsoft.Win32.RegistryValueOptions.DoNotExpandEnvironmentNames) is string old
+                && old.IndexOf(OwnedPathToken, StringComparison.OrdinalIgnoreCase) < 0)
             {
-                string icoPath = Path.Combine(targetIconsDir, kv.Ico);
-                if (!File.Exists(icoPath)) continue;
-                key.SetValue(kv.Key, icoPath + ",0", Microsoft.Win32.RegistryValueKind.String);
+                backup.SetValue(kv.Key, old, key.GetValueKind(kv.Key));
             }
+            key.SetValue(kv.Key, icoPath + ",0", Microsoft.Win32.RegistryValueKind.String);
         }
-        catch { }
     }
 
     /// <summary>
     /// Removes ONLY ZERO AURA-owned entries from HKLM Shell Icons when invoked elevated.
     /// </summary>
-    public static void ClearOwnedShellIconsHklmDirect()
+    public static void ClearOwnedShellIconsHklmDirect(Microsoft.Win32.RegistryKey? root = null)
     {
-        try
+        root ??= Microsoft.Win32.Registry.LocalMachine;
+        using var key = root.OpenSubKey(ShellIconsKey, writable: true);
+        if (key == null) return;
+        using var backup = root.OpenSubKey(ShellIconsBackupKey, writable: true);
+        foreach (var kv in ShellIconsMap)
         {
-            using var key = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(ShellIconsKey, writable: true);
-            if (key == null) return;
-            foreach (var kv in ShellIconsMap)
+            if (key.GetValue(kv.Key) is not string s || s.IndexOf(OwnedPathToken, StringComparison.OrdinalIgnoreCase) < 0) continue;
+            if (backup?.GetValue(kv.Key, null, Microsoft.Win32.RegistryValueOptions.DoNotExpandEnvironmentNames) is string old)
             {
-                if (key.GetValue(kv.Key) is string s && s.IndexOf(OwnedPathToken, StringComparison.OrdinalIgnoreCase) >= 0)
-                {
-                    key.DeleteValue(kv.Key, throwOnMissingValue: false);
-                }
+                key.SetValue(kv.Key, old, backup.GetValueKind(kv.Key));
+                backup.DeleteValue(kv.Key);
             }
+            else key.DeleteValue(kv.Key, throwOnMissingValue: false);
         }
-        catch { }
     }
 
     private static (string Path, string Ico, int ResId)[] UserFolders(IFileSystem fs)

@@ -17,13 +17,18 @@ public sealed class TransactionRecorder
     private readonly HashSet<string> _recordedRegKeys = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _recordedFiles = new(StringComparer.OrdinalIgnoreCase);
 
+    private readonly Action<RestorationSnapshot, object>? _persist;
+
+    /// <param name="persist">Receives each new entry of the record, before the change it describes is made.</param>
     public TransactionRecorder(
         IRegistryStore registry,
         IFileSystem fs,
         string snapshotId,
         string themeId,
-        string description)
+        string description,
+        Action<RestorationSnapshot, object>? persist = null)
     {
+        _persist = persist;
         _registry = registry ?? throw new ArgumentNullException(nameof(registry));
         _fs = fs ?? throw new ArgumentNullException(nameof(fs));
 
@@ -56,6 +61,7 @@ public sealed class TransactionRecorder
                 PreviousValue = existing.Exists ? RegistryValueCodec.Encode(existing.Value, existing.ValueKind) : null,
                 AppliedValue = RegistryValueCodec.Encode(newValue, valueKind)
             });
+            _persist?.Invoke(Snapshot, Snapshot.RegistryBackups[Snapshot.RegistryBackups.Count - 1]);
         }
 
         try
@@ -92,6 +98,7 @@ public sealed class TransactionRecorder
                 PreviousValue = RegistryValueCodec.Encode(existing.Value, existing.ValueKind),
                 AppliedValue = null
             });
+            _persist?.Invoke(Snapshot, Snapshot.RegistryBackups[Snapshot.RegistryBackups.Count - 1]);
         }
 
         _registry.DeleteValue(hive, keyPath, valueName);
@@ -99,7 +106,7 @@ public sealed class TransactionRecorder
 
     public string StageFile(string sourcePath, string destinationPath)
     {
-        RecordPreExistingFile(destinationPath);
+        RecordBeforeWrite(destinationPath);
         _fs.CopyFile(sourcePath, destinationPath, overwrite: true);
         string sha = _fs.ComputeSha256(destinationPath);
         UpdateAppliedSha(destinationPath, sha);
@@ -108,7 +115,7 @@ public sealed class TransactionRecorder
 
     public string WriteManagedBinaryFile(string destinationPath, byte[] bytes)
     {
-        RecordPreExistingFile(destinationPath);
+        RecordBeforeWrite(destinationPath);
         if (_fs.FileExists(destinationPath))
         {
             try
@@ -129,7 +136,7 @@ public sealed class TransactionRecorder
 
     public string WriteManagedTextFile(string destinationPath, string content, Encoding encoding)
     {
-        RecordPreExistingFile(destinationPath);
+        RecordBeforeWrite(destinationPath);
         byte[] bytes = encoding.GetBytes(content);
         if (encoding is UnicodeEncoding && bytes.Length >= 2)
         {
@@ -199,6 +206,13 @@ public sealed class TransactionRecorder
         {
             Snapshot.Warnings.Add(message);
         }
+    }
+
+    private void RecordBeforeWrite(string destinationPath)
+    {
+        int before = Snapshot.InstalledFiles.Count;
+        RecordPreExistingFile(destinationPath);
+        if (Snapshot.InstalledFiles.Count > before) _persist?.Invoke(Snapshot, Snapshot.InstalledFiles[before]);
     }
 
     private void RecordPreExistingFile(string destinationPath)

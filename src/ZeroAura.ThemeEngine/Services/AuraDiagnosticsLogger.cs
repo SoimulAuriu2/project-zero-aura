@@ -11,6 +11,7 @@ public sealed class AuraDiagnosticsLogger
     private readonly string _logPath;
     private readonly object _gate = new();
     private readonly List<string> _entries = new();
+    private long _size = -1;
 
     public AuraDiagnosticsLogger(IFileSystem fs, AuraPaths paths)
     {
@@ -45,12 +46,17 @@ public sealed class AuraDiagnosticsLogger
 
             try
             {
-                string existing = _fs.FileExists(_logPath) ? _fs.ReadAllText(_logPath) : string.Empty;
-                if (existing.Length > MaxLogFileChars)
+                // Appends only: the file is read once per run and when it has grown too large.
+                if (_size < 0) _size = _fs.FileExists(_logPath) ? _fs.ReadAllText(_logPath).Length : 0;
+                if (_size > MaxLogFileChars)
                 {
-                    existing = existing.Substring(existing.Length - (MaxLogFileChars / 2));
+                    string existing = _fs.ReadAllText(_logPath);
+                    string kept = existing.Substring(Math.Max(0, existing.Length - (MaxLogFileChars / 2)));
+                    _fs.ReplaceAllText(_logPath, kept, null);
+                    _size = kept.Length;
                 }
-                _fs.WriteAllText(_logPath, existing + line + Environment.NewLine);
+                _fs.AppendAllText(_logPath, line + Environment.NewLine);
+                _size += line.Length + Environment.NewLine.Length;
             }
             catch
             {

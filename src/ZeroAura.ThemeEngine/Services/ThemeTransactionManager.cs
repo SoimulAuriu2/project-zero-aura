@@ -71,7 +71,8 @@ public sealed class ThemeTransactionManager
 
         string snapshotId = BuildSnapshotId(manifest.Id);
         var recorder = new TransactionRecorder(_registry, _fs, snapshotId, manifest.Id,
-            string.IsNullOrWhiteSpace(opts.Description) ? SnapshotNames.ForOptions(manifest, opts) : opts.Description!);
+            string.IsNullOrWhiteSpace(opts.Description) ? SnapshotNames.ForOptions(manifest, opts) : opts.Description!,
+            _snapshots.Append);
         recorder.Snapshot.PreviousState = AuraJson.Serialize(opts.PreviousState ?? LoadUserState());
         recorder.Snapshot.Sections = SectionsOf(opts);
         result.SnapshotId = snapshotId;
@@ -201,6 +202,8 @@ public sealed class ThemeTransactionManager
             _logger.Error("Apply", $"Error applying '{manifest.Id}': {ex.Message}. Initiating automatic rollback.");
             var rollbackRes = ReplayRollback(recorder.Snapshot);
             result.RolledBack = rollbackRes.Succeeded;
+            // Undone completely before the record was finished, so there is nothing to offer in the restore list.
+            if (rollbackRes.Succeeded && string.IsNullOrEmpty(result.SnapshotPath)) _snapshots.Delete(snapshotId);
             result.Errors.Add(ex.Message);
             result.Warnings.AddRange(recorder.Snapshot.Warnings);
             result.Warnings.AddRange(rollbackRes.Warnings);
@@ -253,6 +256,7 @@ public sealed class ThemeTransactionManager
         undo.Snapshot.PreviousState = AuraJson.Serialize(LoadUserState());
         undo.Snapshot.Sections = AllSections.ToList();
         foreach (var s in chain) undo.CaptureCurrent(s);
+        _snapshots.Save(undo.Snapshot); // before anything changes, so an interrupted restore can be undone
 
         var res = new RestoreResult { Succeeded = true };
         foreach (var s in chain)
@@ -373,7 +377,8 @@ public sealed class ThemeTransactionManager
     {
         var result = new RestoreResult();
         string snapshotId = BuildSnapshotId("before-reset");
-        var recorder = new TransactionRecorder(_registry, _fs, snapshotId, "windows-default", "Reset to stock Windows");
+        var recorder = new TransactionRecorder(_registry, _fs, snapshotId, "windows-default", "Reset to stock Windows", _snapshots.Append);
+        bool settingsWritten = false;
         recorder.Snapshot.PreviousState = AuraJson.Serialize(LoadUserState());
         recorder.Snapshot.Sections = AllSections.ToList();
 
@@ -448,6 +453,7 @@ public sealed class ThemeTransactionManager
             recorder.WriteRegistry("HKCU", ProjectZeroSyncService.HarmonyRegKey, ProjectZeroSyncService.TaskbarStyleValue, nameof(AuraTaskbarStyle.Classic), "String");
 
             _snapshots.Save(recorder.Snapshot);
+            settingsWritten = true;
 
             // 8. Remove only files strictly inside Zero Aura managed InstalledRootDir.
             // Keep the icons while system-wide entries still use them, or Explorer folders lose their icons.
@@ -516,6 +522,14 @@ public sealed class ThemeTransactionManager
             result.Succeeded = false;
             result.Errors.Add(ex.Message);
             _logger.Error("Reset", $"Reset failed: {ex.Message}");
+            // Only before the managed files are deleted: afterwards the old values would point at nothing.
+            if (!settingsWritten)
+            {
+                var back = ReplayRollback(recorder.Snapshot);
+                result.Warnings.AddRange(back.Warnings);
+                result.Errors.AddRange(back.Errors);
+                if (back.Succeeded) _snapshots.Delete(snapshotId);
+            }
         }
 
         return result;

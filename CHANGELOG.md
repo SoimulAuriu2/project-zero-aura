@@ -2,6 +2,28 @@
 
 All notable changes to **ZERO AURA** are documented in this file. Every released version is listed individually from newest to oldest.
 
+## [1.6.7] - 2026-12-30
+
+### Added
+- **Now Playing** in the Start menu has a live seek bar you can drag, skip buttons, the app's icon and cover, and sound bars that move while music plays.
+- Errors and each Start menu opening are written to the log.
+
+### Changed
+- Open apps keep their place in the Dock, and the Dock shows all of them instead of ten.
+
+### Fixed
+- The Dock no longer freezes when a busy app is minimised or restored, and can bring Task Manager back.
+- Dock previews and the settings window are drawn on the CPU, so they no longer come up empty.
+- "Slide Dock away" and the Windows key work again as before.
+- Undo records are written before each change, so an interrupted apply, restore or reset can still be undone. A failed reset puts its changes back.
+- A failed restore no longer leaves the buttons disabled.
+- Importing a preset never replaces one of yours.
+- Folder icons you had set yourself come back when ZERO AURA icons are cleared, and a failure of the administrator step is reported.
+- A to-do or habit that cannot be saved now says so.
+- Restarting as administrator no longer risks ending with no app running.
+- "Close window" is hidden for administrator apps, where it could do nothing.
+- The log is appended to instead of rewritten, and the tray menu no longer logs an error when it closes.
+
 ## [1.6.6] - 2026-12-29
 
 ### Added

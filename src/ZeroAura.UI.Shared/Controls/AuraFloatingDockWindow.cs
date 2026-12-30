@@ -1095,7 +1095,7 @@ public sealed partial class AuraFloatingDockWindow : Window
                     _fastEventDebounce.Start();
                 }
             };
-            menu.Opened += (_, _) => closeRunning.Visibility = (btnRef != null && btnRef.MatchedRunningHwnd != IntPtr.Zero) ? Visibility.Visible : Visibility.Collapsed;
+            menu.Opened += (_, _) => closeRunning.Visibility = (btnRef != null && btnRef.MatchedRunningHwnd != IntPtr.Zero && !RefusesClose(btnRef.MatchedRunningHwnd)) ? Visibility.Visible : Visibility.Collapsed;
             menu.Items.Add(closeRunning);
 
             var unpin = new MenuItem { Header = $"Unpin {app.Name}" };
@@ -1259,7 +1259,7 @@ public sealed partial class AuraFloatingDockWindow : Window
         _runningPanel.Children.Clear();
         _divider.Visibility = unpinnedRunning.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
 
-        foreach (var entry in unpinnedRunning.Take(10))
+        foreach (var entry in unpinnedRunning)
         {
             BitmapSource? resolvedIcon = GetCachedRunningIcon(entry);
             var icon = resolvedIcon != null ? MakeImageIcon(resolvedIcon) : MakeImageIcon(NativeStockIconExtractor.GetStockIcon("explorer"));
@@ -1291,7 +1291,7 @@ public sealed partial class AuraFloatingDockWindow : Window
                 _fastEventDebounce.Stop();
                 _fastEventDebounce.Start();
             };
-            menu.Items.Add(closeItem);
+            if (!RefusesClose(hwnd)) menu.Items.Add(closeItem);
 
             string tip = entry.WindowCount > 1 ? $"{entry.Title} ({entry.WindowCount} windows)" : entry.Title;
             var btn = MakeDockIconButton(tip, icon, true, () => ToggleFocusWindow(hwnd), isHighlighted: entry.IsActive, dotColor: accent, isDark: _isDark, menu: menu);

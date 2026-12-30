@@ -2225,7 +2225,16 @@ public sealed class PersonalizationViewModel : ObservableObject
                 args = $"--apply-shell-icons \"{targetIconsDir}\"";
             }
 
-            Process.Start(new ProcessStartInfo(exe, args) { UseShellExecute = true, Verb = "runas" });
+            Process? helper = Process.Start(new ProcessStartInfo(exe, args) { UseShellExecute = true, Verb = "runas" });
+            if (helper != null) Task.Run(() =>
+            {
+                using (helper)
+                {
+                    helper.WaitForExit();
+                    if (helper.ExitCode != 0)
+                        Application.Current?.Dispatcher.BeginInvoke(new Action(() => ShowToast("Explorer folder icons could not be changed. The log has the reason.", true)));
+                }
+            });
         }
         catch (System.ComponentModel.Win32Exception)
         {
@@ -2559,7 +2568,8 @@ public sealed class PersonalizationViewModel : ObservableObject
         {
             string exe = System.Reflection.Assembly.GetExecutingAssembly().Location;
             if (!File.Exists(exe)) return;
-            Process.Start(new ProcessStartInfo(exe) { UseShellExecute = true, Verb = "runas" });
+            // "--after-crash" makes the new copy wait for this one to exit instead of handing back to it.
+            Process.Start(new ProcessStartInfo(exe, "--after-crash") { UseShellExecute = true, Verb = "runas" });
             Application.Current?.Shutdown();
         }
         catch { ShowToast("Administrator prompt cancelled.", true); }
@@ -2719,7 +2729,10 @@ public sealed class PersonalizationViewModel : ObservableObject
         string name = Snapshots.FirstOrDefault(s => s.SnapshotId == snapshotId)?.Description ?? "that change";
         await Task.Run(() =>
         {
-            var res = _manager.RestoreSnapshot(snapshotId);
+            RestoreResult res;
+            // Without this a failed save would leave every button disabled until a restart.
+            try { res = _manager.RestoreSnapshot(snapshotId); }
+            catch (Exception ex) { res = new RestoreResult { Errors = { ex.Message } }; }
             Application.Current?.Dispatcher.Invoke(() =>
             {
                 IsBusy = false; ProgressPercent = 0; ProgressLabel = string.Empty;

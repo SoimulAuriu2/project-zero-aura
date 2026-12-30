@@ -195,6 +195,7 @@ public sealed partial class AuraFloatingDockWindow
         close.MouseLeave += (_, _) => { close.Background = Brushes.Transparent; close.Foreground = ink; };
 
         var header = new DockPanel { Width = ThumbWidth, Margin = new Thickness(0, 0, 0, 4) };
+        if (RefusesClose(hwnd)) close.Visibility = Visibility.Collapsed;
         DockPanel.SetDock(close, Dock.Right);
         header.Children.Add(close);
         header.Children.Add(new TextBlock

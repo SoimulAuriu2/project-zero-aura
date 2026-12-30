@@ -138,9 +138,18 @@ public sealed class AuraTrayMenuWindow : Window
         }
     }
 
+    private bool _closing;
+
+    // Closing a window deactivates it, which asks for a second close.
+    protected override void OnClosing(System.ComponentModel.CancelEventArgs e)
+    {
+        _closing = true;
+        base.OnClosing(e);
+    }
+
     private void CloseSafe()
     {
-        try { if (IsLoaded) Close(); } catch { }
+        try { if (IsLoaded && !_closing) Close(); } catch { }
     }
 
     private static Border MakeRow(string label, bool isBold, Brush fg, Brush hoverBg, Brush? dotBrush, Action onClick, bool isDotFilled = false)
