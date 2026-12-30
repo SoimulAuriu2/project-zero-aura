@@ -121,8 +121,12 @@ public sealed partial class AuraFloatingDockWindow
         _preview = preview;
         preview.SourceInitialized += (_, _) =>
         {
+            IntPtr handle = new WindowInteropHelper(preview).Handle;
+            // Drawn on the CPU, like the Dock: with the graphics card busy (a game or an editor) the window
+            // came up empty, showing only the pictures Windows puts in it.
+            if (HwndSource.FromHwnd(handle)?.CompositionTarget is { } target) target.RenderMode = RenderMode.SoftwareOnly;
             int round = 2;
-            DwmSetWindowAttribute(new WindowInteropHelper(preview).Handle, 33, ref round, sizeof(int));
+            DwmSetWindowAttribute(handle, 33, ref round, sizeof(int));
         };
         preview.Show();
         preview.UpdateLayout();
