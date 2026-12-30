@@ -1248,6 +1248,9 @@ public sealed partial class AuraFloatingDockWindow : Window
         }
 
         var unpinnedRunning = allGrouped.Where(e => !pinnedKeys.Contains(e.ExeKey) && !pinnedKeys.Contains(e.AppId)).ToList();
+        string OrderKey(RunningAppEntry e) => e.ExePath.Length > 0 || e.AppId.Length > 0 ? e.AppId + "|" + e.ExePath : "pid:" + e.Pid;
+        KeepOrder(_runningOrder, unpinnedRunning.Select(OrderKey));
+        unpinnedRunning = unpinnedRunning.OrderBy(e => _runningOrder.IndexOf(OrderKey(e))).ToList();
         string unpinnedSig = string.Join("|", unpinnedRunning.Select(e => $"{e.ExeKey}:{e.Hwnd}:{(e.IsActive ? 1 : 0)}:{e.WindowCount}"));
         if (!forceRebuildPinned && unpinnedSig == _lastUnpinnedSignature) return;
         _lastUnpinnedSignature = unpinnedSig;
@@ -1590,9 +1593,30 @@ public sealed partial class AuraFloatingDockWindow : Window
         try
         {
             if (GetForegroundWindow() == hwnd && !IsIconic(hwnd)) ShowWindowAsync(hwnd, SwMinimize);
-            else { if (IsIconic(hwnd)) ShowWindowAsync(hwnd, SwRestore); SetForegroundWindow(hwnd); }
+            else BringToFront(hwnd);
         }
         catch { }
+    }
+
+    private static void BringToFront(IntPtr hwnd)
+    {
+        // The Alt+Tab call: it also restores apps running as administrator (Task Manager), which ignore a
+        // restore request from us, and it does not wait on a busy app.
+        if (IsIconic(hwnd)) SwitchToThisWindow(hwnd, true);
+        else SetForegroundWindow(hwnd);
+    }
+
+    [DllImport("user32.dll")]
+    private static extern void SwitchToThisWindow(IntPtr hWnd, [MarshalAs(UnmanagedType.Bool)] bool altTab);
+
+    // Open apps keep their place in the Dock. Windows lists them front to back, so the icons swapped under the pointer.
+    private readonly List<string> _runningOrder = new();
+
+    public static void KeepOrder(List<string> order, IEnumerable<string> present)
+    {
+        var now = present.ToList();
+        order.RemoveAll(key => !now.Contains(key));
+        order.AddRange(now.Where(key => !order.Contains(key)).ToList());
     }
 
     private static BitmapSource? TryGetWindowIcon(IntPtr hwnd)

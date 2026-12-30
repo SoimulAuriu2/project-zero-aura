@@ -46,6 +46,17 @@ public sealed class DailyComfortTests
     }
 
     [Fact]
+    public void Dock_OpenAppsKeepTheirPlace_WhenWindowsChangeOrder()
+    {
+        var order = new System.Collections.Generic.List<string>();
+        AuraFloatingDockWindow.KeepOrder(order, new[] { "taskmgr", "unreal" });
+        AuraFloatingDockWindow.KeepOrder(order, new[] { "unreal", "edge", "taskmgr" });
+        Assert.Equal(new[] { "taskmgr", "unreal", "edge" }, order);
+        AuraFloatingDockWindow.KeepOrder(order, new[] { "edge", "unreal" });
+        Assert.Equal(new[] { "unreal", "edge" }, order);
+    }
+
+    [Fact]
     public void SeekBar_StaysWhereDropped_UntilThePlayerCatchesUp()
     {
         static TimeSpan S(double s) => TimeSpan.FromSeconds(s);

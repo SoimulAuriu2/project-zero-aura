@@ -222,8 +222,7 @@ public sealed partial class AuraFloatingDockWindow
         card.MouseLeftButtonUp += (_, _) =>
         {
             ClosePreview();
-            if (IsIconic(hwnd)) ShowWindowAsync(hwnd, SwRestore);
-            SetForegroundWindow(hwnd);
+            BringToFront(hwnd);
         };
         close.Click += (_, _) =>
         {
