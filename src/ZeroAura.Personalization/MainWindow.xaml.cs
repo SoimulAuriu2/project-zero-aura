@@ -102,6 +102,13 @@ public partial class MainWindow : Window
             InitializeBackgroundShell();
         };
 
+        // Drawn on the CPU, like the Dock and its previews: drawn by the graphics card, this window has come up empty.
+        SourceInitialized += (_, _) =>
+        {
+            if (System.Windows.PresentationSource.FromVisual(this) is System.Windows.Interop.HwndSource { CompositionTarget: { } target })
+                target.RenderMode = System.Windows.Interop.RenderMode.SoftwareOnly;
+        };
+
         Closing += (_, e) =>
         {
             if (!_explicitQuit && !_isDemoCapture && _vm.KeepRunningInTray && (_vm.FloatingDockEnabled || _vm.WidgetsEnabled || _vm.CustomStartMenuEnabled))
