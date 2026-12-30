@@ -126,7 +126,8 @@ public sealed class AuraStartMenuWindow : Window
     private readonly Border _calBtn;
     private readonly TextBlock _calBtnText;
     private readonly TextBlock _mediaHeading;
-    private readonly System.Windows.Shapes.Path _eqPath;
+    private readonly StackPanel _eqBars;
+    private bool _eqMoving;
     private readonly Border _mediaArtBorder;
     private readonly Image _mediaArtImage;
     private readonly TextBlock _mediaTitleText;
@@ -402,17 +403,11 @@ public sealed class AuraStartMenuWindow : Window
         var mediaHead = new Grid { Margin = new Thickness(0, 0, 0, 9) };
         _mediaHeading = new TextBlock { Text = "Now Playing", FontSize = 11.5, FontWeight = FontWeights.SemiBold };
         mediaHead.Children.Add(_mediaHeading);
-        _eqPath = new System.Windows.Shapes.Path
-        {
-            Data = Geometry.Parse("M 1,8 V 4 M 4,10 V 2 M 7,7 V 5 M 10,9 V 3"),
-            StrokeThickness = 1.4,
-            StrokeStartLineCap = PenLineCap.Round,
-            Width = 11,
-            Height = 10,
-            HorizontalAlignment = HorizontalAlignment.Right,
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        mediaHead.Children.Add(_eqPath);
+        _eqBars = new StackPanel { Orientation = Orientation.Horizontal, Height = 10, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
+        foreach (double height in new[] { 5.4, 9.4, 3.4, 7.4 })
+            _eqBars.Children.Add(new Border { Width = 1.4, Height = height, CornerRadius = new CornerRadius(0.7), Margin = new Thickness(0.8, 0, 0.8, 0), VerticalAlignment = VerticalAlignment.Center, RenderTransformOrigin = new Point(0.5, 0.5), RenderTransform = new ScaleTransform() });
+        mediaHead.Children.Add(_eqBars);
+        IsVisibleChanged += (_, _) => { if (!IsVisible) MoveBars(false); };
         mediaInner.Children.Add(mediaHead);
 
         var mediaBody = new Grid();
@@ -1026,7 +1021,7 @@ public sealed class AuraStartMenuWindow : Window
             : _accentColor);
 
         _mediaHeading.Foreground = mutedBrush;
-        _eqPath.Stroke = mutedBrush;
+        foreach (Border bar in _eqBars.Children) bar.Background = mutedBrush;
         _mediaArtBorder.Background = _pillBgBrush;
         _mediaTitleText.Foreground = inkBrush;
         _mediaArtistText.Foreground = mutedBrush;
@@ -1452,6 +1447,31 @@ public sealed class AuraStartMenuWindow : Window
         return Math.Abs((reported - expected).TotalSeconds) < 3 ? reported : expected;
     }
 
+    // The little bars beside "Now Playing" bounce while something plays and rest when it does not.
+    private void MoveBars(bool playing)
+    {
+        playing &= !AuraMotion.ShouldReduceMotion;
+        if (playing == _eqMoving) return; // the card refreshes every second; restarting would stutter
+        _eqMoving = playing;
+        for (int i = 0; i < _eqBars.Children.Count; i++)
+        {
+            var bar = (Border)_eqBars.Children[i];
+            DoubleAnimation? bounce = null;
+            if (playing)
+            {
+                // Uneven speeds keep the four from moving as one. Tallest point is the 10px the row allows.
+                bounce = new DoubleAnimation(2.4 / bar.Height, 10 / bar.Height, TimeSpan.FromMilliseconds(new[] { 430, 310, 370, 270 }[i]))
+                {
+                    AutoReverse = true,
+                    RepeatBehavior = RepeatBehavior.Forever,
+                    EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut }
+                };
+                Timeline.SetDesiredFrameRate(bounce, 30);
+            }
+            ((ScaleTransform)bar.RenderTransform).BeginAnimation(ScaleTransform.ScaleYProperty, bounce);
+        }
+    }
+
     private async Task RefreshMediaAsync()
     {
         try
@@ -1463,6 +1483,7 @@ public sealed class AuraStartMenuWindow : Window
                 bool show = snap.HasSession && (!string.IsNullOrWhiteSpace(snap.Title) || snap.IsPlaying || snap.SourceApp == _mediaShownSource);
                 _mediaShownSource = show ? snap.SourceApp : null;
                 _mediaDuration = show ? snap.Duration : TimeSpan.Zero;
+                MoveBars(show && snap.IsPlaying && IsVisible);
                 if (!show)
                 {
                     _mediaTitleText.Text = "Idle";
