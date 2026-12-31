@@ -209,6 +209,7 @@ public sealed partial class AuraDesktopWidgetWindow : Window
         AllowsTransparency = true;
         Background = Brushes.Transparent;
         ShowInTaskbar = false;
+        StayRestored.Keep(this);
         ShowActivated = false;
         Topmost = false;
         SizeToContent = SizeToContent.WidthAndHeight;

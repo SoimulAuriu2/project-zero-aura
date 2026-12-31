@@ -2,6 +2,11 @@
 
 All notable changes to **ZERO AURA** are documented in this file. Every released version is listed individually from newest to oldest.
 
+## [1.7.1] - 2026-12-31
+
+### Fixed
+- The Dock and desktop widgets come back by themselves if something minimizes them; before, they stayed as small slivers along the bottom of the screen.
+
 ## [1.7.0] - 2026-12-30
 
 ### Added

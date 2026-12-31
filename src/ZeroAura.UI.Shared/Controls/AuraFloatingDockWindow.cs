@@ -375,6 +375,7 @@ public sealed partial class AuraFloatingDockWindow : Window
         AllowsTransparency = true;
         Background = Brushes.Transparent;
         ShowInTaskbar = false;
+        StayRestored.Keep(this);
         ShowActivated = false;
         Topmost = true;
         SizeToContent = SizeToContent.WidthAndHeight;

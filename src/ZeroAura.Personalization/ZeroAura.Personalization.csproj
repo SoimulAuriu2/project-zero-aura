@@ -15,9 +15,9 @@
     <Product>ZERO AURA</Product>
     <Company>PROJECT ZERO</Company>
     <Description>ZERO AURA Personalization &amp; Shell</Description>
-    <Version>1.7.0</Version>
-    <FileVersion>1.7.0.0</FileVersion>
-    <AssemblyVersion>1.7.0.0</AssemblyVersion>
+    <Version>1.7.1</Version>
+    <FileVersion>1.7.1.0</FileVersion>
+    <AssemblyVersion>1.7.1.0</AssemblyVersion>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>..\..\assets\brand\zero-aura.ico</ApplicationIcon>
   </PropertyGroup>
