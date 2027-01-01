@@ -1209,7 +1209,8 @@ public sealed partial class AuraFloatingDockWindow : Window
             return;
         }
         if (Visibility != Visibility.Visible) Visibility = Visibility.Visible;
-        if (_selfHwnd != IntPtr.Zero)
+        // Raising the dock would put it over an open menu, the dock's own or the Start menu's.
+        if (_selfHwnd != IntPtr.Zero && !MenuOpen && !_holdOpen)
         {
             SetWindowPos(_selfHwnd, HwndTopmost, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpNoActivate);
         }

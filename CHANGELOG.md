@@ -2,6 +2,11 @@
 
 All notable changes to **ZERO AURA** are documented in this file. Every released version is listed individually from newest to oldest.
 
+## [1.7.2] - 2027-01-01
+
+### Fixed
+- Right-click menus no longer end up behind the floating Dock.
+
 ## [1.7.1] - 2026-12-31
 
 ### Fixed
